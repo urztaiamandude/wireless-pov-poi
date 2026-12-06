@@ -29,8 +29,10 @@ let batteryConfig = {
   fromTeensy: true
 };
 
+const kLedPitchMm = 1000 / 144;
+
 function columnCentidegForRadius(radiusCm) {
-  const degrees = ((1000 / 60) / (radiusCm * 10)) * (180 / Math.PI);
+  const degrees = (kLedPitchMm / (radiusCm * 10)) * (180 / Math.PI);
   let centi = Math.round(degrees * 100);
   if (centi < 20) centi = 20;
   if (centi > 1000) centi = 1000;
@@ -43,7 +45,7 @@ let spinConfig = {
   radiusCm: 60,
   degreesPerColumn: columnCentidegForRadius(60) / 100,
   minRateDegPerSec: 180,
-  ledPitchMm: 16.67,
+  ledPitchMm: Math.round(kLedPitchMm * 100) / 100,
   axis: 'Z',
   axisIndex: 2,
   fullScaleDps: 2000,

@@ -1,7 +1,9 @@
 /*
  * Nebula Poi - Teensy 4.1 Firmware
  * 
- * This firmware controls a 32 LED APA102 strip for POV (Persistence of Vision) display.
+ * This firmware clocks 32 APA102 frames. Two 144 LEDs/m strips share
+ * data and clock, so both show that same frame. The back strip is a
+ * horizontal mirror. See AGENTS.md.
  * Level shift is two SN74AHCT1G125 buffers (data and clock), so the default
  * sacrificial-LED count is 0 and all 32 LEDs display. The count stays
  * runtime-configurable (web UI / command 0x09 / EEPROM) for a fallback build
@@ -10,7 +12,8 @@
  *
  * Hardware:
  * - Teensy 4.1 with 2x 8MB PSRAM soldered. setup() halts if PSRAM is missing.
- * - APA102 strip, 32 physical LEDs, COLOR_ORDER BGR (verify on first power-up;
+ * - Two APA102 strips, 144 LEDs/m, 5050, 32 LEDs each, tied to the same
+ *   data and clock. COLOR_ORDER BGR (verify on first power-up;
  *   many strips are BRG — if a known red looks blue, change COLOR_ORDER)
  * - Optional MAX9814 on A0, powered from 3.3V
  * - ESP32-S3 on Serial1 (RX1=0, TX1=1)
@@ -45,8 +48,10 @@
 // clock go through SN74AHCT1G125 buffers (VCC=5V, OE to GND). A saved EEPROM
 // config (magic 0xA5) overrides this default. POST /api/hardware/leds on the
 // ESP32 sends command 0x09 and stores the new count.
-#define NUM_LEDS 32  // Total physical LEDs (compile-time array size)
-static_assert(NUM_LEDS == 32, "NUM_LEDS must be 32 — physical APA102 count");
+// Frames clocked on the shared data/clock pair. Two strips of 32 see
+// the same frames. Do not raise this to 64.
+#define NUM_LEDS 32
+static_assert(NUM_LEDS == 32, "NUM_LEDS must be 32 — one frame, two parallel strips");
 #define DATA_PIN 11
 #define CLOCK_PIN 13
 #define LED_TYPE APA102
@@ -605,6 +610,9 @@ void setup() {
   
   // Initialize FastLED
   loadLEDConfig();
+  // APA102 template default is DATA_RATE_MHZ(6). 32 LEDs are 140 bytes
+  // (start + 32 frames + end), about 187 µs. A 0.66 deg column at
+  // 720 deg/s is about 917 µs, so the shift finishes inside the column.
   FastLED.addLeds<LED_TYPE, DATA_PIN, CLOCK_PIN, COLOR_ORDER>(leds, NUM_LEDS);
   g_userBrightness = 128;
   FastLED.setBrightness(g_userBrightness);

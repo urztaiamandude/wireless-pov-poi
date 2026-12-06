@@ -2,7 +2,7 @@
 
 ## Current plan (this is the build)
 
-Bring-up: a **5 V, 4 A** bench supply on the 5 V rail (Teensy VIN, ESP32-S3 5 V, APA102 5 V, common ground). Full-white LED current is about 1.9 A before the two boards, so 2–3 A is tight and is not the supply to buy.
+Bring-up: a **5 V, 4 A** bench supply on the 5 V rail (Teensy VIN, ESP32-S3 5 V, APA102 5 V, common ground). Two 32-LED strips at full white are 64 × 60 mA = 3.84 A before the boards, so the 4 A bench supply is not enough for full white. The Pololu D24V50F5 is 5 A and covers the LEDs plus the boards. The INA219 0.1 Ω shunt reads to about 3.2 A, so a full-white current reading saturates. On a 1300 mAh pack, full white is on the order of half an hour to an hour, not the multi-hour figures in the older tables below.
 
 Portable, per poi:
 
@@ -45,8 +45,8 @@ Comprehensive power notes for the Teensy 4.1, ESP32-S3, and APA102 strip follow.
 |-----------|---------|-------------------|---------------|-------------|
 | Teensy 4.1 | 5V | 100-150mA | 250mA | 1.25W |
 | ESP32 | 5V (via regulator) | 80-150mA | 240mA | 1.2W |
-| APA102 LEDs (32) | 5V | 60mA/LED | 1.92A | 9.6W |
-| **Total** | **5V** | **~300mA + LED load** | **~2.4A** | **~12W** |
+| APA102 LEDs (64) | 5V | 60mA/LED | 3.84A | 19.2W |
+| **Total** | **5V** | **~300mA + LED load** | **~4.3A** | **~21.7W** |
 
 ### Detailed LED Power Calculations
 
@@ -57,17 +57,17 @@ Single LED (full brightness):
 - Blue: 20mA @ 5V
 - Total: 60mA @ 5V (all colors on = white)
 
-32 LEDs (full brightness, all white):
-- 32 × 60mA = 1,920mA = 1.92A
-- Power: 1.92A × 5V = 9.6W
+64 LEDs, two strips of 32 (full brightness, all white):
+- 64 × 60mA = 3,840mA = 3.84A
+- Power: 3.84A × 5V = 19.2W
 
 Typical usage (50% brightness):
-- ~960mA = 0.96A
-- Power: ~4.8W
+- ~1.92A
+- Power: ~9.6W
 
 With controllers:
-- Total @ full brightness: 2.4A
-- Total @ 50% brightness: 1.4A
+- Total @ full brightness: ~4.1A
+- Total @ 50% brightness: ~2.2A
 ```
 
 ### Operating Modes Power Profile
@@ -75,31 +75,29 @@ With controllers:
 | Mode | Brightness | LED Current | Total Current | Power |
 |------|------------|-------------|---------------|-------|
 | Idle (off) | 0% | 0mA | 300mA | 1.5W |
-| Low | 10% | 192mA | 492mA | 2.5W |
-| Medium | 50% | 960mA | 1.26A | 6.3W |
-| High | 80% | 1.54A | 1.84A | 9.2W |
-| Maximum | 100% | 1.92A | 2.22A | 11.1W |
+| Low | 10% | 384mA | 684mA | 3.4W |
+| Medium | 50% | 1.92A | 2.22A | 11.1W |
+| High | 80% | 3.07A | 3.37A | 16.9W |
+| Maximum | 100% | 3.84A | 4.14A | 20.7W |
 
 ### Power Supply Sizing Guidelines
 
 **Minimum Requirements:**
 - Voltage: 5V ± 5% (4.75V - 5.25V)
-- Current: 2.5A minimum
-- Power: 12.5W minimum
+- Current: 5A (the D24V50F5)
+- Power: 25W minimum
 
 **Recommended Specifications:**
 - Voltage: 5V ± 2% (4.9V - 5.1V)
-- Current: 3A (25% safety margin)
-- Power: 15W
+- Current: 5A
+- Power: 25W
 - Efficiency: >80%
 - Ripple: <100mV peak-to-peak
 
 **Safety Margin Calculations:**
 ```
-Maximum load: 2.22A
-Safety margin: 25-30%
-Required capacity: 2.22A × 1.25 = 2.78A
-Rounded up: 3A power supply
+Maximum load: 4.14A
+The 5A buck is the supply. A 4A bench supply is under this load.
 ```
 
 ---
@@ -587,6 +585,8 @@ Features:
 ---
 
 ## Battery Runtime Calculations
+
+The hour figures in this section are an earlier 2500 mAh, 32-LED example. The current pack is 1300 mAh and the LEDs are 64. See the current plan at the top of this file.
 
 ### Formula
 

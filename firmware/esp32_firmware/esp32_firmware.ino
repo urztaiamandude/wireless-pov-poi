@@ -30,6 +30,7 @@
 
 // ESP-NOW multi-poi sync
 #include "src/espnow_sync.h"
+#include "SpinGeometry.h"
 
 // Forward declarations for PlatformIO compilation
 void setupWiFi();
@@ -134,23 +135,10 @@ const int kSpinRadiusMax = 150;
 const int kSpinMinRateDps = 180;
 const int kSpinAxisIndex = 2;
 const int kSpinFullScaleDps = 2000;
-const int kSpinColumnCentidegMin = 20;
-const int kSpinColumnCentidegMax = 1000;
+// Centidegree limits, column clamps, and kSpinLedPitchMm (1000/144 mm)
+// come from SpinGeometry.h. Do not declare a second pitch.
 const int kSpinMinRateMin = 30;
 const int kSpinMinRateMax = 1500;
-const int kSpinColumnMinUs = 500;
-const int kSpinColumnMaxUs = 50000;
-const float kSpinLedPitchMm = 1000.0f / 60.0f;
-
-// Same formula as columnCentidegForRadius() in SpinGeometry.h.
-// The hand is the center of rotation, not an LED. See AGENTS.md.
-static int spinColumnCentidegForRadius(int radiusCm) {
-  const float degrees = (kSpinLedPitchMm / ((float)radiusCm * 10.0f)) * (180.0f / 3.14159265f);
-  int centi = (int)(degrees * 100.0f + 0.5f);
-  if (centi < kSpinColumnCentidegMin) centi = kSpinColumnCentidegMin;
-  if (centi > kSpinColumnCentidegMax) centi = kSpinColumnCentidegMax;
-  return centi;
-}
 
 static const char* spinAxisName(uint8_t axis) {
   if (axis == 0) return "X";
@@ -2071,7 +2059,7 @@ static const char rootPage[] PROGMEM = R"rawliteral(
     }
 
     function columnDegrees(cm){
-        const deg=(1000/60)/(cm*10)*(180/Math.PI);
+        const deg=(1000/144)/(cm*10)*(180/Math.PI);
         return Math.round(deg*100)/100;
     }
     function applyAutoPitch(){
@@ -2125,7 +2113,7 @@ static const char rootPage[] PROGMEM = R"rawliteral(
             document.getElementById('spin-auto').checked=!!c.autoPitch;
             applyAutoPitch();
             const axis=document.getElementById('spin-axis');
-            const pitch=(typeof c.ledPitchMm==='number')?c.ledPitchMm.toFixed(2):'16.67';
+            const pitch=(typeof c.ledPitchMm==='number')?c.ledPitchMm.toFixed(2):'6.94';
             if(axis) axis.textContent='Gyro axis '+c.axis+' (index '+c.axisIndex+'), full scale ±'+c.fullScaleDps+' deg/s. LED pitch '+pitch+' mm. The image repeats; it is not stretched around the circle.';
         }catch(e){}
     }
@@ -2454,7 +2442,7 @@ void handleGetSpinConfig() {
   bool enabled = kSpinSyncEnabled;
   bool autoPitch = kSpinAutoPitch;
   int radius = kSpinRadiusCm;
-  int centi = spinColumnCentidegForRadius(kSpinRadiusCm);
+  int centi = columnCentidegForRadius(kSpinRadiusCm);
   int minRate = kSpinMinRateDps;
   uint8_t axis = kSpinAxisIndex;
   bool fromTeensy = false;
@@ -2496,7 +2484,7 @@ void handleSetSpinConfig() {
     server.send(400, "application/json", "{\"error\":\"Radius must be from 10 to 150 cm. Degrees per column must be from 0.2 to 10. Minimum rate must be from 30 to 1500 deg/s.\"}");
     return;
   }
-  const int effective = autoPitch ? spinColumnCentidegForRadius(radius) : centi;
+  const int effective = autoPitch ? columnCentidegForRadius(radius) : centi;
 
   sendTeensyCommand(0x16, 7);
   TEENSY_SERIAL.write(enabled ? (uint8_t)1 : (uint8_t)0);

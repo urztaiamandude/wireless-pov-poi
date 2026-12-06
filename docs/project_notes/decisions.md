@@ -221,11 +221,11 @@ The axis, bus, filter, minimum rate, and fixed-timing fallback below still stand
 ### ADR-016: Tile images at a fixed column angle
 
 **Date**: 2026-12-06
-**Status**: Active
+**Status**: Active. The 60 LEDs/m pitch number is superseded by ADR-018. Tiling is unchanged.
 
 **Context**: These poi are swung on a leash, not spun like a fan from the lead LED. Stretching one bitmap across 360 degrees changes its proportions. The column index already wraps at the image width, so a constant angle per column tiles the picture around the circle.
 
-**Decision**: Column time is `degreesPerColumn / abs(deg/s)`. Image width is not in that formula. Auto pitch is the default. It sets the column angle so the arc at the spin radius equals the LED pitch, `GYRO_LED_PITCH_MM` = 1000/60 mm (60 LEDs/m). The default radius is 60 cm, the leash plus the handle to the middle of the strip, which is 1.59 degrees per column. Radius is 10–150 cm. A manual degrees-per-column of 0.2–10 overrides auto. Speed sync, the 180 deg/s minimum, axis Z, and the `frameDelay` fallback stay as in ADR-014. The settings are UART `0x15`/`0x16` and `GET`/`POST /api/spin/config`. EEPROM stays at address 32 with magic `0xC6` and version 2, so a `0xC5` degrees-per-image record does not load. A `0x16` frame is sized by its length byte because a centidegree or rate low byte can be `0xFE`.
+**Decision**: Column time is `degreesPerColumn / abs(deg/s)`. Image width is not in that formula. Auto pitch is the default. It sets the column angle so the arc at the spin radius equals the LED pitch, `GYRO_LED_PITCH_MM`. At the time of this ADR that pitch was 1000/60 mm (60 LEDs/m), 1.59 degrees at 60 cm. ADR-018 changes the pitch to 1000/144 mm. The default radius is 60 cm, the leash plus the handle to the middle of the strip. Radius is 10–150 cm. A manual degrees-per-column of 0.2–10 overrides auto. Speed sync, the 180 deg/s minimum, axis Z, and the `frameDelay` fallback stay as in ADR-014. The settings are UART `0x15`/`0x16` and `GET`/`POST /api/spin/config`. EEPROM stays at address 32 with magic `0xC6` and version 2, so a `0xC5` degrees-per-image record does not load. A `0x16` frame is sized by its length byte because a centidegree or rate low byte can be `0xFE`.
 
 **Alternatives**: Keep 360 degrees per image. Rejected: it is the fan-poi model and distorts leash art. Store columns per revolution. Rejected: that number still depends on choosing how many copies fit, and the pitch-at-radius rule already fixes the column angle. A separate pixels-per-revolution field. Rejected: auto pitch is that quantity, derived from radius and the LED pitch constant.
 
@@ -255,10 +255,25 @@ The axis, bus, filter, minimum rate, and fixed-timing fallback below still stand
 
 **Context**: Agents kept treating the lead LED as a hub, the way a fan or a propeller spins. That geometry is wrong for this poi. ADR-016 already stores column pitch instead of degrees per image. This decision is the rule those agents have to read before they write display code.
 
-**Decision**: The rotation center is the performer's hand, the leash end. No LED is the hub. The strip is offset from that center and sweeps an arc. The default radius is 60 cm to the middle of the strip. Images advance one column at a time at `degreesPerColumn`. Auto pitch makes that angle the LED pitch (60 LEDs/m, 16.67 mm) divided by the radius, 1.59 degrees at 60 cm. The column index wraps at the bitmap width, so the picture tiles at its true aspect ratio. Do not stretch one image across 360 degrees. Do not polar-map or radially warp a bitmap as if LED 0 were a hub. Do not assign inner and outer LEDs different radii or per-LED timing compensation. LED 0 is the bottom of the image along the strip. Change this only if the owner asks. The same text is at the top of AGENTS.md, in CLAUDE.md, in the Copilot instructions, and in `.cursor/rules/spin-geometry.mdc`.
+**Decision**: The rotation center is the performer's hand, the leash end. No LED is the hub. The strip is offset from that center and sweeps an arc. The default radius is 60 cm to the middle of the strip. Images advance one column at a time at `degreesPerColumn`. Auto pitch makes that angle the LED pitch (now 144 LEDs/m, 6.94 mm; see ADR-018) divided by the radius, 0.66 degrees at 60 cm. The column index wraps at the bitmap width, so the picture tiles at its true aspect ratio. Do not stretch one image across 360 degrees. Do not polar-map or radially warp a bitmap as if LED 0 were a hub. Do not assign inner and outer LEDs different radii or per-LED timing compensation. LED 0 is the bottom of the image along the strip. Change this only if the owner asks. The same text is at the top of AGENTS.md, in CLAUDE.md, in the Copilot instructions, and in `.cursor/rules/spin-geometry.mdc`.
 
 **Alternatives**: Leave the rule only in ADR-016. Rejected: that ADR is about the gyro settings, and agents were still inventing hub mapping in other files. A per-LED radius correction so the outer pixels travel farther. Rejected unless the owner asks. The column is one time slice for the whole strip.
 
 **Consequences**: A new display path, image converter, or pattern that maps angle from LED index is a bug. Bitmap art that draws a starburst inside the picture is fine. That drawing is not the spin model.
+
+---
+
+### ADR-018: 144 LEDs/m strips, two per poi, one data pair
+
+**Date**: 2026-12-06
+**Status**: Active
+
+**Context**: The rebuild used one 60 LEDs/m strip (16.67 mm pitch, 1.59 degrees per column at 60 cm). The poi now uses 144 LEDs/m 5050 strip, still 32 LEDs long, with a second identical strip mounted back to back.
+
+**Decision**: `kSpinLedPitchMm` is 1000/144 mm, about 6.94 mm. Auto pitch at 60 cm is 0.66 degrees (66 centidegrees), about 545 columns per revolution. Images still tile. The column index wraps at the bitmap width. `NUM_LEDS` stays 32. Both strips share pin 11 and pin 13, so they show the same frame. The back side is a horizontal mirror and text reads backwards; a second data pin would be required to send it different data. Keep the split from the shared clock and data lines short. Full white is 64 × 60 mA, about 3.84 A. FastLED's APA102 default clock is 6 MHz. 32 frames are 140 bytes, about 187 µs, inside the about 917 µs column at 0.66 degrees and 720 deg/s.
+
+**Alternatives**: Clock 64 LEDs as one chain. Rejected: the two faces would then be different slices of one image, and the column time would have to cover twice the bits. A second data pin so the back strip can be un-mirrored. Not in this change. Leave the pitch at 60 LEDs/m. Rejected: the physical strips are 144/m, and auto pitch would draw columns wider than the pixels.
+
+**Consequences**: A saved manual degrees-per-column stays until it is written again. Auto pitch follows the new constant without an EEPROM magic change. The 4 A bench supply does not cover full white. The INA219 0.1 Ω reading saturates near 3.2 A. The D24V50F5 is 5 A.
 
 ---

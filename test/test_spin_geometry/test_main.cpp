@@ -2,21 +2,36 @@
 
 #include "SpinGeometry.h"
 
-void testAutoPitchAt60cmIs159Centidegrees() {
+void testPitchIs144LedsPerMeter() {
+  TEST_ASSERT_FLOAT_WITHIN(0.001f, 6.944f, kSpinLedPitchMm);
+  TEST_ASSERT_FLOAT_WITHIN(0.001f, 1000.0f / 144.0f, kSpinLedPitchMm);
+}
+
+void testAutoPitchAt60cmIs66Centidegrees() {
   const uint16_t centi = columnCentidegForRadius(60);
-  TEST_ASSERT_EQUAL_UINT16(159, centi);
+  TEST_ASSERT_EQUAL_UINT16(66, centi);
+  const float columnsPerRev = 360.0f / (centi / 100.0f);
+  TEST_ASSERT_TRUE(columnsPerRev > 540.0f);
+  TEST_ASSERT_TRUE(columnsPerRev < 550.0f);
 }
 
 void testColumnTimeIsDegreesOverRate() {
-  const uint32_t us = columnPeriodUsFor(1.59f, 720.0f);
-  TEST_ASSERT_UINT32_WITHIN(1, 2208, us);
-  TEST_ASSERT_EQUAL_UINT32(us, columnPeriodUsFor(1.59f, -720.0f));
+  const float degrees = columnCentidegForRadius(60) / 100.0f;
+  const uint32_t us = columnPeriodUsFor(degrees, 720.0f);
+  TEST_ASSERT_UINT32_WITHIN(1, 917, us);
+  TEST_ASSERT_TRUE(us > kSpinColumnMinUs);
+  TEST_ASSERT_EQUAL_UINT32(us, columnPeriodUsFor(degrees, -720.0f));
+  // FastLED APA102 default is 6 MHz. 32 LEDs are 140 bytes on the wire.
+  const uint32_t spiUs = (140u * 8u * 1000000u) / 6000000u;
+  TEST_ASSERT_EQUAL_UINT32(186, spiUs);
+  TEST_ASSERT_TRUE(spiUs * 4u < us);
 }
 
 void testColumnTimeDoesNotStretchToOneRevolution() {
-  const uint32_t tiled = columnPeriodUsFor(1.59f, 720.0f);
+  const float degrees = columnCentidegForRadius(60) / 100.0f;
+  const uint32_t tiled = columnPeriodUsFor(degrees, 720.0f);
   const uint32_t stretched = columnPeriodUsFor(360.0f / 64.0f, 720.0f);
-  TEST_ASSERT_TRUE(tiled < 3000);
+  TEST_ASSERT_TRUE(tiled < 1500);
   TEST_ASSERT_TRUE(stretched > 7000);
   TEST_ASSERT_TRUE(tiled < stretched);
 }
@@ -30,14 +45,16 @@ void testColumnIndexWrapsAtBitmapWidth() {
   TEST_ASSERT_EQUAL_UINT16(0, nextImageColumn(63, 64));
   TEST_ASSERT_EQUAL_UINT16(256, nextImageColumn(255, 400));
   TEST_ASSERT_EQUAL_UINT16(0, nextImageColumn(399, 400));
-  TEST_ASSERT_TRUE(64 * 1.59f < 360.0f);
+  const float degrees = columnCentidegForRadius(60) / 100.0f;
+  TEST_ASSERT_TRUE(64.0f * degrees < 360.0f);
 }
 
 int main(int argc, char** argv) {
   (void)argc;
   (void)argv;
   UNITY_BEGIN();
-  RUN_TEST(testAutoPitchAt60cmIs159Centidegrees);
+  RUN_TEST(testPitchIs144LedsPerMeter);
+  RUN_TEST(testAutoPitchAt60cmIs66Centidegrees);
   RUN_TEST(testColumnTimeIsDegreesOverRate);
   RUN_TEST(testColumnTimeDoesNotStretchToOneRevolution);
   RUN_TEST(testColumnIndexWrapsAtBitmapWidth);

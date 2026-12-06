@@ -76,7 +76,7 @@ Use simple patterns to confirm orientation before loading complex images:
 
 ## Spin rate and column width
 
-With a GY-521 fitted and speed sync on, each image column is held for `degreesPerColumn / spin rate`. The bitmap is not stretched across one revolution. The column index already wraps at the image width, so the picture tiles around the circle and keeps its proportions on a leash poi. Auto pitch (default) sets `degreesPerColumn` from the spin radius so one column's arc equals the LED pitch, 60 LEDs/m (16.67 mm). At the default 60 cm radius that is 1.59 degrees. A manual value from 0.2 to 10 degrees overrides it. Below the minimum rate (default 180 deg/s) the columns go back to the frame-rate delay, which is also the path when no gyro is fitted.
+With a GY-521 fitted and speed sync on, each image column is held for `degreesPerColumn / spin rate`. The bitmap is not stretched across one revolution. The column index already wraps at the image width, so the picture tiles around the circle and keeps its proportions on a leash poi. Auto pitch (default) sets `degreesPerColumn` from the spin radius so one column's arc equals the LED pitch, 144 LEDs/m (6.94 mm). At the default 60 cm radius that is 0.66 degrees. A manual value from 0.2 to 10 degrees overrides it. Below the minimum rate (default 180 deg/s) the columns go back to the frame-rate delay, which is also the path when no gyro is fitted.
 
 The rate comes from the gyro axis perpendicular to the spin plane. Default is the MPU-6050 Z axis: mount the GY-521 PCB parallel to that plane so Z points along the axle. On a leash the measured rate is still the revolution rate. See [WIRING.md](WIRING.md).
 

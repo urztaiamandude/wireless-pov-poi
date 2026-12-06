@@ -4,7 +4,7 @@ Follow [AGENTS.md](AGENTS.md). That file is the ruleset for every coding agent. 
 
 ## Spin geometry: leash poi, do not assume hub rotation
 
-The rotation center is the performer's hand, not LED 0 and not the middle of the strip. The strip is offset from that center (default 60 cm to the middle) and sweeps an arc. Columns advance at `degreesPerColumn` (auto: LED pitch over that radius, 1.59 degrees at 60 cm) and the bitmap tiles when the column index wraps. Do not stretch one image to 360 degrees, do not polar-map the picture around a hub LED, and do not compensate inner and outer LEDs with different radii. The full rule is in [AGENTS.md](AGENTS.md). Change it only if the owner asks.
+The rotation center is the performer's hand, not LED 0 and not the middle of the strip. The strip is offset from that center (default 60 cm to the middle) and sweeps an arc. Columns advance at `degreesPerColumn` (auto: LED pitch over that radius, 0.66 degrees at 60 cm with 144 LEDs/m) and the bitmap tiles when the column index wraps. Do not stretch one image to 360 degrees, do not polar-map the picture around a hub LED, and do not compensate inner and outer LEDs with different radii. The full rule is in [AGENTS.md](AGENTS.md). Change it only if the owner asks.
 
 ## While editing firmware
 
