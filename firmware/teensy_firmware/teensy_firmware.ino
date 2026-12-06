@@ -188,7 +188,7 @@ uint8_t currentMode = 0;  // 0=idle, 1=image, 2=pattern, 3=sequence, 4=live
 uint8_t currentIndex = 0;
 uint32_t lastUpdate = 0;
 uint32_t frameDelay = 20;  // 50 FPS default
-uint8_t currentColumn = 0;
+uint16_t currentColumn = 0;
 bool displaying = false;
 
 // Requested brightness. The battery warning may show a lower value.
@@ -862,6 +862,8 @@ void createDemoImages() {
   }
   Serial.println("Default image 2: Heart (64x32)");
 
+  // Bitmap art only. atan2 is inside the picture, not a polar map of the
+  // strip around LED 0. Display still tiles this bitmap. See AGENTS.md.
   // ── Image 3: Starburst (80×32) ──────────────────────────
   images[3].active = true;
   images[3].width  = W3;
@@ -1433,6 +1435,11 @@ void displayImage() {
   
   POVImage& img = images[currentIndex];
 
+  // Leash poi: one column of this bitmap, then the next. The hand is the
+  // center, not LED 0. nextImageColumn wraps at img.width so the picture
+  // tiles. It is not scaled to 360 degrees and not polar-mapped.
+  // See "Spin geometry: leash poi, do not assume hub rotation" in AGENTS.md.
+
   // Ensure sacrificial LEDs (indices 0..g_displayLedStart-1) stay black
   if (g_displayLedStart > 0) {
     for (int i = 0; i < g_displayLedStart; i++) {
@@ -1444,7 +1451,7 @@ void displayImage() {
     leds[i + g_displayLedStart] = (i < img.height) ? img.pixels[currentColumn][i] : CRGB::Black;
   }
   
-  currentColumn = (currentColumn + 1) % img.width;
+  currentColumn = nextImageColumn(currentColumn, img.width);
 }
 
 void displayPattern() {

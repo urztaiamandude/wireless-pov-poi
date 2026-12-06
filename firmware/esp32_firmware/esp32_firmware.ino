@@ -142,6 +142,8 @@ const int kSpinColumnMinUs = 500;
 const int kSpinColumnMaxUs = 50000;
 const float kSpinLedPitchMm = 1000.0f / 60.0f;
 
+// Same formula as columnCentidegForRadius() in SpinGeometry.h.
+// The hand is the center of rotation, not an LED. See AGENTS.md.
 static int spinColumnCentidegForRadius(int radiusCm) {
   const float degrees = (kSpinLedPitchMm / ((float)radiusCm * 10.0f)) * (180.0f / 3.14159265f);
   int centi = (int)(degrees * 100.0f + 0.5f);
