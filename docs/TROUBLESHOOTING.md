@@ -48,6 +48,14 @@ UART is crossed and only these pins:
 
 `GET /api/battery` should answer even with no pack. `present: false` means the Teensy did not return a sample: the INA219 is not on SDA pin 18 / SCL pin 19, the address is not 0x40, or the UART link is down. `present: true` and `pack: false` means the chip answered and the bus voltage is under 6 V (bench supply, or the XT60 is empty). That case does not shut the buck off. Current is only meaningful if the module shunt is 0.1 Ω. If the poi dies a few seconds after the pack sags under the cutoff, pin 2 has latched the D24V50F5 EN pin low. Recovery is a charged pack and a power cycle. If the buck never starts, pin 2 is being held low or something is pulling EN down. Leave EN to the module's own 100 kΩ pull-up. The warning does not replace a meter, and there is no BMS.
 
+## The picture stretches or shrinks as the spin changes, or it never tracks
+
+`GET /api/spin` should answer even with no gyro. `present: false` means the Teensy did not configure a GY-521: VCC is not 3.3 V, AD0 is not grounded (address must be 0x68), SDA/SCL are not pins 18 and 19, or the UART link is down. WHO_AM_I has to read 0x68. A clone that reads 0x70 is ignored on purpose, and columns stay on the frame-rate slider.
+
+`present: true` and `tracking: false` means the chip is up and the rate is under the minimum (default 180 deg/s, 30 RPM), speed sync is off, or the current mode is not an image. Patterns and the retro strobe keep their own timers. The axis in the JSON is the compile-time axis. Z is correct only when the PCB is parallel to the plane the LEDs sweep. If a hard spin barely moves the rate, the board is on the wrong axis: change `GYRO_SPIN_AXIS` and reflash.
+
+Power the INA219 from 3.3 V on this shared bus. A 5 V pull-up on SDA or SCL can stop both chips.
+
 ## More detail
 
 - Wiring: [WIRING.md](WIRING.md)

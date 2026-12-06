@@ -11,6 +11,7 @@ Portable, per poi:
 - Balance-charge the pack off the poi
 - 10 A switch in the battery positive
 - INA219 on the handle side of the XT60
+- GY-521 (MPU-6050) powered from the Teensy 3.3 V pin, not from the pack or the 5 V rail. It shares the INA219 I2C pins and is not in the battery current path.
 - Pololu **D24V50F5** (5 V, 5 A) buck
 - 1000 µF across 5 V at the buck and at the strip
 

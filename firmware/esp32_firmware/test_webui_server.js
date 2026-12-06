@@ -29,6 +29,36 @@ let batteryConfig = {
   fromTeensy: true
 };
 
+function columnCentidegForRadius(radiusCm) {
+  const degrees = ((1000 / 60) / (radiusCm * 10)) * (180 / Math.PI);
+  let centi = Math.round(degrees * 100);
+  if (centi < 20) centi = 20;
+  if (centi > 1000) centi = 1000;
+  return centi;
+}
+
+let spinConfig = {
+  syncEnabled: true,
+  autoPitch: true,
+  radiusCm: 60,
+  degreesPerColumn: columnCentidegForRadius(60) / 100,
+  minRateDegPerSec: 180,
+  ledPitchMm: 16.67,
+  axis: 'Z',
+  axisIndex: 2,
+  fullScaleDps: 2000,
+  columnMinUs: 500,
+  columnMaxUs: 50000,
+  fromTeensy: true
+};
+
+function spinLimitsOk(radius, centi, minRate) {
+  if (radius < 10 || radius > 150) return false;
+  if (centi < 20 || centi > 1000) return false;
+  if (minRate < 30 || minRate > 1500) return false;
+  return true;
+}
+
 function batteryLimitsOk(warn, critical, cutoff, capacity) {
   const warnCenti = Math.round(warn * 100);
   const criticalCenti = Math.round(critical * 100);
@@ -95,6 +125,44 @@ const routes = {
       fromTeensy: true
     };
     jsonResponse(res, 200, batteryConfig);
+  },
+  'GET /api/spin': (req, res) => {
+    jsonResponse(res, 200, {
+      present: true,
+      sample: true,
+      syncEnabled: spinConfig.syncEnabled,
+      tracking: spinConfig.syncEnabled,
+      axis: spinConfig.axis,
+      axisIndex: spinConfig.axisIndex,
+      degPerSec: 720,
+      rpm: 120,
+      revPerSec: 2,
+      fullScaleDps: spinConfig.fullScaleDps
+    });
+  },
+  'GET /api/spin/config': (req, res) => {
+    jsonResponse(res, 200, spinConfig);
+  },
+  'POST /api/spin/config': (req, res, body) => {
+    const d = parseJsonBody(body);
+    const radius = Math.round(Number(d.radiusCm));
+    const centi = Math.round(Number(d.degreesPerColumn) * 100);
+    const minRate = Math.round(Number(d.minRateDegPerSec));
+    if (!spinLimitsOk(radius, centi, minRate) || typeof d.syncEnabled !== 'boolean' || typeof d.autoPitch !== 'boolean') {
+      jsonResponse(res, 400, { error: 'Radius must be from 10 to 150 cm. Degrees per column must be from 0.2 to 10. Minimum rate must be from 30 to 1500 deg/s.' });
+      return;
+    }
+    const effective = d.autoPitch ? columnCentidegForRadius(radius) : centi;
+    spinConfig = {
+      ...spinConfig,
+      syncEnabled: d.syncEnabled,
+      autoPitch: d.autoPitch,
+      radiusCm: radius,
+      degreesPerColumn: effective / 100,
+      minRateDegPerSec: minRate,
+      fromTeensy: true
+    };
+    jsonResponse(res, 200, spinConfig);
   },
   'GET /api/status': (req, res) => {
     jsonResponse(res, 200, {

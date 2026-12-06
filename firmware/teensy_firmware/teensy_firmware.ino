@@ -15,6 +15,9 @@
  * - Optional MAX9814 on A0, powered from 3.3V
  * - ESP32-S3 on Serial1 (RX1=0, TX1=1)
  * - INA219 on I2C0 (SDA pin 18, SCL pin 19, address 0x40)
+ * - GY-521 (MPU-6050) on the same I2C0 bus, address 0x68 (AD0 low),
+ *   VCC 3.3 V. Spin rate retimes image columns. A missing chip leaves
+ *   the frameDelay gate unchanged.
  * - D24V50F5 EN from pin 2, open-drain low to shut the buck off. High-Z at boot.
  * - microSD in the built-in slot (SD_SUPPORT is enabled)
  */
@@ -62,11 +65,15 @@ static_assert(NUM_LEDS == 32, "NUM_LEDS must be 32 — physical APA102 count");
 #define AUDIO_SAMPLES 64     // Samples for running average
 #define AUDIO_NOISE_FLOOR 50 // Minimum threshold to filter ambient noise
 
-// INA219 on Wire (I2C0). BatteryMonitor.h uses these pin numbers.
+// INA219 and GY-521 share Wire (I2C0). Both headers use these pin numbers.
 #define BATTERY_I2C_SDA_PIN 18
 #define BATTERY_I2C_SCL_PIN 19
+#define GYRO_I2C_SDA_PIN 18
+#define GYRO_I2C_SCL_PIN 19
 static_assert(BATTERY_I2C_SDA_PIN == 18, "INA219 SDA stays on Teensy pin 18");
 static_assert(BATTERY_I2C_SCL_PIN == 19, "INA219 SCL stays on Teensy pin 19");
+static_assert(GYRO_I2C_SDA_PIN == BATTERY_I2C_SDA_PIN, "GY-521 shares I2C0 SDA with the INA219");
+static_assert(GYRO_I2C_SCL_PIN == BATTERY_I2C_SCL_PIN, "GY-521 shares I2C0 SCL with the INA219");
 // D24V50F5 EN. Pin 2 is free: not UART (0/1), not APA102 data/clock (11/13),
 // not the SPI MISO that sits with that clock (12), not I2C (18/19), not A0.
 // The SD socket uses the back pads (42-47), not this pin.
@@ -83,6 +90,7 @@ static const uint32_t kCriticalBlinkPeriodMs = 2000;
 static const uint32_t kCriticalBlinkDarkMs = 120;
 
 #include "BatteryMonitor.h"
+#include "SpinSensor.h"
 
 // Communication
 #define SERIAL_BAUD 115200
@@ -186,6 +194,9 @@ bool displaying = false;
 // Requested brightness. The battery warning may show a lower value.
 uint8_t g_userBrightness = 128;
 BatteryMonitor g_battery;
+SpinSensor g_spin;
+// Column gate in microseconds, used only while g_spin.columnPeriodUs() is non-zero.
+uint32_t lastColumnUs = 0;
 
 // Multi-poi sync time offset (in milliseconds)
 // When synced with a peer, this offset adjusts pattern timing so both poi
@@ -392,6 +403,132 @@ void sendBatteryConfig() {
   ESP32_SERIAL.write(0xFE);
 }
 
+// Spin settings live past the battery record (addresses 16-26).
+// 32 magic 0xC6, 33 version 2, 34 sync, 35 auto pitch, 36 radius cm,
+// 37 column pitch in centidegrees, 39 minimum rate in deg/s.
+// Little-endian uint16s. Magic 0xC5 (degrees per image) is ignored,
+// so an old record falls back to the leash defaults.
+#define SPIN_CFG_EEPROM_ADDR 32
+#define SPIN_CFG_MAGIC 0xC6
+#define SPIN_CFG_VERSION 2
+
+static int16_t clampInt16(float value) {
+  if (value >= 0.0f) value += 0.5f;
+  else value -= 0.5f;
+  if (value > 32767.0f) return 32767;
+  if (value < -32768.0f) return -32768;
+  return (int16_t)value;
+}
+
+void loadSpinConfig() {
+  if (EEPROM.read(SPIN_CFG_EEPROM_ADDR) != SPIN_CFG_MAGIC) return;
+  if (EEPROM.read(SPIN_CFG_EEPROM_ADDR + 1) != SPIN_CFG_VERSION) return;
+  const bool enabled = EEPROM.read(SPIN_CFG_EEPROM_ADDR + 2) != 0;
+  const bool autoPitch = EEPROM.read(SPIN_CFG_EEPROM_ADDR + 3) != 0;
+  const uint8_t radius = EEPROM.read(SPIN_CFG_EEPROM_ADDR + 4);
+  const uint16_t centi = eepromRead16(SPIN_CFG_EEPROM_ADDR + 5);
+  const uint16_t minRate = eepromRead16(SPIN_CFG_EEPROM_ADDR + 7);
+  if (!g_spin.setConfig(enabled, autoPitch, radius, centi, minRate)) {
+    Serial.println("Spin config in EEPROM rejected; compile-time defaults kept");
+  }
+}
+
+void saveSpinConfig() {
+  EEPROM.update(SPIN_CFG_EEPROM_ADDR, SPIN_CFG_MAGIC);
+  EEPROM.update(SPIN_CFG_EEPROM_ADDR + 1, SPIN_CFG_VERSION);
+  EEPROM.update(SPIN_CFG_EEPROM_ADDR + 2, g_spin.syncEnabled() ? 1 : 0);
+  EEPROM.update(SPIN_CFG_EEPROM_ADDR + 3, g_spin.autoPitch() ? 1 : 0);
+  EEPROM.update(SPIN_CFG_EEPROM_ADDR + 4, g_spin.radiusCm());
+  eepromWrite16(SPIN_CFG_EEPROM_ADDR + 5, g_spin.columnCentideg());
+  eepromWrite16(SPIN_CFG_EEPROM_ADDR + 7, g_spin.minRateDegPerSec());
+}
+
+void sendSpinReport() {
+  // 0xFF 0xBF flags axis dps_hi dps_lo rpm10_hi rpm10_lo rev100_hi rev100_lo 0xFE
+  // flags: bit0 chip configured, bit1 fresh sample, bit2 sync enabled, bit3 tracking
+  uint8_t flags = 0;
+  int16_t dps = 0;
+  int16_t rpm10 = 0;
+  int16_t rev100 = 0;
+  if (g_spin.isPresent()) {
+    flags |= 0x01;
+    if (g_spin.hasFreshSample()) flags |= 0x02;
+    if (g_spin.syncEnabled()) flags |= 0x04;
+    if (g_spin.tracking()) flags |= 0x08;
+    const float rate = g_spin.rateDegPerSec();
+    dps = clampInt16(rate);
+    rpm10 = clampInt16(rate * (10.0f / 6.0f));
+    rev100 = clampInt16(rate * (100.0f / 360.0f));
+  }
+  ESP32_SERIAL.write(0xFF);
+  ESP32_SERIAL.write(0xBF);
+  ESP32_SERIAL.write(flags);
+  ESP32_SERIAL.write(g_spin.axis());
+  ESP32_SERIAL.write((uint8_t)((uint16_t)dps >> 8));
+  ESP32_SERIAL.write((uint8_t)((uint16_t)dps & 0xFF));
+  ESP32_SERIAL.write((uint8_t)((uint16_t)rpm10 >> 8));
+  ESP32_SERIAL.write((uint8_t)((uint16_t)rpm10 & 0xFF));
+  ESP32_SERIAL.write((uint8_t)((uint16_t)rev100 >> 8));
+  ESP32_SERIAL.write((uint8_t)((uint16_t)rev100 & 0xFF));
+  ESP32_SERIAL.write(0xFE);
+}
+
+void sendSpinConfig() {
+  // Effective pitch: the auto value when auto is on, otherwise the manual one.
+  const uint16_t centi = g_spin.effectiveColumnCentideg();
+  const uint16_t minRate = g_spin.minRateDegPerSec();
+  ESP32_SERIAL.write(0xFF);
+  ESP32_SERIAL.write(0xB2);
+  ESP32_SERIAL.write(g_spin.syncEnabled() ? (uint8_t)1 : (uint8_t)0);
+  ESP32_SERIAL.write(g_spin.autoPitch() ? (uint8_t)1 : (uint8_t)0);
+  ESP32_SERIAL.write(g_spin.radiusCm());
+  ESP32_SERIAL.write((uint8_t)(centi >> 8));
+  ESP32_SERIAL.write((uint8_t)(centi & 0xFF));
+  ESP32_SERIAL.write((uint8_t)(minRate >> 8));
+  ESP32_SERIAL.write((uint8_t)(minRate & 0xFF));
+  ESP32_SERIAL.write(g_spin.axis());
+  ESP32_SERIAL.write(0xFE);
+}
+
+// Width of the image whose columns are on the strip right now.
+// Patterns, live frames, and an empty slot return 0 so the frameDelay
+// gate stays in charge.
+uint16_t activeImageWidth() {
+  uint8_t index = currentIndex;
+  bool image = false;
+  if (currentMode == 1) {
+    image = true;
+  } else if (currentMode == 3 && currentIndex < MAX_SEQUENCES && sequences[currentIndex].active && sequences[currentIndex].count > 0) {
+    const uint8_t item = sequences[currentIndex].items[currentSequenceItem];
+    if ((item & 0x80) == 0) {
+      image = true;
+      index = item & 0x7F;
+    }
+  }
+  if (!image || index >= MAX_IMAGES || !images[index].active) return 0;
+  return images[index].width;
+}
+
+void serviceDisplay() {
+  // Width 0 means this mode is not an image, so the frame-rate gate stays.
+  // The period itself does not use the width: columns tile at a fixed angle.
+  const uint32_t periodUs = (activeImageWidth() > 0) ? g_spin.columnPeriodUs() : 0;
+  if (periodUs > 0) {
+    const uint32_t nowUs = micros();
+    if ((uint32_t)(nowUs - lastColumnUs) >= periodUs) {
+      lastColumnUs = nowUs;
+      lastUpdate = millis();
+      updateDisplay();
+    }
+    return;
+  }
+  if (millis() - lastUpdate >= frameDelay) {
+    lastUpdate = millis();
+    lastColumnUs = micros();
+    updateDisplay();
+  }
+}
+
 void sendCutoffNotice() {
   ESP32_SERIAL.write(0xFF);
   ESP32_SERIAL.write(0xBC);
@@ -481,6 +618,16 @@ void setup() {
     Serial.println("INA219 not found at 0x40; battery monitor off");
   }
   loadBatteryConfig();
+
+  // Missing GY-521 keeps the frameDelay column gate. Do not halt.
+  if (g_spin.begin()) {
+    Serial.print("GY-521 at 0x68, spin axis ");
+    Serial.print(g_spin.axisName());
+    Serial.println(", ±2000 dps");
+  } else {
+    Serial.println("GY-521 not found at 0x68; column timing stays fixed");
+  }
+  loadSpinConfig();
   
   // Initialize storage
   initStorage();
@@ -519,22 +666,24 @@ void loop() {
   if (batteryBlinkDark()) {
     FastLED.clear();
     FastLED.show();
+    g_spin.poll(millis(), g_battery.i2cBusy());
     return;
   }
 
   // Retro Strobe (pattern 18) needs >1500 Hz FastLED.show() rate.
   // Bypass the normal frameDelay gate and use microsecond-precision timing.
+  // The gyro stays off this path so an I2C read cannot stretch a 300 µs phase.
   if (currentMode == 2 && currentIndex < MAX_PATTERNS &&
       patterns[currentIndex].active && patterns[currentIndex].type == RETRO_STROBE_PATTERN_TYPE) {
     displayRetroStrobe();
     return;
   }
 
-  // Update display based on current mode
-  if (millis() - lastUpdate >= frameDelay) {
-    lastUpdate = millis();
-    updateDisplay();
-  }
+  // Image columns follow the gyro when columnPeriodUs() is non-zero.
+  // Every other mode, a missing chip, sync off, or a rate under the
+  // minimum keeps the frameDelay millisecond gate above.
+  serviceDisplay();
+  g_spin.poll(millis(), g_battery.i2cBusy());
 }
 
 void initStorage() {
@@ -818,23 +967,36 @@ void processSerialCommands() {
     // Start of command marker
     if (byte == 0xFF && cmdBufferIndex == 0) {
       cmdBuffer[cmdBufferIndex++] = byte;
+      continue;
     }
-    // Continue building command
-    else if (cmdBufferIndex > 0) {
-      cmdBuffer[cmdBufferIndex++] = byte;
-      
-      // Prevent buffer overflow
-      if (cmdBufferIndex >= CMD_BUFFER_SIZE) {
-        Serial.println("WARNING: Command buffer overflow, resetting");
+    if (cmdBufferIndex == 0) continue;
+
+    cmdBuffer[cmdBufferIndex++] = byte;
+
+    if (cmdBufferIndex >= CMD_BUFFER_SIZE) {
+      Serial.println("WARNING: Command buffer overflow, resetting");
+      cmdBufferIndex = 0;
+      continue;
+    }
+
+    // 0x16 carries centidegrees and a rate. Either low byte can be 0xFE
+    // (2.54 deg, or 254 deg/s). The length byte sizes the frame, and 0xFE
+    // is only the trailer after that many payload bytes.
+    if (cmdBufferIndex >= 3 && cmdBuffer[1] == 0x16) {
+      const uint16_t frameLen = (uint16_t)cmdBuffer[2] + 4;
+      if (frameLen < 4 || frameLen > CMD_BUFFER_SIZE) {
         cmdBufferIndex = 0;
         continue;
       }
-      
-      // Check if we have end marker (commands vary in length)
-      if (byte == 0xFE && cmdBufferIndex >= 4) {
-        parseCommand();
-        cmdBufferIndex = 0;
-      }
+      if (cmdBufferIndex < frameLen) continue;
+      if (cmdBuffer[frameLen - 1] == 0xFE) parseCommand();
+      cmdBufferIndex = 0;
+      continue;
+    }
+
+    if (byte == 0xFE && cmdBufferIndex >= 4) {
+      parseCommand();
+      cmdBufferIndex = 0;
     }
   }
 }
@@ -1006,6 +1168,39 @@ void parseCommand() {
           sendAck(cmd);
         } else {
           Serial.println("Battery limits rejected");
+          ESP32_SERIAL.write(0xFF);
+          ESP32_SERIAL.write(0xAB);
+          ESP32_SERIAL.write(cmd);
+          ESP32_SERIAL.write(0xFE);
+        }
+      } else {
+        ESP32_SERIAL.write(0xFF);
+        ESP32_SERIAL.write(0xAB);
+        ESP32_SERIAL.write(cmd);
+        ESP32_SERIAL.write(0xFE);
+      }
+      break;
+
+    case 0x14:  // Spin report
+      sendSpinReport();
+      break;
+
+    case 0x15:  // Spin settings
+      sendSpinConfig();
+      break;
+
+    case 0x16:  // Set spin settings: enabled, auto, radius, centideg BE, min rate BE
+      if (dataLen >= 7) {
+        const bool enabled = cmdBuffer[3] != 0;
+        const bool autoPitch = cmdBuffer[4] != 0;
+        const uint8_t radius = cmdBuffer[5];
+        const uint16_t centi = ((uint16_t)cmdBuffer[6] << 8) | cmdBuffer[7];
+        const uint16_t minRate = ((uint16_t)cmdBuffer[8] << 8) | cmdBuffer[9];
+        if (g_spin.setConfig(enabled, autoPitch, radius, centi, minRate)) {
+          saveSpinConfig();
+          sendAck(cmd);
+        } else {
+          Serial.println("Spin settings rejected");
           ESP32_SERIAL.write(0xFF);
           ESP32_SERIAL.write(0xAB);
           ESP32_SERIAL.write(cmd);

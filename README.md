@@ -24,14 +24,17 @@ Open work: [TODO.md](TODO.md).
 | Bring-up power | 5 V, 4 A bench supply. |
 | Portable power | 3S 1300 mAh drone LiPo, XT60, quick-swap pod on the spin axis. **No BMS.** Balance-charge the pack off the poi. Pololu **D24V50F5** (5 V, 5 A) buck. INA219 on the **handle side** of the XT60. 10 A switch in the battery positive. |
 | Microphone | Optional MAX9814, powered from 3.3 V, output to Teensy **A0**. |
-| Storage | microSD in the Teensy 4.1 slot. `SD_SUPPORT` is compiled in. Images live in `/poi_images` (`.pov`), pattern presets in `/poi_patterns` (`.pat`). |
+| Spin sensor | GY-521 breakout (MPU-6050), I2C address `0x68` (AD0 low), on the same Teensy I2C0 bus as the INA219 (SDA 18, SCL 19). VCC from **3.3 V**. Gyro full scale ±2000 deg/s. |
+| Storage | microSD in the Teensy 4.1 slot. `SD_SUPPORT` is compiled in. Images live in `/poi_images` (`.pov`), pattern presets in `/poi_patterns` (`.pat`). A male-to-female flex ribbon, 15 cm or shorter, brings the socket out of the handle. |
 | Bulk capacitance | 1000 µF across 5 V at the regulator output and at the strip. |
 
 Wiring: [docs/WIRING.md](docs/WIRING.md). Power: [docs/POWER_SUPPLY_DESIGN.md](docs/POWER_SUPPLY_DESIGN.md). PSRAM soldering: [docs/PSRAM_INSTALLATION.md](docs/PSRAM_INSTALLATION.md).
 
 The Teensy reads an INA219 at I2C address `0x40` (SDA pin 18, SCL pin 19) when the chip answers. `GET /api/battery` returns voltage, current, and a percent estimate. Below **10.5 V** the sketch caps LED brightness at 80. Below **9.6 V** the cap is 32 and the strip blinks dark for 120 ms every 2 s. If the pack stays under **9.0 V** (3.0 V per cell) for about 3 seconds, the sketch blanks the LEDs and drives Teensy **pin 2** low into the D24V50F5 **EN** pin. That cutoff latches until a power cycle. There is still **no BMS**. A reading under 6 V is treated as no pack, so a bench 5 V supply does not dim the LEDs or shut the buck off. If nothing answers at `0x40`, monitoring stays off and the cutoff cannot trip. Confirm the breakout shunt is **0.1 Ω** (R100); current math assumes that. `GET` and `POST /api/battery/config` change the warn, critical, and cutoff voltages, whether cutoff is enabled, and the capacity. The Teensy stores those in EEPROM. The shunt value stays a compile-time constant.
 
-A Teensy that already has LED config in EEPROM (magic byte `0xA5` at address 0) keeps that saved sacrificial count instead of the compile-time default. Set it from the web UI, or clear that EEPROM byte, on a board that was programmed with the old default of 1.
+The same I2C0 bus also carries a GY-521 (MPU-6050) at address `0x68`. Power that module from **3.3 V**, tie AD0 to GND, and power the INA219 from 3.3 V as well so neither board's pull-ups take SDA or SCL to 5 V. The Teensy checks WHO_AM_I at boot. If the gyro is missing or stops answering, image columns keep the existing frame-rate timing. When it is present and speed sync is on, a spin of at least **180 deg/s** (30 RPM) holds each image column for a fixed angle, so the picture tiles around the circle instead of stretching to fill one revolution. That matches a leash poi swung on a tether. The default radius is **60 cm** from the spin center to the middle of the strip. Auto pitch sets the column angle so the arc at that radius equals the LED pitch (60 LEDs/m, 16.67 mm), which is **1.59 degrees** at 60 cm. A manual degrees-per-column overrides it. The gyro axis is **Z**: the PCB sits parallel to the spin plane, so the axis out of the board is the axle and the rate is still the revolution rate. That axis is a compile-time constant (`GYRO_SPIN_AXIS`), not a web setting. `GET /api/spin` reports rev/s and RPM. `GET` and `POST /api/spin/config` change speed sync, auto pitch, radius, degrees per column, and the minimum rate. Those are stored in Teensy EEPROM at address 32, past the battery record at address 16. Below the minimum rate the frame-rate slider is in charge again. The full scale is ±2000 deg/s (about 333 RPM); a faster spin saturates the gyro.
+
+A Teensy that already has LED config in EEPROM (magic byte `0xA5` at address 0) keeps that saved sacrificial count instead of the compile-time default. Set it from the web UI, or clear that EEPROM byte, on a board that was programmed with the old default of 1. Spin settings use a different record (magic `0xC6` at address 32) and do not touch the LED or battery bytes. An older `0xC5` record (degrees per image) is ignored and the leash defaults load.
 
 ## Architecture
 
@@ -72,6 +75,7 @@ mDNS is **not** a fixed `povpoi.local`. The firmware starts `http://povpoi-<id>.
 |---|---|
 | `firmware/teensy_firmware/teensy_firmware.ino` | The only Teensy firmware. |
 | `firmware/teensy_firmware/BatteryMonitor.h` | INA219 reader, included by the Teensy sketch. |
+| `firmware/teensy_firmware/SpinSensor.h` | GY-521 gyro reader, included by the Teensy sketch. Shares I2C0 with the INA219. |
 | `firmware/teensy_firmware/BMPImageReader.h` | Not included. Future BMP loader. |
 | `firmware/teensy_firmware/BMPImageSequence.h` | Not included. Future BMP playlist. |
 | `firmware/esp32_firmware/` | ESP32-S3 firmware, embedded page, and `webui/`. |
@@ -124,7 +128,7 @@ The workflow runs on every push to `main`, on pull requests that change `firmwar
 
 It is a debug build. The debug keystore is created by the Android Gradle plugin, so the workflow has no signing secrets. Join `POV-POI-WiFi` (`povpoi123`) before using the app with a poi.
 
-The ESP32 also serves this app at `http://192.168.4.1` when the built web UI is on SPIFFS. Open that address in the phone browser if you would rather not install the APK. When SPIFFS has no `/index.html`, that same address serves the smaller page embedded in the ESP32 firmware. Both pages show the pack reading from `GET /api/battery`.
+The ESP32 also serves this app at `http://192.168.4.1` when the built web UI is on SPIFFS. Open that address in the phone browser if you would rather not install the APK. When SPIFFS has no `/index.html`, that same address serves the smaller page embedded in the ESP32 firmware. Both pages show the pack reading from `GET /api/battery` and the spin rate from `GET /api/spin`.
 
 Image tools:
 
@@ -135,7 +139,7 @@ python3 -m pytest test_*.py -v
 
 ## What is already in the firmware
 
-Images, patterns 0–18 (including music-reactive 11–15 when a mic is fitted), sequences, brightness, frame rate, SD image and pattern files, BLE, a REST API, live frames, and multi-poi sync code. The Teensy PSRAM array is 200 images. The ESP32 API and sequence playback only reach slots 0–127. Sync is experimental until it is tried on two real poi: ESP-NOW pairing is not saved across reboot, mirror mode does not copy images, and the older HTTP sync route does not apply what it receives. OTA updates are not implemented. Battery monitoring reads the INA219, warns with a brightness cap, and can latch the D24V50F5 off through its EN pin.
+Images, patterns 0–18 (including music-reactive 11–15 when a mic is fitted), sequences, brightness, frame rate, SD image and pattern files, BLE, a REST API, live frames, and multi-poi sync code. The Teensy PSRAM array is 200 images. The ESP32 API and sequence playback only reach slots 0–127. Sync is experimental until it is tried on two real poi: ESP-NOW pairing is not saved across reboot, mirror mode does not copy images, and the older HTTP sync route does not apply what it receives. OTA updates are not implemented. Battery monitoring reads the INA219, warns with a brightness cap, and can latch the D24V50F5 off through its EN pin. Image column timing can follow a GY-521 gyro so a bitmap keeps a constant angular width; with no gyro, or below the minimum spin rate, columns stay on the fixed frame delay.
 
 ## License
 

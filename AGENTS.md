@@ -28,6 +28,7 @@ This is the rebuild Jordan is building. Treat it as current even where an older 
 - Level shift: two SN74AHCT1G125 single-gate buffers per poi (SOT-23-5, VCC = 5 V, OE to GND), one for data (Teensy pin 11) and one for clock (pin 13).
 - Sacrificial LED count default is 0, and it stays configurable. The MOSFET-plus-sacrificial-LED chain is an alternative, not the default build.
 - Portable power: 3S 1300 mAh drone LiPo on XT60 in a quick-swap pod on the spin axis, 10 A switch, INA219 on the handle side of the XT60, Pololu D24V50F5 (5 V, 5 A). No BMS. Bring-up power is a 5 V 4 A bench supply. The INA219 is on Teensy I2C pins 18 (SDA) and 19 (SCL), address 0x40. The sketch reads it when the chip answers. `GET /api/battery` returns that reading. No answer leaves monitoring off and the cutoff cannot trip. Below 10.5 V the LED brightness is capped; below 9.6 V the strip also blinks. A pack that stays under 9.0 V for about 3 seconds blanks the LEDs and drives Teensy pin 2 low into the D24V50F5 EN pin. That cutoff latches until a power cycle. A bus voltage under 6 V is not a pack. `GET` and `POST /api/battery/config` change the three voltages, the cutoff enable, and the capacity; the Teensy keeps them in EEPROM. The 0.1 Ω shunt stays a compile-time constant.
+- GY-521 (MPU-6050) on that same I2C0 bus, address 0x68 with AD0 low, VCC from 3.3 V. Gyro full scale ±2000 deg/s. Default spin axis is Z (`GYRO_SPIN_AXIS`), the axis perpendicular to the spin plane when the PCB is parallel to that plane. Column time is degrees per column divided by the measured rate, so an image tiles around the circle and is not stretched to 360 degrees. Auto pitch (default on) sets that angle from the spin radius (default 60 cm) and the LED pitch, 60 LEDs/m. At 60 cm the column is 1.59 degrees. `GET /api/spin` is the live rate. `GET` and `POST /api/spin/config` store speed sync, auto pitch, radius (10–150 cm), degrees per column (0.2–10), and the minimum rate (default 180 deg/s) in EEPROM at address 32. No chip, sync off, or a slower spin keeps the fixed `frameDelay` column gate. Power the INA219 from 3.3 V too, so the shared bus is not pulled up to 5 V.
 - Optional MAX9814 on Teensy A0, powered from 3.3 V.
 
 A hardware change (part, pin, power path, LED count, level shifter) updates all of these in the same PR:
@@ -55,6 +56,7 @@ Checked against the sketches.
 - The serial frame is `0xFF CMD LEN DATA 0xFE` only. There is no second checksum framing.
 - Microphone defines in the sketch: `AUDIO_PIN A0`, `AUDIO_SAMPLES 64`, `AUDIO_NOISE_FLOOR 50`. Power the MAX9814 from 3.3 V.
 - Battery: `BatteryMonitor.h` is included. Default pack is 1300 mAh 3S. The shunt assumption is 0.1 Ω (`R100`), calibration `4096`, current LSB 100 µA. UART battery command is `0x11` (reply marker `0xBE`). A bus voltage under 6 V is reported as no pack and does not cap brightness.
+- Spin: `SpinSensor.h` is included. GY-521 at 0x68 on the INA219's I2C pins. UART `0x14` (reply `0xBF`) is the rate. UART `0x15` / `0x16` (reply `0xB2`) are the speed-sync settings. Image columns use that rate only while sync is on, a sample is fresh, and the absolute rate is at least the minimum. Patterns, live frames, and the retro strobe keep their own timers. The strobe path does not read the gyro.
 - The ESP32 sources do not call `ps_malloc()` or `malloc()`. Do not rewrite allocations unless the change is about memory.
 
 ## Project memory
@@ -79,7 +81,7 @@ Delete an unused file. Do not move it to `archive/`, `old/`, `legacy/`, or a new
 
 Do not add a second document for a topic that already has a page. Edit that page.
 
-`BMPImageReader.h` and `BMPImageSequence.h` are unused today. Leave them until a change actually wires them in. Do not relocate them. `BatteryMonitor.h` is included by `teensy_firmware.ino`.
+`BMPImageReader.h` and `BMPImageSequence.h` are unused today. Leave them until a change actually wires them in. Do not relocate them. `BatteryMonitor.h` and `SpinSensor.h` are included by `teensy_firmware.ino`.
 
 ## Branches and pull requests
 
@@ -102,6 +104,7 @@ Do not add a second document for a topic that already has a page. Edit that page
 - `COLOR_ORDER` is `BGR`. On first power-up, check it against a known red. Many APA102 strips are `BRG`.
 - A Teensy with EEPROM magic `0xA5` at address 0, or an ESP32 that already saved `hw_sacLeds`, keeps that saved sacrificial count. The compile-time default does not erase that store.
 - The INA219 warning caps brightness and blinks. The cutoff drives Teensy pin 2 low into the D24V50F5 EN pin and latches until a power cycle. Pin 2 stays high-Z (`INPUT_DISABLE`) at boot so the regulator's 100 kΩ pull-up to VIN holds EN on. Do not add a pull-down on EN, and do not drive the pin high: EN sits at pack voltage. There is no BMS. A 0.1 Ω shunt is assumed; a different shunt makes the current reading wrong. A reading under 6 V does not warn and does not shut the buck off.
+- A missing GY-521, or a spin under the saved minimum rate, leaves column timing on `frameDelay`. Speed-sync settings persist at EEPROM address 32 (magic `0xC6`). A `0xC5` degrees-per-image record is ignored. The record is separate from the battery record at 16. The spin axis is `GYRO_SPIN_AXIS` in `SpinSensor.h`, not a runtime field. LED pitch is `GYRO_LED_PITCH_MM` (60 LEDs/m). ±2000 deg/s is the full scale.
 - `BMPImageReader.h` and `BMPImageSequence.h` in `firmware/teensy_firmware/` are not `#include`d.
 - Shipped UI is the React app in `firmware/esp32_firmware/webui/` (built to `dist/`) and the PROGMEM page in `esp32_firmware.ino` when SPIFFS has no `index.html`. `web_preview.html` and `test_webui_server.js` are local tools. Fixes to on-device behavior go in the React app or the sketch, not those two files.
 - The PROGMEM page stays self-contained (no CDN, relative API paths). The React app is a normal Vite build and is allowed to use npm.

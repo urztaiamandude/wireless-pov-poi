@@ -72,6 +72,11 @@ Image slots the ESP32 will assign, load, or put in a sequence are **0–127**. T
 | GET | `/` |
 | GET | `/api/status` |
 | GET | `/api/battery` |
+| GET | `/api/battery/config` |
+| POST | `/api/battery/config` |
+| GET | `/api/spin` |
+| GET | `/api/spin/config` |
+| POST | `/api/spin/config` |
 | POST | `/api/mode` |
 | POST | `/api/brightness` |
 | POST | `/api/framerate` |
@@ -194,6 +199,66 @@ No body. The ESP32 sends UART `0x12`. If the Teensy does not answer, the body is
 All five fields are required. Each voltage must be above 6.00 V and at most 12.60 V, and cutoff must be strictly below critical, which must be strictly below warn. Capacity is 100 to 20000 mAh. `cutoffEnabled` is a boolean. A bad body is **400** with `error`. The ESP32 checks first, then the Teensy checks again on UART `0x13`. Success is **200** and the same shape as GET, with the values rounded to centivolts and whole mAh. The Teensy writes them to EEPROM at address 16 (magic `0xB1`). A latched cutoff is not stored: recovery is a power cycle, and a pack that is still low starts the debounce again. Disabling the cutoff does not turn the regulator back on after it has already latched.
 
 Current assumes a **0.1 Ω** shunt and calibration 4096 (100 µA per bit). The shunt saturates near 3.2 A. A module marked with a different shunt value will report the wrong current until `kIna219ShuntOhms` and `kIna219Calibration` change together.
+
+## GET `/api/spin`
+
+No body. The ESP32 sends UART `0x14` and waits up to 300 ms for the `0xBF` report.
+
+```json
+{
+  "present": true,
+  "sample": true,
+  "syncEnabled": true,
+  "tracking": true,
+  "axis": "Z",
+  "axisIndex": 2,
+  "degPerSec": 720,
+  "rpm": 120,
+  "revPerSec": 2,
+  "fullScaleDps": 2000
+}
+```
+
+`present` is false when the GY-521 is not configured (no MPU-6050 at `0x68`, or the UART reply did not arrive). The body then also has `"error": "no spin reading"`. HTTP status is still **200**. `sample` is a reading newer than 250 ms. `tracking` means image columns are using that rate right now. `rpm` and `revPerSec` keep the gyro's sign; column timing uses the absolute rate. `fullScaleDps` is 2000. The axis names are X, Y, and Z for indexes 0, 1, and 2.
+
+## GET `/api/spin/config`
+
+No body. The ESP32 sends UART `0x15`. If the Teensy does not answer, the body is the compile-time defaults and `fromTeensy` is false. HTTP status is still **200**.
+
+```json
+{
+  "syncEnabled": true,
+  "autoPitch": true,
+  "radiusCm": 60,
+  "degreesPerColumn": 1.59,
+  "minRateDegPerSec": 180,
+  "ledPitchMm": 16.67,
+  "axis": "Z",
+  "axisIndex": 2,
+  "fullScaleDps": 2000,
+  "columnMinUs": 500,
+  "columnMaxUs": 50000,
+  "fromTeensy": true
+}
+```
+
+`axis`, `ledPitchMm`, `fullScaleDps`, `columnMinUs`, and `columnMaxUs` are firmware constants. POST cannot change them. `degreesPerColumn` is the pitch timing uses. With `autoPitch` true it is computed from `radiusCm` so one column's arc equals `ledPitchMm` (60 LEDs/m). At 60 cm that is 1.59 degrees. The image tiles around the circle at that angle per column. It is not stretched to 360 degrees. The minimum rate is the spin below which the fixed frame delay stays in charge.
+
+## POST `/api/spin/config`
+
+```json
+{
+  "syncEnabled": true,
+  "autoPitch": true,
+  "radiusCm": 60,
+  "degreesPerColumn": 1.59,
+  "minRateDegPerSec": 180
+}
+```
+
+All five fields are required. `radiusCm` is 10 to 150. `degreesPerColumn` is 0.2 to 10. `minRateDegPerSec` is 30 to 1500. `syncEnabled` and `autoPitch` are booleans. A bad body is **400** with `error`. The ESP32 checks first, then the Teensy checks again on UART `0x16`. Success is **200** and the same shape as GET. Degrees are rounded to 0.01. When `autoPitch` is true the returned `degreesPerColumn` is the radius-derived pitch, and the posted manual pitch is stored for when auto is turned off. The Teensy writes them to EEPROM at address 32 (magic `0xC6`, version 2). A magic `0xC5` record is ignored. The axis is not in the body.
+
+Column time, while `tracking` is true, is `degreesPerColumn / abs(degPerSec)` seconds, clamped to 500–50000 µs. Image width is not part of that time. The column index wraps, so the bitmap repeats. Patterns, live frames, and the retro strobe do not use it.
 
 ## POST `/api/mode`
 

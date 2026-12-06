@@ -71,7 +71,13 @@ Use simple patterns to confirm orientation before loading complex images:
 | Frame rate range | 10-1000 FPS (Teensy hardware limit; validate on hardware) |
 | LED type | APA102 |
 
-Validation note: spin at the target frame rate and confirm the image remains smooth and stable with no visible flicker or tearing; reduce FPS if artifacts appear.
+## Spin rate and column width
+
+With a GY-521 fitted and speed sync on, each image column is held for `degreesPerColumn / spin rate`. The bitmap is not stretched across one revolution. The column index already wraps at the image width, so the picture tiles around the circle and keeps its proportions on a leash poi. Auto pitch (default) sets `degreesPerColumn` from the spin radius so one column's arc equals the LED pitch, 60 LEDs/m (16.67 mm). At the default 60 cm radius that is 1.59 degrees. A manual value from 0.2 to 10 degrees overrides it. Below the minimum rate (default 180 deg/s) the columns go back to the frame-rate delay, which is also the path when no gyro is fitted.
+
+The rate comes from the gyro axis perpendicular to the spin plane. Default is the MPU-6050 Z axis: mount the GY-521 PCB parallel to that plane so Z points along the axle. On a leash the measured rate is still the revolution rate. See [WIRING.md](WIRING.md).
+
+Validation note: spin at the target frame rate and confirm the image remains smooth and stable with no visible flicker or tearing; reduce FPS if artifacts appear. With speed sync on, confirm one column stays the same angle at two different spin rates above the minimum, and that the picture repeats around the circle instead of filling it once.
 
 ## Quick Reference Commands
 ```bash

@@ -129,6 +129,27 @@ const Dashboard: React.FC<DashboardProps> = ({ previewUrl }) => {
   const [packCutoffEnabled, setPackCutoffEnabled] = useState(true);
   const [packConfigMessage, setPackConfigMessage] = useState('');
   const [packConfigError, setPackConfigError] = useState(false);
+  const [spin, setSpin] = useState<{
+    present: boolean;
+    sample: boolean;
+    syncEnabled: boolean;
+    tracking: boolean;
+    axis: string;
+    degPerSec: number;
+    rpm: number;
+    revPerSec: number;
+    fullScaleDps: number;
+  } | null>(null);
+  const [spinEnabled, setSpinEnabled] = useState(true);
+  const [spinAuto, setSpinAuto] = useState(true);
+  const [spinRadius, setSpinRadius] = useState('60');
+  const [spinDegrees, setSpinDegrees] = useState('1.59');
+  const [spinMinRate, setSpinMinRate] = useState('180');
+  const [spinPitchMm, setSpinPitchMm] = useState('16.67');
+  const [spinAxisLabel, setSpinAxisLabel] = useState('Z');
+  const [spinFullScale, setSpinFullScale] = useState(2000);
+  const [spinConfigMessage, setSpinConfigMessage] = useState('');
+  const [spinConfigError, setSpinConfigError] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const lastBrightnessInteraction = useRef<number>(0);
@@ -224,6 +245,35 @@ const Dashboard: React.FC<DashboardProps> = ({ previewUrl }) => {
   }, [deviceHost]);
 
   useEffect(() => {
+    const loadSpin = async () => {
+      try {
+        const res = await fetch(`${getDeviceBase()}/api/spin`, { signal: AbortSignal.timeout(2000) });
+        if (!res.ok) {
+          setSpin(null);
+          return;
+        }
+        const data = await res.json();
+        setSpin({
+          present: !!data.present,
+          sample: !!data.sample,
+          syncEnabled: !!data.syncEnabled,
+          tracking: !!data.tracking,
+          axis: typeof data.axis === 'string' ? data.axis : 'Z',
+          degPerSec: typeof data.degPerSec === 'number' ? data.degPerSec : 0,
+          rpm: typeof data.rpm === 'number' ? data.rpm : 0,
+          revPerSec: typeof data.revPerSec === 'number' ? data.revPerSec : 0,
+          fullScaleDps: typeof data.fullScaleDps === 'number' ? data.fullScaleDps : 2000,
+        });
+      } catch {
+        setSpin(null);
+      }
+    };
+    loadSpin();
+    const interval = setInterval(loadSpin, 2000);
+    return () => clearInterval(interval);
+  }, [deviceHost]);
+
+  useEffect(() => {
     const loadConfig = async () => {
       try {
         const res = await fetch(`${getDeviceBase()}/api/battery/config`, { signal: AbortSignal.timeout(2000) });
@@ -239,6 +289,27 @@ const Dashboard: React.FC<DashboardProps> = ({ previewUrl }) => {
       }
     };
     loadConfig();
+  }, [deviceHost]);
+
+  useEffect(() => {
+    const loadSpinConfig = async () => {
+      try {
+        const res = await fetch(`${getDeviceBase()}/api/spin/config`, { signal: AbortSignal.timeout(2000) });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (typeof data.syncEnabled === 'boolean') setSpinEnabled(data.syncEnabled);
+        if (typeof data.autoPitch === 'boolean') setSpinAuto(data.autoPitch);
+        if (typeof data.radiusCm === 'number') setSpinRadius(String(data.radiusCm));
+        if (typeof data.degreesPerColumn === 'number') setSpinDegrees(data.degreesPerColumn.toFixed(2));
+        if (typeof data.minRateDegPerSec === 'number') setSpinMinRate(String(data.minRateDegPerSec));
+        if (typeof data.ledPitchMm === 'number') setSpinPitchMm(data.ledPitchMm.toFixed(2));
+        if (typeof data.axis === 'string') setSpinAxisLabel(data.axis);
+        if (typeof data.fullScaleDps === 'number') setSpinFullScale(data.fullScaleDps);
+      } catch {
+        // The live rate still updates if the config route is missing.
+      }
+    };
+    loadSpinConfig();
   }, [deviceHost]);
 
   const savePackConfig = async () => {
@@ -280,6 +351,69 @@ const Dashboard: React.FC<DashboardProps> = ({ previewUrl }) => {
     } catch {
       setPackConfigError(true);
       setPackConfigMessage('No reply from the poi.');
+    }
+  };
+
+  const columnDegreesForRadius = (cm: number) => {
+    const deg = ((1000 / 60) / (cm * 10)) * (180 / Math.PI);
+    return Math.round(deg * 100) / 100;
+  };
+
+  const onSpinRadius = (value: string) => {
+    setSpinRadius(value);
+    if (!spinAuto) return;
+    const cm = Number(value);
+    if (cm >= 10 && cm <= 150) setSpinDegrees(columnDegreesForRadius(cm).toFixed(2));
+  };
+
+  const onSpinAuto = (on: boolean) => {
+    setSpinAuto(on);
+    if (!on) return;
+    const cm = Number(spinRadius);
+    if (cm >= 10 && cm <= 150) setSpinDegrees(columnDegreesForRadius(cm).toFixed(2));
+  };
+
+  const saveSpinConfig = async () => {
+    const radius = Math.round(Number(spinRadius));
+    const centi = Math.round(Number(spinDegrees) * 100);
+    const minRate = Math.round(Number(spinMinRate));
+    if (!(radius >= 10 && radius <= 150)) {
+      setSpinConfigError(true);
+      setSpinConfigMessage('Spin radius must be from 10 to 150 cm.');
+      return;
+    }
+    if (!(centi >= 20 && centi <= 1000)) {
+      setSpinConfigError(true);
+      setSpinConfigMessage('Degrees per column must be from 0.2 to 10.');
+      return;
+    }
+    if (!(minRate >= 30 && minRate <= 1500)) {
+      setSpinConfigError(true);
+      setSpinConfigMessage('Minimum rate must be from 30 to 1500 deg/s.');
+      return;
+    }
+    try {
+      const res = await fetch(`${getDeviceBase()}/api/spin/config`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          syncEnabled: spinEnabled,
+          autoPitch: spinAuto,
+          radiusCm: radius,
+          degreesPerColumn: centi / 100,
+          minRateDegPerSec: minRate,
+        }),
+        signal: AbortSignal.timeout(3000),
+      });
+      const body = await res.json().catch(() => ({}));
+      setSpinConfigError(!res.ok);
+      setSpinConfigMessage(res.ok ? 'Saved on the Teensy.' : (body.error || 'Rejected'));
+      if (res.ok && typeof body.degreesPerColumn === 'number') {
+        setSpinDegrees(body.degreesPerColumn.toFixed(2));
+      }
+    } catch {
+      setSpinConfigError(true);
+      setSpinConfigMessage('No reply from the poi.');
     }
   };
 
@@ -914,6 +1048,57 @@ const Dashboard: React.FC<DashboardProps> = ({ previewUrl }) => {
             </button>
             {packConfigMessage && (
               <p className={`text-xs ${packConfigError ? 'text-rose-300' : 'text-emerald-300'}`}>{packConfigMessage}</p>
+            )}
+          </div>
+
+          <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-4 space-y-2">
+            <div className="text-[9px] font-black text-slate-500 uppercase tracking-widest flex items-center gap-2">
+              <Gauge size={12} className="text-sky-400" />
+              Spin
+            </div>
+            {!spin || !spin.present ? (
+              <div className="text-xs text-slate-400">No GY-521 reading. Column timing stays on the frame rate.</div>
+            ) : (
+              <>
+                <div className={`text-lg font-bold font-mono ${spin.tracking ? 'text-sky-300' : 'text-slate-200'}`}>
+                  {Math.abs(spin.revPerSec).toFixed(2)} rev/s · {Math.abs(spin.rpm).toFixed(0)} RPM
+                </div>
+                <div className="text-[10px] text-slate-400 font-mono">
+                  {spin.degPerSec.toFixed(0)} deg/s
+                  {spin.tracking ? ' · columns tracking spin' : ' · fixed column timing'}
+                </div>
+              </>
+            )}
+            <div className="grid grid-cols-2 gap-2 pt-2">
+              <label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">
+                Radius cm
+                <input value={spinRadius} onChange={e => onSpinRadius(e.target.value)} type="number" min={10} max={150} step={1} className="mt-1 w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-2 text-sm text-white font-mono normal-case tracking-normal" />
+              </label>
+              <label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">
+                Deg / column
+                <input value={spinDegrees} onChange={e => setSpinDegrees(e.target.value)} type="number" min={0.2} max={10} step={0.01} disabled={spinAuto} className="mt-1 w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-2 text-sm text-white font-mono normal-case tracking-normal disabled:opacity-60" />
+              </label>
+              <label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">
+                Min deg/s
+                <input value={spinMinRate} onChange={e => setSpinMinRate(e.target.value)} type="number" min={30} max={1500} step={1} className="mt-1 w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-2 text-sm text-white font-mono normal-case tracking-normal" />
+              </label>
+            </div>
+            <label className="flex items-center gap-2 text-xs text-slate-300">
+              <input type="checkbox" checked={spinAuto} onChange={e => onSpinAuto(e.target.checked)} className="accent-sky-400" />
+              Auto: one column equals the LED pitch at this radius
+            </label>
+            <label className="flex items-center gap-2 text-xs text-slate-300">
+              <input type="checkbox" checked={spinEnabled} onChange={e => setSpinEnabled(e.target.checked)} className="accent-sky-400" />
+              Match column timing to spin speed
+            </label>
+            <p className="text-[10px] text-slate-500">
+              Axis {spin?.axis || spinAxisLabel}, full scale ±{spin?.fullScaleDps || spinFullScale} deg/s. LED pitch {spinPitchMm} mm. The image tiles around the circle at this angle per column. It is not stretched to fill one turn. The board sits parallel to the spin plane, so axis Z is the axle.
+            </p>
+            <button type="button" onClick={saveSpinConfig} className="w-full py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-white">
+              Save spin settings
+            </button>
+            {spinConfigMessage && (
+              <p className={`text-xs ${spinConfigError ? 'text-rose-300' : 'text-emerald-300'}`}>{spinConfigMessage}</p>
             )}
           </div>
 
