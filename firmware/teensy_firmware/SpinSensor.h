@@ -1,6 +1,11 @@
 /*
  * GY-521 (MPU-6050) spin-rate reader for the Teensy 4.1 sketch.
  *
+ * Leash poi: the hand is the center of rotation, not LED 0. Column time
+ * and the wrap that tiles the bitmap live in SpinGeometry.h. Do not
+ * polar-map the strip. See "Spin geometry: leash poi, do not assume hub
+ * rotation" in AGENTS.md.
+ *
  * Included by teensy_firmware.ino. The chip shares I2C0 with the INA219
  * (BatteryMonitor.h): SDA pin 18, SCL pin 19. This header never calls
  * Wire.end() and it uses the same 400 kHz clock. poll() does at most one
@@ -40,6 +45,8 @@
 
 #ifndef SPIN_SENSOR_H
 #define SPIN_SENSOR_H
+
+#include "SpinGeometry.h"
 
 #if defined(__INTELLISENSE__) || defined(__clangd__)
   #include <cstdint>
@@ -127,9 +134,8 @@ static const uint32_t GYRO_RETRY_PERIOD_MS = 5000;
 static const uint32_t GYRO_WAKE_SETTLE_MS = 100;
 static const uint32_t GYRO_STALE_MS = 250;
 
-// 60 LEDs/m. Center-to-center pitch is 16.666... mm. Auto column pitch
-// makes one column's arc at the spin radius equal this length.
-static const float GYRO_LED_PITCH_MM = 1000.0f / 60.0f;
+// 60 LEDs/m. The number and the auto-pitch formula live in SpinGeometry.h.
+static const float GYRO_LED_PITCH_MM = kSpinLedPitchMm;
 
 // Runtime defaults. EEPROM (sketch, address 32, magic 0xC6) overrides these.
 // A leash plus handle is about 60 cm from the spin center to the middle
@@ -142,26 +148,20 @@ static const uint8_t GYRO_RADIUS_CM_MAX = 150;
 static const uint16_t GYRO_MIN_RATE_DPS_DEFAULT = 180;
 
 // Column pitch is stored in centidegrees (0.01 deg). 20 = 0.20 deg, 1000 = 10.00 deg.
-static const uint16_t GYRO_COLUMN_CENTIDEG_MIN = 20;
-static const uint16_t GYRO_COLUMN_CENTIDEG_MAX = 1000;
+static const uint16_t GYRO_COLUMN_CENTIDEG_MIN = kSpinColumnCentidegMin;
+static const uint16_t GYRO_COLUMN_CENTIDEG_MAX = kSpinColumnCentidegMax;
 static const uint16_t GYRO_MIN_RATE_MIN = 30;
 static const uint16_t GYRO_MIN_RATE_MAX = 1500;
 
-// degrees = (pitch_mm / radius_mm) * (180 / pi). Centidegrees, rounded.
 inline uint16_t gyroColumnCentidegForRadius(uint8_t radiusCm) {
-  const float radiusMm = (float)radiusCm * 10.0f;
-  const float degrees = (GYRO_LED_PITCH_MM / radiusMm) * (180.0f / 3.14159265f);
-  float centi = degrees * 100.0f + 0.5f;
-  if (centi < (float)GYRO_COLUMN_CENTIDEG_MIN) centi = (float)GYRO_COLUMN_CENTIDEG_MIN;
-  if (centi > (float)GYRO_COLUMN_CENTIDEG_MAX) centi = (float)GYRO_COLUMN_CENTIDEG_MAX;
-  return (uint16_t)centi;
+  return columnCentidegForRadius(radiusCm);
 }
 
 // APA102 clock-out for 32 LEDs needs a few hundred microseconds.
 // 500 µs is the fastest column. 50 ms is the slowest while tracking,
 // so a narrow image near the minimum rate cannot freeze the strip.
-static const uint32_t GYRO_COLUMN_MIN_US = 500;
-static const uint32_t GYRO_COLUMN_MAX_US = 50000;
+static const uint32_t GYRO_COLUMN_MIN_US = kSpinColumnMinUs;
+static const uint32_t GYRO_COLUMN_MAX_US = kSpinColumnMaxUs;
 
 class SpinSensor {
 public:
@@ -280,13 +280,8 @@ inline bool SpinSensor::setConfig(bool enabled, bool autoPitch, uint8_t radiusCm
 
 inline uint32_t SpinSensor::columnPeriodUs() const {
   if (!tracking()) return 0;
-  const float rate = absoluteRate(m_smoothedDps);
-  if (rate < 1.0f) return 0;
   const float degrees = (float)effectiveColumnCentideg() / 100.0f;
-  float us = (degrees * 1000000.0f) / rate;
-  if (us < (float)GYRO_COLUMN_MIN_US) us = (float)GYRO_COLUMN_MIN_US;
-  if (us > (float)GYRO_COLUMN_MAX_US) us = (float)GYRO_COLUMN_MAX_US;
-  return (uint32_t)(us + 0.5f);
+  return columnPeriodUsFor(degrees, absoluteRate(m_smoothedDps));
 }
 
 inline bool SpinSensor::readRegister(uint8_t reg, uint8_t& value) {

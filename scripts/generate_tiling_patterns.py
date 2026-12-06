@@ -221,7 +221,11 @@ def gen_diamonds(colors: list[tuple[int, int, int]], height: int,
 
 def gen_spiral(colors: list[tuple[int, int, int]], height: int,
                turns: int = 2, width: int = 64) -> Image.Image:
-    """Helical bands that wrap around the poi; one full revolution = *width*."""
+    """Helical bands drawn inside the bitmap. The helix period is *width*.
+
+    Display timing does not stretch this bitmap to one revolution. The
+    hand is the center of rotation. See AGENTS.md, spin geometry.
+    """
     img = Image.new("RGB", (width, height))
     for x in range(width):
         for y in range(height):
@@ -346,10 +350,11 @@ def gen_helix(colors: list[tuple[int, int, int]], height: int,
 
 def gen_starburst(colors: list[tuple[int, int, int]], height: int,
                   width: int = 64) -> Image.Image:
-    """Starburst — radial rays emanating from the vertical centre.
+    """Starburst drawn inside the bitmap, from the middle of the picture.
 
-    Rays are coloured using the palette and the pattern tiles at *width*
-    so the burst repeats smoothly as the poi spins.
+    This is artwork. It is not a polar map of the LED strip, and the
+    vertical centre is not the rotation center. The pattern tiles at
+    *width* when the column index wraps. See AGENTS.md, spin geometry.
     """
     img = Image.new("RGB", (width, height))
     two_pi = 2.0 * math.pi
