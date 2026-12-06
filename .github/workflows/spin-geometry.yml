@@ -1,3 +1,9 @@
+# Host test for leash-poi column geometry.
+#
+# This repository only allows actions that are pinned to a full commit SHA.
+# A floating tag such as actions/checkout@v4 fails the run at startup, before
+# any job starts. The checkout pin matches the Android debug workflow.
+
 name: Spin geometry
 
 on:
@@ -13,11 +19,14 @@ jobs:
     name: Leash column geometry
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
       - name: Install PlatformIO
-        run: python3 -m pip install --user platformio
+        run: |
+          python3 -m venv "$RUNNER_TEMP/pio"
+          "$RUNNER_TEMP/pio/bin/pip" install platformio
+
       - name: Native geometry test
-        run: ~/.local/bin/pio test -e native
+        run: |
+          "$RUNNER_TEMP/pio/bin/pio" test -e native
