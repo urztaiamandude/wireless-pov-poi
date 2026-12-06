@@ -25,7 +25,7 @@ Open work: [TODO.md](TODO.md).
 | Portable power | 3S 1300 mAh drone LiPo, XT60, quick-swap pod on the spin axis. **No BMS.** Balance-charge the pack off the poi. Pololu **D24V50F5** (5 V, 5 A) buck. INA219 on the **handle side** of the XT60. 10 A switch in the battery positive. |
 | Microphone | Optional MAX9814, powered from 3.3 V, output to Teensy **A0**. |
 | Spin sensor | GY-521 breakout (MPU-6050), I2C address `0x68` (AD0 low), on the same Teensy I2C0 bus as the INA219 (SDA 18, SCL 19). VCC from **3.3 V**. Gyro full scale ±2000 deg/s. |
-| Storage | microSD in the Teensy 4.1 slot. `SD_SUPPORT` is compiled in. Images live in `/poi_images` (`.pov`), pattern presets in `/poi_patterns` (`.pat`). |
+| Storage | microSD in the Teensy 4.1 slot. `SD_SUPPORT` is compiled in. Images live in `/poi_images` (`.pov`), pattern presets in `/poi_patterns` (`.pat`). A male-to-female flex ribbon, 15 cm or shorter, brings the socket out of the handle. |
 | Bulk capacitance | 1000 µF across 5 V at the regulator output and at the strip. |
 
 Wiring: [docs/WIRING.md](docs/WIRING.md). Power: [docs/POWER_SUPPLY_DESIGN.md](docs/POWER_SUPPLY_DESIGN.md). PSRAM soldering: [docs/PSRAM_INSTALLATION.md](docs/PSRAM_INSTALLATION.md).

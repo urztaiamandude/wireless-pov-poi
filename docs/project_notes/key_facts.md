@@ -18,6 +18,7 @@ Quick lookup for ports, pins, constants, and non-secret configuration.
 | Color order | `COLOR_ORDER BGR` in the Teensy sketch. Verify on first power-up |
 | Bring-up power | 5 V 4 A bench |
 | Portable power | 3S 1300 mAh XT60, no BMS, Pololu D24V50F5, INA219 in the handle, 10 A switch |
+| Storage | microSD in the Teensy 4.1 SDIO slot. Optional male-to-female flex ribbon, 15 cm or shorter |
 
 ---
 

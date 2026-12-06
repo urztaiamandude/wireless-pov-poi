@@ -215,3 +215,18 @@ The calibration, capacity, and brightness warning below still stand. The sentenc
 **Consequences**: Spins faster than 2000 deg/s (about 333 RPM) saturate. A board mounted on edge reads the wrong axis until `GYRO_SPIN_AXIS` changes. An MPU-6500 clone (WHO_AM_I 0x70) is ignored. Confirm Z against a known spin direction on the first poi; the sign is reported and the column order does not reverse.
 
 ---
+
+### ADR-015: Short microSD flex ribbon out of the handle
+
+**Date**: 2026-12-06
+**Status**: Active
+
+**Context**: The card sits in the Teensy 4.1 slot inside the handle. Swapping images means opening the handle. The slot is 4-bit SDIO, so a long flex cable drops reads.
+
+**Decision**: One male-to-female microSD flex ribbon per poi, 15 cm or shorter (Pimoroni 15 cm or cablecc 10 cm). Mount the female end where it can be reached on the handle. If reads fail, lower the SD clock in firmware rather than using a longer ribbon.
+
+**Alternatives**: Opening the handle to swap the card. Left as the fallback if the ribbon misbehaves. A longer extension. Rejected: SDIO at the Teensy slot's speed is unreliable on a long flex.
+
+**Consequences**: The ribbon is in the per-poi BOM. This decision does not change the SD clock. That change waits until a ribbon actually fails a read.
+
+---

@@ -14,6 +14,7 @@ Prices are not listed. Buy current parts; do not hunt for old part numbers from 
 | 32 LEDs | APA102 (DotStar) strip, **60 LEDs/m**, cut to 32 | ~16.7 mm pitch. About 534 mm of strip. |
 | 2 | SN74AHCT1G125, SOT-23-5 | One gate for APA102 data, one for clock. |
 | 1 | microSD card, FAT32 | Teensy 4.1 built-in slot. Images and pattern presets. |
+| 1 | microSD male-to-female flex ribbon extension, 15 cm or shorter | Lets you swap the card without opening the handle. Keep the ribbon about 15 cm or shorter; the Teensy 4.1 built-in slot runs 4-bit SDIO at high speed and long flex cables can cause read errors. If reads fail, lower the SD clock in firmware. Mount the female end where it is reachable on the handle. [Pimoroni 15 cm](https://shop.pimoroni.com/en-us/products/microsd-extension-cable) or [Amazon cablecc 10 cm](https://www.amazon.com/dp/B07QXPG8HG). |
 | 2 | 1000 µF electrolytic, 10 V or higher, low ESR | One across 5 V at the buck output, one at the strip power inlet. |
 | 1 | Pololu D24V50F5 | 5 V, 5 A buck. Input from the 3S pack (about 9–12.6 V). There is no Pololu D24V25F5S; do not search for that number. |
 | 1 | INA219 breakout, 0.1 Ω shunt (R100), address 0x40 | Pack voltage and current. Mount on the **handle side** of the XT60 so it stays with the poi when the pack is swapped. Teensy SDA pin 18, SCL pin 19. The firmware reads it. A different shunt value needs a calibration change. Power VCC from **3.3 V** when the GY-521 shares the bus. |
