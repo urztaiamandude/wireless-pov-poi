@@ -86,6 +86,7 @@ See [ESP32-S3 Compatibility Guide](ESP32_S3_COMPATIBILITY.md) for detailed varia
 
 | Teensy Pin | Function | Connects To | Notes |
 |------------|----------|-------------|-------|
+| Pin 2 | D24V50F5 EN | Buck EN | High-Z at boot (`INPUT_DISABLE`). Driven low only to latch the regulator off. See the EN note below |
 | Pin 11 | SPI MOSI (Data) | SN74AHCT1G125 input A | That gate's Y goes to APA102 DI |
 | Pin 13 | SPI SCK (Clock) | SN74AHCT1G125 input A | That gate's Y goes to APA102 CI |
 | Pin 0 | UART RX1 | ESP32 GPIO17 (TX2) | Serial receive from ESP32 |
@@ -388,7 +389,21 @@ INA219 GND → common ground
 INA219 VCC → 3.3 V or 5 V, whichever the module silkscreen allows
 ```
 
-Address 0x40 (A0 and A1 open). The firmware assumes the shunt is 0.1 Ω (R100) and calibrates for about 3.2 A full scale. It reports the reading on `GET /api/battery`. It does not disconnect the pack. Under about 6 V on the shunt (bench supply on the 5 V rail, or an empty XT60) the warning stays off.
+Address 0x40 (A0 and A1 open). The firmware assumes the shunt is 0.1 Ω (R100) and calibrates for about 3.2 A full scale. It reports the reading on `GET /api/battery`. Under about 6 V on the shunt (bench supply on the 5 V rail, or an empty XT60) the warning and the cutoff stay off.
+
+### D24V50F5 EN (low-voltage cutoff)
+
+The Pololu D24V50F5 leaves EN pulled up to the reverse-protected input (the pack, up to about 12.6 V) with a 100 kΩ resistor on the board. EN is enabled when it is left open. The regulator turns off when EN is below about 0.6 V.
+
+```
+Teensy pin 2 ──────── D24V50F5 EN
+```
+
+Do not add another pull-up or a pull-down. The onboard 100 kΩ is the pull-up, and a pull-down fights it and can hold the regulator off while the Teensy is in reset. Do not drive pin 2 high. EN sits at pack voltage, and a Teensy 4.1 pin is not 5 V tolerant. The sketch starts the pin as `INPUT_DISABLE` (high-Z, keeper off). The 100 kΩ then holds EN on, and the Teensy ESD diode clamps the pin near 3.6 V with about 0.1 mA through that resistor.
+
+If the pack stays under the cutoff (default 9.0 V) for about 3 seconds, the sketch blanks the LEDs, sends one UART notice, then `pinMode(OUTPUT)` and `digitalWrite(LOW)` on pin 2. That state latches until the pack is unplugged or the power switch cycles. Voltage rebound does not turn the regulator back on. Both the Teensy and the ESP32 are on the 5 V rail, so the web UI dies with the buck. The pending flag during the 3 second window is the notice the UI can still show.
+
+An optional extra isolation step, not the default build: remove the Pololu "01D" pull-up and switch EN with an NPN or NMOS so the Teensy pin never sees pack voltage. The default wire is the direct connection above. Pin 2 is free of the ESP32 UART (0 and 1), the APA102 data and clock (11 and 13), SPI MISO (12), the microphone (A0 / pin 14), and I2C (18 and 19). The SD socket uses the back pads, not pin 2.
 
 ### Current Measurement Points
 For a meter check of the 5 V rail:

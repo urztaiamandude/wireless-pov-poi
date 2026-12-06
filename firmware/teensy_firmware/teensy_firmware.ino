@@ -14,7 +14,8 @@
  *   many strips are BRG — if a known red looks blue, change COLOR_ORDER)
  * - Optional MAX9814 on A0, powered from 3.3V
  * - ESP32-S3 on Serial1 (RX1=0, TX1=1)
- * - INA219 on I2C0 (SDA pin 18, SCL pin 19, address 0x40), monitoring only
+ * - INA219 on I2C0 (SDA pin 18, SCL pin 19, address 0x40)
+ * - D24V50F5 EN from pin 2, open-drain low to shut the buck off. High-Z at boot.
  * - microSD in the built-in slot (SD_SUPPORT is enabled)
  */
 
@@ -66,6 +67,15 @@ static_assert(NUM_LEDS == 32, "NUM_LEDS must be 32 — physical APA102 count");
 #define BATTERY_I2C_SCL_PIN 19
 static_assert(BATTERY_I2C_SDA_PIN == 18, "INA219 SDA stays on Teensy pin 18");
 static_assert(BATTERY_I2C_SCL_PIN == 19, "INA219 SCL stays on Teensy pin 19");
+// D24V50F5 EN. Pin 2 is free: not UART (0/1), not APA102 data/clock (11/13),
+// not the SPI MISO that sits with that clock (12), not I2C (18/19), not A0.
+// The SD socket uses the back pads (42-47), not this pin.
+#define BUCK_EN_PIN 2
+static_assert(BUCK_EN_PIN != 0 && BUCK_EN_PIN != 1, "buck EN must not use the ESP32 UART");
+static_assert(BUCK_EN_PIN != DATA_PIN && BUCK_EN_PIN != CLOCK_PIN, "buck EN must not use the APA102 pins");
+static_assert(BUCK_EN_PIN != 12, "buck EN must not use SPI MISO next to the APA102 clock");
+static_assert(BUCK_EN_PIN != BATTERY_I2C_SDA_PIN && BUCK_EN_PIN != BATTERY_I2C_SCL_PIN, "buck EN must not use I2C");
+static_assert(BUCK_EN_PIN != 14, "buck EN must not use the MAX9814 input");
 // Caps applied on top of the requested brightness. Not a pack disconnect.
 static const uint8_t kLowBatteryBrightnessCap = 80;
 static const uint8_t kCriticalBatteryBrightnessCap = 32;
@@ -255,6 +265,10 @@ void saveLEDConfig(uint8_t numLeds, uint8_t sacrificial) {
 }
 
 void applyBatteryBrightness() {
+  if (g_battery.cutoffLatched()) {
+    FastLED.setBrightness(0);
+    return;
+  }
   uint8_t cap = 255;
   if (g_battery.isCritical()) cap = kCriticalBatteryBrightnessCap;
   else if (g_battery.isLow()) cap = kLowBatteryBrightnessCap;
@@ -270,6 +284,7 @@ bool batteryBlinkDark() {
 void sendBatteryReport() {
   // 0xFF 0xBE flags v_hi v_lo i_hi i_lo percent rt_hi rt_lo 0xFE
   // flags: bit0 sample valid, bit1 low, bit2 critical, bit3 pack looks like 3S
+  //        bit4 cutoff debounce in progress, bit5 cutoff latched
   uint8_t flags = 0;
   uint16_t centiVolts = 0;
   int16_t milliAmps = 0;
@@ -280,6 +295,8 @@ void sendBatteryReport() {
     if (g_battery.isLow()) flags |= 0x02;
     if (g_battery.isCritical()) flags |= 0x04;
     if (g_battery.packPresent()) flags |= 0x08;
+    if (g_battery.cutoffPending()) flags |= 0x10;
+    if (g_battery.cutoffLatched()) flags |= 0x20;
     const float volts = g_battery.voltage();
     const float amps = g_battery.current();
     int centi = (int)(volts * 100.0f + 0.5f);
@@ -310,7 +327,101 @@ void sendBatteryReport() {
   ESP32_SERIAL.write(0xFE);
 }
 
+static uint16_t batteryCenti(float volts) {
+  int centi = (int)(volts * 100.0f + 0.5f);
+  if (centi < 0) centi = 0;
+  if (centi > 65535) centi = 65535;
+  return (uint16_t)centi;
+}
+
+static uint16_t eepromRead16(int addr) {
+  return (uint16_t)EEPROM.read(addr) | ((uint16_t)EEPROM.read(addr + 1) << 8);
+}
+
+static void eepromWrite16(int addr, uint16_t value) {
+  EEPROM.update(addr, (uint8_t)(value & 0xFF));
+  EEPROM.update(addr + 1, (uint8_t)(value >> 8));
+}
+
+// Battery limits live past the LED record at addresses 0-2.
+// 16 magic, 17 version, 18 warn cV, 20 critical cV, 22 cutoff cV,
+// 24 cutoff enabled, 25 capacity mAh. Little-endian uint16s.
+#define BATT_CFG_EEPROM_ADDR 16
+#define BATT_CFG_MAGIC 0xB1
+#define BATT_CFG_VERSION 1
+
+void loadBatteryConfig() {
+  if (EEPROM.read(BATT_CFG_EEPROM_ADDR) != BATT_CFG_MAGIC) return;
+  if (EEPROM.read(BATT_CFG_EEPROM_ADDR + 1) != BATT_CFG_VERSION) return;
+  const float warn = eepromRead16(BATT_CFG_EEPROM_ADDR + 2) / 100.0f;
+  const float critical = eepromRead16(BATT_CFG_EEPROM_ADDR + 4) / 100.0f;
+  const float cutoff = eepromRead16(BATT_CFG_EEPROM_ADDR + 6) / 100.0f;
+  const bool enabled = EEPROM.read(BATT_CFG_EEPROM_ADDR + 8) != 0;
+  const float capacity = eepromRead16(BATT_CFG_EEPROM_ADDR + 9);
+  if (!g_battery.setLimits(warn, critical, cutoff, enabled, capacity)) {
+    Serial.println("Battery config in EEPROM rejected; compile-time defaults kept");
+  }
+}
+
+void saveBatteryConfig() {
+  EEPROM.update(BATT_CFG_EEPROM_ADDR, BATT_CFG_MAGIC);
+  EEPROM.update(BATT_CFG_EEPROM_ADDR + 1, BATT_CFG_VERSION);
+  eepromWrite16(BATT_CFG_EEPROM_ADDR + 2, batteryCenti(g_battery.lowVolts()));
+  eepromWrite16(BATT_CFG_EEPROM_ADDR + 4, batteryCenti(g_battery.criticalVolts()));
+  eepromWrite16(BATT_CFG_EEPROM_ADDR + 6, batteryCenti(g_battery.cutoffVolts()));
+  EEPROM.update(BATT_CFG_EEPROM_ADDR + 8, g_battery.cutoffEnabled() ? 1 : 0);
+  eepromWrite16(BATT_CFG_EEPROM_ADDR + 9, (uint16_t)(g_battery.capacityMah() + 0.5f));
+}
+
+void sendBatteryConfig() {
+  const uint16_t warn = batteryCenti(g_battery.lowVolts());
+  const uint16_t critical = batteryCenti(g_battery.criticalVolts());
+  const uint16_t cutoff = batteryCenti(g_battery.cutoffVolts());
+  const uint16_t capacity = (uint16_t)(g_battery.capacityMah() + 0.5f);
+  ESP32_SERIAL.write(0xFF);
+  ESP32_SERIAL.write(0xB1);
+  ESP32_SERIAL.write((uint8_t)(warn >> 8));
+  ESP32_SERIAL.write((uint8_t)(warn & 0xFF));
+  ESP32_SERIAL.write((uint8_t)(critical >> 8));
+  ESP32_SERIAL.write((uint8_t)(critical & 0xFF));
+  ESP32_SERIAL.write((uint8_t)(cutoff >> 8));
+  ESP32_SERIAL.write((uint8_t)(cutoff & 0xFF));
+  ESP32_SERIAL.write(g_battery.cutoffEnabled() ? (uint8_t)1 : (uint8_t)0);
+  ESP32_SERIAL.write((uint8_t)(capacity >> 8));
+  ESP32_SERIAL.write((uint8_t)(capacity & 0xFF));
+  ESP32_SERIAL.write(0xFE);
+}
+
+void sendCutoffNotice() {
+  ESP32_SERIAL.write(0xFF);
+  ESP32_SERIAL.write(0xBC);
+  ESP32_SERIAL.write(0x01);
+  ESP32_SERIAL.write(0xFE);
+}
+
+bool g_buckHeldOff = false;
+
+void holdBuckCutoff() {
+  FastLED.clear();
+  FastLED.setBrightness(0);
+  FastLED.show();
+  if (g_buckHeldOff) return;
+  sendCutoffNotice();
+  ESP32_SERIAL.flush();
+  delay(30);
+  // Drive only low. The regulator's 100k pull-up to VIN keeps EN on
+  // while this pin is high-Z. Driving high would fight that 12 V node.
+  pinMode(BUCK_EN_PIN, OUTPUT);
+  digitalWrite(BUCK_EN_PIN, LOW);
+  g_buckHeldOff = true;
+  Serial.println("D24V50F5 EN low on pin 2; cutoff latched until power cycle");
+}
+
 void setup() {
+  // INPUT_DISABLE leaves the pad high-Z with the keeper off, so the
+  // D24V50F5's 100 kΩ pull-up to VIN holds EN on through reset.
+  pinMode(BUCK_EN_PIN, INPUT_DISABLE);
+
   // Initialize Serial for debugging
   Serial.begin(115200);
   while (!Serial && millis() < 3000);
@@ -369,6 +480,7 @@ void setup() {
   } else {
     Serial.println("INA219 not found at 0x40; battery monitor off");
   }
+  loadBatteryConfig();
   
   // Initialize storage
   initStorage();
@@ -397,9 +509,13 @@ void loop() {
   // One INA219 register per call, about once a second. Skipped work is a
   // couple of microseconds. A missing chip retries every 5 s.
   g_battery.poll(millis());
+  if (g_battery.cutoffLatched()) {
+    holdBuckCutoff();
+    return;
+  }
   applyBatteryBrightness();
 
-  // Critical pack: 120 ms dark every 2 s. This is a warning, not a shutdown.
+  // Critical pack: 120 ms dark every 2 s. The cutoff path above is the shutdown.
   if (batteryBlinkDark()) {
     FastLED.clear();
     FastLED.show();
@@ -872,6 +988,35 @@ void parseCommand() {
 
     case 0x11:  // Battery report
       sendBatteryReport();
+      break;
+
+    case 0x12:  // Battery limits
+      sendBatteryConfig();
+      break;
+
+    case 0x13:  // Set battery limits: warn, critical, cutoff (centivolts BE), enabled, mAh BE
+      if (dataLen >= 9) {
+        const float warn = (((uint16_t)cmdBuffer[3] << 8) | cmdBuffer[4]) / 100.0f;
+        const float critical = (((uint16_t)cmdBuffer[5] << 8) | cmdBuffer[6]) / 100.0f;
+        const float cutoff = (((uint16_t)cmdBuffer[7] << 8) | cmdBuffer[8]) / 100.0f;
+        const bool enabled = cmdBuffer[9] != 0;
+        const float capacity = ((uint16_t)cmdBuffer[10] << 8) | cmdBuffer[11];
+        if (g_battery.setLimits(warn, critical, cutoff, enabled, capacity)) {
+          saveBatteryConfig();
+          sendAck(cmd);
+        } else {
+          Serial.println("Battery limits rejected");
+          ESP32_SERIAL.write(0xFF);
+          ESP32_SERIAL.write(0xAB);
+          ESP32_SERIAL.write(cmd);
+          ESP32_SERIAL.write(0xFE);
+        }
+      } else {
+        ESP32_SERIAL.write(0xFF);
+        ESP32_SERIAL.write(0xAB);
+        ESP32_SERIAL.write(cmd);
+        ESP32_SERIAL.write(0xFE);
+      }
       break;
       
     #ifdef SD_SUPPORT

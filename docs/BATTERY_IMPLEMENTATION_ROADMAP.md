@@ -16,7 +16,8 @@ Do not create those paths. Preflight text that does exist is [PREFLIGHT_CHECKLIS
 | UART `0x11` / reply `0xBE` | Teensy report. See [PROTOCOLS.md](PROTOCOLS.md). |
 | ESP32 `GET /api/battery` | Forwards that report as JSON. See [API.md](API.md). |
 | Web readout | Embedded page stat chip, and the React app pack card (phone app uses the same app). |
-| Warning | Brightness cap at 10.5 V (80). Cap 32 and a short blink at 9.6 V. No load disconnect. |
+| Warning | Brightness cap at 10.5 V (80). Cap 32 and a short blink at 9.6 V. |
+| Cutoff | 9.0 V for about 3 seconds, then Teensy pin 2 holds the D24V50F5 EN pin low until a power cycle. Readings under 6 V do not trip it. |
 
 ## Not done
 

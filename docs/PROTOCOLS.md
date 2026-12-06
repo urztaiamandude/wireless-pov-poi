@@ -45,6 +45,8 @@ Image upload layout, from `receiveImage()`:
 | `0x0B` | Next image slot | slot index. The Teensy accepts `0 .. MAX_IMAGES-1` (0–199 on the PSRAM build) and resets the slot to 0 after the next `0x02`. The ESP32 only sends 0–127. Sequence items store an image index in 7 bits, so slots 128–199 cannot be played from a sequence. |
 | `0x10` | Status | none |
 | `0x11` | Battery | none. Reply is `0xFF 0xBE` then 8 bytes then `0xFE` |
+| `0x12` | Battery limits | none. Reply is `0xFF 0xB1` then 9 bytes then `0xFE` |
+| `0x13` | Set battery limits | 9 bytes: warn, critical, and cutoff as uint16 centivolts big-endian, then cutoff enabled (0 or 1), then capacity mAh uint16 big-endian. Ack `0xAA` on success, `0xFF 0xAB 0x13 0xFE` on reject |
 | `0x20` | Save image to SD | filename length, filename, image slot |
 | `0x21` | List SD images | none |
 | `0x22` | Delete SD image | filename |
@@ -62,13 +64,23 @@ Image upload layout, from `receiveImage()`:
 
 | Field | Encoding |
 |---|---|
-| `flags` | bit0 sample valid, bit1 low (brightness cap), bit2 critical (cap and blink), bit3 pack voltage is at least 6 V |
+| `flags` | bit0 sample valid, bit1 low (brightness cap), bit2 critical (cap and blink), bit3 pack voltage is at least 6 V, bit4 cutoff debounce in progress, bit5 cutoff latched |
 | voltage | uint16 centivolts, big-endian. 1182 means 11.82 V |
 | current | int16 milliamps, big-endian. Positive means current leaving the pack |
 | `percent` | 0–100, from pack voltage. Not a coulomb count |
 | runtime | int16 minutes, big-endian. −1 if there is no pack or the current is under 50 mA |
 
-No sample (chip missing, or it has not been read yet) is flags `0x00` and zeros, with runtime −1. A bus voltage under 6 V still sets bit0 and reports the voltage, and leaves bit3 clear so the LED warning stays off.
+No sample (chip missing, or it has not been read yet) is flags `0x00` and zeros, with runtime −1. A bus voltage under 6 V still sets bit0 and reports the voltage, and leaves bit3, bit4, and bit5 clear so the warning and the cutoff stay off.
+
+`0x12` returns the live limits, not the compile-time defaults, once a valid set has been stored:
+
+```
+0xFF  0xB1  warn_hi warn_lo  crit_hi crit_lo  cut_hi cut_lo  enabled  mah_hi mah_lo  0xFE
+```
+
+Voltages are uint16 centivolts, big-endian. `enabled` is 0 or 1. Capacity is uint16 mAh, big-endian. The Teensy rejects `0x13` unless cutoff < critical < warn, each voltage is above 6.00 V and at most 12.60 V, and capacity is 100–20000 mAh. A rejected set does not change EEPROM. A latched cutoff is RAM only: a power cycle clears it, and a pack that is still under the cutoff starts the 3 second debounce again.
+
+When the debounce expires the Teensy sends one unsolicited `0xFF 0xBC 0x01 0xFE`, flushes the UART, then drives pin 2 low. The ESP32 drains an unexpected `0xBC` while waiting for another reply so the next `0xBE` stays aligned. Both boards lose 5 V when EN falls, so the useful notice is bit4 during the debounce.
 
 Most commands get a short ack from the Teensy. Status, battery, and SD list replies use their own framed packets (`0xBB`, `0xBE`, `0xCC`, and others). When you add a command, follow this framing. Do not add a parallel text protocol.
 
@@ -90,6 +102,7 @@ HTTP is the API both UIs use. The endpoint list in the firmware is the authority
 | GET | `/` | Embedded page, or SPIFFS `index.html` if present |
 | GET | `/api/status` | Status |
 | GET | `/api/battery` | Latest INA219 reading from UART `0x11` |
+| GET/POST | `/api/battery/config` | Pack limits. GET is UART `0x12`. POST is UART `0x13` |
 | POST | `/api/mode` | Display mode |
 | POST | `/api/brightness` | Brightness |
 | POST | `/api/framerate` | Frame rate |
@@ -98,7 +111,7 @@ HTTP is the API both UIs use. The endpoint list in the firmware is the authority
 | POST | `/api/live` | Live frame |
 | GET/POST | `/api/hardware/leds` | Physical count and sacrificial count |
 
-`GET /api/battery` asks the Teensy for command `0x11` and returns JSON (`present`, `pack`, `voltage`, `current`, `power`, `percent`, `runtimeMinutes`, `low`, `critical`, plus the 1300 mAh / 10.5 V / 9.6 V / 0.1 Ω assumptions). `monitoringOnly` is true. The route does not switch the pack.
+`GET /api/battery` asks the Teensy for command `0x11` and returns JSON (`present`, `pack`, `voltage`, `current`, `power`, `percent`, `runtimeMinutes`, `low`, `critical`, `cutoffPending`, `cutoffLatched`, `shuntOhms`, `buckEnPin`). `GET /api/battery/config` returns the stored warn, critical, and cutoff voltages, `cutoffEnabled`, and `capacityMah`. `POST /api/battery/config` writes them. The shunt stays 0.1 Ω in firmware. The cutoff can switch the buck off.
 
 ## BLE
 

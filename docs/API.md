@@ -144,11 +144,10 @@ No body. The ESP32 sends UART `0x11` and waits up to 300 ms for the `0xBE` repor
   "runtimeMinutes": 71,
   "low": false,
   "critical": false,
-  "capacityMah": 1300,
-  "lowVoltage": 10.5,
-  "criticalVoltage": 9.6,
+  "cutoffPending": false,
+  "cutoffLatched": false,
   "shuntOhms": 0.1,
-  "monitoringOnly": true
+  "buckEnPin": 2
 }
 ```
 
@@ -158,7 +157,41 @@ No body. The ESP32 sends UART `0x11` and waits up to 300 ms for the `0xBE` repor
 
 `voltage` is pack volts. `current` is amps leaving the pack (positive when Vin+ is on the battery side of the shunt). `power` is volts times amps. `percent` is a voltage estimate for a 3S pack, not coulomb counting. `runtimeMinutes` is −1 when current is under about 50 mA or there is no pack.
 
-`low` means the pack is under 10.5 V (3.5 V per cell) and the Teensy is capping FastLED brightness at 80. `critical` means under 9.6 V (3.2 V per cell): the cap is 32 and the strip blinks dark for 120 ms every 2 s. `monitoringOnly` is always true. This route does not switch the pack off. There is no BMS.
+`low` means the pack is under the warn voltage (default 10.5 V, 3.5 V per cell) and the Teensy is capping FastLED brightness at 80. `critical` means under the critical voltage (default 9.6 V, 3.2 V per cell): the cap is 32 and the strip blinks dark for 120 ms every 2 s. `cutoffPending` means the pack has been under the cutoff voltage and the 3 second debounce has not finished. `cutoffLatched` means the Teensy has blanked the LEDs and driven pin 2 low. The thresholds themselves are on `GET /api/battery/config`. There is no BMS.
+
+## GET `/api/battery/config`
+
+No body. The ESP32 sends UART `0x12`. If the Teensy does not answer, the body is the compile-time defaults and `fromTeensy` is false. HTTP status is still **200**.
+
+```json
+{
+  "warnVoltage": 10.5,
+  "criticalVoltage": 9.6,
+  "cutoffVoltage": 9.0,
+  "cutoffEnabled": true,
+  "capacityMah": 1300,
+  "shuntOhms": 0.1,
+  "cutoffDebounceMs": 3000,
+  "buckEnPin": 2,
+  "fromTeensy": true
+}
+```
+
+`shuntOhms`, `cutoffDebounceMs`, and `buckEnPin` are firmware constants. POST cannot change them.
+
+## POST `/api/battery/config`
+
+```json
+{
+  "warnVoltage": 10.5,
+  "criticalVoltage": 9.6,
+  "cutoffVoltage": 9.0,
+  "cutoffEnabled": true,
+  "capacityMah": 1300
+}
+```
+
+All five fields are required. Each voltage must be above 6.00 V and at most 12.60 V, and cutoff must be strictly below critical, which must be strictly below warn. Capacity is 100 to 20000 mAh. `cutoffEnabled` is a boolean. A bad body is **400** with `error`. The ESP32 checks first, then the Teensy checks again on UART `0x13`. Success is **200** and the same shape as GET, with the values rounded to centivolts and whole mAh. The Teensy writes them to EEPROM at address 16 (magic `0xB1`). A latched cutoff is not stored: recovery is a power cycle, and a pack that is still low starts the debounce again. Disabling the cutoff does not turn the regulator back on after it has already latched.
 
 Current assumes a **0.1 Ω** shunt and calibration 4096 (100 µA per bit). The shunt saturates near 3.2 A. A module marked with a different shunt value will report the wrong current until `kIna219ShuntOhms` and `kIna219Calibration` change together.
 
@@ -484,7 +517,7 @@ GET `/manifest.json` and GET `/sw.js` return strings embedded in the sketch.
 
 - `"status": "ok"` is not a confirmed result from the Teensy or from a peer.
 - No authentication. CORS is open.
-- No WebSocket and no rate limit. `GET /api/battery` is monitoring only.
+- No WebSocket and no rate limit. `GET /api/battery` reports the pack. The cutoff, when enabled, can shut the buck off.
 - `GET /api/status` `count` is not image capacity.
 - `GET /api/sd/info` does not report card capacity.
 - `POST /api/sync/push` does not apply the body. `POST /api/sync/execute` reports success anyway.

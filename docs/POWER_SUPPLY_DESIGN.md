@@ -14,7 +14,7 @@ Portable, per poi:
 - Pololu **D24V50F5** (5 V, 5 A) buck
 - 1000 µF across 5 V at the buck and at the strip
 
-Parts and the wire order are in [HARDWARE_BOM.md](HARDWARE_BOM.md) and [BATTERY_WIRING_QUICK_REFERENCE.md](BATTERY_WIRING_QUICK_REFERENCE.md). The Teensy reads the INA219 (0.1 Ω shunt assumed) and exposes it as `GET /api/battery`. The warning does not remove power.
+Parts and the wire order are in [HARDWARE_BOM.md](HARDWARE_BOM.md) and [BATTERY_WIRING_QUICK_REFERENCE.md](BATTERY_WIRING_QUICK_REFERENCE.md). The Teensy reads the INA219 (0.1 Ω shunt assumed) and exposes it as `GET /api/battery`. The warning caps brightness. A sustained reading under the cutoff drives Teensy pin 2 low into the D24V50F5 EN pin and latches the regulator off. See [WIRING.md](WIRING.md).
 
 Everything below this section is earlier design exploration (multiple regulators, a BMS, wall-wart distribution). It is not the rebuild plan. Where it says a BMS is mandatory, that requirement is withdrawn.
 

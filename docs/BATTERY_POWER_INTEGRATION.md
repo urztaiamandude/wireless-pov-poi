@@ -9,7 +9,7 @@ Current plan for each poi. This replaces earlier notes that required a 3S BMS an
 - **No BMS** on the poi and no BMS in the pod.
 - Charge only on a balance charger, unplugged from the poi. Do not charge through the buck.
 
-A 3S pack is about 9.0 V empty to 12.6 V full. The D24V50F5 accepts that range. Without a BMS nothing will disconnect the pack for you. Stop using a pack that sags near 3.0 V per cell (9.0 V pack) under load. The firmware treats 3.5 V per cell (10.5 V pack) as the warning floor and 3.2 V per cell (9.6 V) as critical. Check the UI against a meter the first time you spin a pack.
+A 3S pack is about 9.0 V empty to 12.6 V full. The D24V50F5 accepts that range. There is no BMS. The firmware treats 3.5 V per cell (10.5 V pack) as the warning floor and 3.2 V per cell (9.6 V) as critical. If the pack stays under 3.0 V per cell (9.0 V) for about 3 seconds, the Teensy blanks the LEDs and pulls the buck EN pin low. That latches until a power cycle. Check the UI against a meter the first time you spin a pack.
 
 ## Wiring
 
@@ -31,4 +31,4 @@ Bench work does not use the pack. Use a 5 V 4 A supply on the same 5 V rail.
 
 The ESP32 forwards the latest sample on `GET /api/battery` (UART command `0x11`, reply marker `0xBE`). The embedded page and the React app both show it. The phone app is that same React app.
 
-Defaults: 1300 mAh, warning 10.5 V with brightness capped at 80, critical 9.6 V with brightness capped at 32 and a 120 ms dark blink every 2 s. Percent is a voltage estimate. Current assumes a 0.1 Ω shunt, calibration 4096, 100 µA per bit, full scale about 3.2 A. `setCapacityMah` and `setThresholds` on `BatteryMonitor` change the numbers in a rebuild. Nothing in this path opens the 10 A switch or the buck enable pin.
+Defaults: 1300 mAh, warning 10.5 V with brightness capped at 80, critical 9.6 V with brightness capped at 32 and a 120 ms dark blink every 2 s, cutoff 9.0 V enabled. Percent is a voltage estimate. Current assumes a 0.1 Ω shunt, calibration 4096, 100 µA per bit, full scale about 3.2 A. The shunt stays a compile-time constant. Warn, critical, cutoff, cutoff enable, and capacity are runtime settings (`setLimits` on `BatteryMonitor`, `GET` and `POST /api/battery/config`) stored in Teensy EEPROM. The cutoff does not open the 10 A switch. It drives Teensy pin 2 low into the D24V50F5 EN pin after about 3 seconds under the cutoff, and it stays low until power is cycled. A bus voltage under 6 V does not start that timer.

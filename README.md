@@ -29,7 +29,7 @@ Open work: [TODO.md](TODO.md).
 
 Wiring: [docs/WIRING.md](docs/WIRING.md). Power: [docs/POWER_SUPPLY_DESIGN.md](docs/POWER_SUPPLY_DESIGN.md). PSRAM soldering: [docs/PSRAM_INSTALLATION.md](docs/PSRAM_INSTALLATION.md).
 
-The Teensy reads an INA219 at I2C address `0x40` (SDA pin 18, SCL pin 19) when the chip answers. `GET /api/battery` returns voltage, current, and a percent estimate. Below **10.5 V** the sketch caps LED brightness at 80. Below **9.6 V** the cap is 32 and the strip blinks dark for 120 ms every 2 s. That is a warning, not a disconnect. There is still **no BMS**. A reading under 6 V is treated as no pack, so a bench 5 V supply does not dim the LEDs. If nothing answers at `0x40`, monitoring stays off. Confirm the breakout shunt is **0.1 Ω** (R100); current math assumes that.
+The Teensy reads an INA219 at I2C address `0x40` (SDA pin 18, SCL pin 19) when the chip answers. `GET /api/battery` returns voltage, current, and a percent estimate. Below **10.5 V** the sketch caps LED brightness at 80. Below **9.6 V** the cap is 32 and the strip blinks dark for 120 ms every 2 s. If the pack stays under **9.0 V** (3.0 V per cell) for about 3 seconds, the sketch blanks the LEDs and drives Teensy **pin 2** low into the D24V50F5 **EN** pin. That cutoff latches until a power cycle. There is still **no BMS**. A reading under 6 V is treated as no pack, so a bench 5 V supply does not dim the LEDs or shut the buck off. If nothing answers at `0x40`, monitoring stays off and the cutoff cannot trip. Confirm the breakout shunt is **0.1 Ω** (R100); current math assumes that. `GET` and `POST /api/battery/config` change the warn, critical, and cutoff voltages, whether cutoff is enabled, and the capacity. The Teensy stores those in EEPROM. The shunt value stays a compile-time constant.
 
 A Teensy that already has LED config in EEPROM (magic byte `0xA5` at address 0) keeps that saved sacrificial count instead of the compile-time default. Set it from the web UI, or clear that EEPROM byte, on a board that was programmed with the old default of 1.
 
@@ -135,7 +135,7 @@ python3 -m pytest test_*.py -v
 
 ## What is already in the firmware
 
-Images, patterns 0–18 (including music-reactive 11–15 when a mic is fitted), sequences, brightness, frame rate, SD image and pattern files, BLE, a REST API, live frames, and multi-poi sync code. The Teensy PSRAM array is 200 images. The ESP32 API and sequence playback only reach slots 0–127. Sync is experimental until it is tried on two real poi: ESP-NOW pairing is not saved across reboot, mirror mode does not copy images, and the older HTTP sync route does not apply what it receives. OTA updates are not implemented. Battery monitoring reads the INA219 and warns with a brightness cap. It does not cut pack power.
+Images, patterns 0–18 (including music-reactive 11–15 when a mic is fitted), sequences, brightness, frame rate, SD image and pattern files, BLE, a REST API, live frames, and multi-poi sync code. The Teensy PSRAM array is 200 images. The ESP32 API and sequence playback only reach slots 0–127. Sync is experimental until it is tried on two real poi: ESP-NOW pairing is not saved across reboot, mirror mode does not copy images, and the older HTTP sync route does not apply what it receives. OTA updates are not implemented. Battery monitoring reads the INA219, warns with a brightness cap, and can latch the D24V50F5 off through its EN pin.
 
 ## License
 

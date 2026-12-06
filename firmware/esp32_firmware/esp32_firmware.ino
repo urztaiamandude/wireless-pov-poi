@@ -38,6 +38,8 @@ void checkTeensyConnection();
 void handleRoot();
 void handleStatus();
 void handleBattery();
+void handleGetBatteryConfig();
+void handleSetBatteryConfig();
 void handleSetMode();
 void handleSetBrightness();
 void handleSetFrameRate();
@@ -109,11 +111,16 @@ const uint8_t kMaxPatternIndex = 18;
 
 // Keep these in sync with firmware/teensy_firmware/BatteryMonitor.h.
 // They describe the reading; the Teensy is what measures the pack.
+// Keep these in sync with firmware/teensy_firmware/BatteryMonitor.h and BUCK_EN_PIN.
 const int kBatteryCapacityMah = 1300;
 const float kBatteryLowVolts = 10.5f;
 const float kBatteryCriticalVolts = 9.6f;
+const float kBatteryCutoffVolts = 9.0f;
 const float kBatteryShuntOhms = 0.1f;
 const float kBatteryPackPresentVolts = 6.0f;
+const int kBatteryCutoffDebounceMs = 3000;
+const uint8_t kTeensyBuckEnPin = 2;
+bool g_packCutoffNotice = false;
 
 // Image dimension limits
 // Updated to match Teensy PSRAM capabilities: 400px width, 64px height (2x32 LEDs)
@@ -367,6 +374,8 @@ void setupWebServer() {
   // API endpoints
   server.on("/api/status", HTTP_GET, handleStatus);
   server.on("/api/battery", HTTP_GET, handleBattery);
+  server.on("/api/battery/config", HTTP_GET, handleGetBatteryConfig);
+  server.on("/api/battery/config", HTTP_POST, handleSetBatteryConfig);
   server.on("/api/mode", HTTP_POST, handleSetMode);
   server.on("/api/brightness", HTTP_POST, handleSetBrightness);
   server.on("/api/framerate", HTTP_POST, handleSetFrameRate);
@@ -623,6 +632,20 @@ static const char rootPage[] PROGMEM = R"rawliteral(
                     <div class="stat-label">Battery</div>
                     <div class="stat-value" id="battery-display">--</div>
                 </div>
+            </div>
+
+            <div class="card" id="battery-card">
+                <div class="card-title"><span class="dot" style="background:#22c55e"></span> Pack limits</div>
+                <p id="battery-note" style="color:#94a3b8;font-size:12px;margin-bottom:10px">Warning caps brightness. Cutoff blanks the LEDs and holds the buck off until a power cycle. A reading under 6 V is not a pack.</p>
+                <div class="grid2" style="margin-bottom:10px">
+                    <label style="font-size:11px;color:#94a3b8">Warn V<input id="bat-warn" type="number" min="6.01" max="12.6" step="0.01" style="width:100%;margin-top:4px;padding:8px;background:#020617;color:#e2e8f0;border:1px solid #334155;border-radius:8px"></label>
+                    <label style="font-size:11px;color:#94a3b8">Critical V<input id="bat-crit" type="number" min="6.01" max="12.6" step="0.01" style="width:100%;margin-top:4px;padding:8px;background:#020617;color:#e2e8f0;border:1px solid #334155;border-radius:8px"></label>
+                    <label style="font-size:11px;color:#94a3b8">Cutoff V<input id="bat-cut" type="number" min="6.01" max="12.6" step="0.01" style="width:100%;margin-top:4px;padding:8px;background:#020617;color:#e2e8f0;border:1px solid #334155;border-radius:8px"></label>
+                    <label style="font-size:11px;color:#94a3b8">Capacity mAh<input id="bat-mah" type="number" min="100" max="20000" step="1" style="width:100%;margin-top:4px;padding:8px;background:#020617;color:#e2e8f0;border:1px solid #334155;border-radius:8px"></label>
+                </div>
+                <label style="display:flex;align-items:center;gap:8px;font-size:12px;margin-bottom:10px"><input id="bat-en" type="checkbox"> Cutoff enabled (Teensy pin 2, buck EN)</label>
+                <button class="btn btn-primary" onclick="saveBatteryConfig()">Save pack limits</button>
+                <p id="bat-msg" style="font-size:12px;margin-top:8px;color:#94a3b8"></p>
             </div>
 
             <!-- LED Preview -->
@@ -1919,6 +1942,11 @@ static const char rootPage[] PROGMEM = R"rawliteral(
             const b=await res.json();
             const el=document.getElementById('battery-display');
             if(!el)return;
+            if(b.cutoffLatched){
+                el.textContent='Cutoff';
+                el.className='stat-value err';
+                return;
+            }
             if(!b.present){
                 el.textContent='No sensor';
                 el.className='stat-value';
@@ -1927,6 +1955,11 @@ static const char rootPage[] PROGMEM = R"rawliteral(
             if(!b.pack){
                 el.textContent='No pack';
                 el.className='stat-value';
+                return;
+            }
+            if(b.cutoffPending){
+                el.textContent='Shutoff';
+                el.className='stat-value err';
                 return;
             }
             const volts=Number(b.voltage);
@@ -1939,8 +1972,48 @@ static const char rootPage[] PROGMEM = R"rawliteral(
         }
     }
 
+    function batteryLimitsOk(warn, crit, cut, mah){
+        if(!(warn>6 && warn<=12.6 && crit>6 && crit<=12.6 && cut>6 && cut<=12.6)) return 'Each voltage must be above 6 V and at most 12.6 V.';
+        if(!(cut<crit && crit<warn)) return 'Cutoff must be below critical, and critical below the warning.';
+        if(!(mah>=100 && mah<=20000)) return 'Capacity must be from 100 to 20000 mAh.';
+        return '';
+    }
+    async function loadBatteryConfig(){
+        try{
+            const res=await fetch('/api/battery/config');
+            const c=await res.json();
+            if(!res.ok) return;
+            document.getElementById('bat-warn').value=Number(c.warnVoltage).toFixed(2);
+            document.getElementById('bat-crit').value=Number(c.criticalVoltage).toFixed(2);
+            document.getElementById('bat-cut').value=Number(c.cutoffVoltage).toFixed(2);
+            document.getElementById('bat-mah').value=c.capacityMah;
+            document.getElementById('bat-en').checked=!!c.cutoffEnabled;
+        }catch(e){}
+    }
+    async function saveBatteryConfig(){
+        const warn=Number(document.getElementById('bat-warn').value);
+        const crit=Number(document.getElementById('bat-crit').value);
+        const cut=Number(document.getElementById('bat-cut').value);
+        const mah=Number(document.getElementById('bat-mah').value);
+        const msg=document.getElementById('bat-msg');
+        const why=batteryLimitsOk(warn, crit, cut, mah);
+        if(why){ msg.textContent=why; msg.style.color='#f87171'; return; }
+        try{
+            const res=await fetch('/api/battery/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
+                warnVoltage:warn, criticalVoltage:crit, cutoffVoltage:cut, cutoffEnabled:document.getElementById('bat-en').checked, capacityMah:mah
+            })});
+            const body=await res.json();
+            msg.textContent=res.ok?'Saved on the Teensy.':(body.error||'Rejected');
+            msg.style.color=res.ok?'#4ade80':'#f87171';
+        }catch(e){
+            msg.textContent='No reply from the poi.';
+            msg.style.color='#f87171';
+        }
+    }
+
     setInterval(updateStatus,2000);
     updateBattery();
+    loadBatteryConfig();
     setInterval(updateBattery,2000);
     updateSDStatus();refreshSDList();
     setInterval(updateSDStatus,5000);
@@ -2003,11 +2076,8 @@ void handleBattery() {
   uint8_t buffer[16];
   size_t bytesRead = 0;
   JsonDocument doc;
-  doc["capacityMah"] = kBatteryCapacityMah;
-  doc["lowVoltage"] = kBatteryLowVolts;
-  doc["criticalVoltage"] = kBatteryCriticalVolts;
   doc["shuntOhms"] = kBatteryShuntOhms;
-  doc["monitoringOnly"] = true;
+  doc["buckEnPin"] = kTeensyBuckEnPin;
 
   if (readTeensyResponse(0xBE, buffer, sizeof(buffer), bytesRead, 300) && bytesRead >= 8) {
     const uint8_t flags = buffer[0];
@@ -2028,6 +2098,8 @@ void handleBattery() {
     doc["runtimeMinutes"] = present ? runtimeMin : -1;
     doc["low"] = pack && ((flags & 0x02) != 0);
     doc["critical"] = pack && ((flags & 0x04) != 0);
+    doc["cutoffPending"] = (flags & 0x10) != 0;
+    doc["cutoffLatched"] = ((flags & 0x20) != 0) || g_packCutoffNotice;
   } else {
     doc["present"] = false;
     doc["pack"] = false;
@@ -2038,11 +2110,125 @@ void handleBattery() {
     doc["runtimeMinutes"] = -1;
     doc["low"] = false;
     doc["critical"] = false;
+    doc["cutoffPending"] = false;
+    doc["cutoffLatched"] = g_packCutoffNotice;
     doc["error"] = "no battery reading";
   }
 
   String response;
   serializeJson(doc, response);
+  server.send(200, "application/json", response);
+}
+
+static int batteryCenti(float volts) {
+  return (int)(volts * 100.0f + 0.5f);
+}
+
+static bool batteryConfigAccepted(float warn, float critical, float cutoff, float capacity) {
+  const int warnCenti = batteryCenti(warn);
+  const int criticalCenti = batteryCenti(critical);
+  const int cutoffCenti = batteryCenti(cutoff);
+  if (warnCenti < 601 || warnCenti > 1260) return false;
+  if (criticalCenti < 601 || criticalCenti > 1260) return false;
+  if (cutoffCenti < 601 || cutoffCenti > 1260) return false;
+  if (!(cutoffCenti < criticalCenti && criticalCenti < warnCenti)) return false;
+  if (capacity < 100.0f || capacity > 20000.0f) return false;
+  return true;
+}
+
+static void writeBatteryConfigJson(JsonDocument& doc, float warn, float critical, float cutoff, bool enabled, int capacity, bool fromTeensy) {
+  doc["warnVoltage"] = warn;
+  doc["criticalVoltage"] = critical;
+  doc["cutoffVoltage"] = cutoff;
+  doc["cutoffEnabled"] = enabled;
+  doc["capacityMah"] = capacity;
+  doc["shuntOhms"] = kBatteryShuntOhms;
+  doc["cutoffDebounceMs"] = kBatteryCutoffDebounceMs;
+  doc["buckEnPin"] = kTeensyBuckEnPin;
+  doc["fromTeensy"] = fromTeensy;
+}
+
+void handleGetBatteryConfig() {
+  sendTeensyCommand(0x12, 0);
+  TEENSY_SERIAL.write(0xFE);
+
+  uint8_t buffer[16];
+  size_t bytesRead = 0;
+  JsonDocument doc;
+  float warn = kBatteryLowVolts;
+  float critical = kBatteryCriticalVolts;
+  float cutoff = kBatteryCutoffVolts;
+  bool enabled = true;
+  int capacity = kBatteryCapacityMah;
+  bool fromTeensy = false;
+  if (readTeensyResponse(0xB1, buffer, sizeof(buffer), bytesRead, 300) && bytesRead >= 9) {
+    warn = (((uint16_t)buffer[0] << 8) | buffer[1]) / 100.0f;
+    critical = (((uint16_t)buffer[2] << 8) | buffer[3]) / 100.0f;
+    cutoff = (((uint16_t)buffer[4] << 8) | buffer[5]) / 100.0f;
+    enabled = buffer[6] != 0;
+    capacity = ((uint16_t)buffer[7] << 8) | buffer[8];
+    fromTeensy = true;
+  }
+  writeBatteryConfigJson(doc, warn, critical, cutoff, enabled, capacity, fromTeensy);
+  String response;
+  serializeJson(doc, response);
+  server.send(200, "application/json", response);
+}
+
+void handleSetBatteryConfig() {
+  if (!server.hasArg("plain")) {
+    server.send(400, "application/json", "{\"error\":\"No data\"}");
+    return;
+  }
+  JsonDocument doc;
+  if (deserializeJson(doc, server.arg("plain"))) {
+    server.send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
+    return;
+  }
+  if (doc["warnVoltage"].isNull() || doc["criticalVoltage"].isNull() || doc["cutoffVoltage"].isNull()
+      || doc["cutoffEnabled"].isNull() || doc["capacityMah"].isNull()) {
+    server.send(400, "application/json", "{\"error\":\"warnVoltage, criticalVoltage, cutoffVoltage, cutoffEnabled, and capacityMah are required\"}");
+    return;
+  }
+  const float warn = doc["warnVoltage"].as<float>();
+  const float critical = doc["criticalVoltage"].as<float>();
+  const float cutoff = doc["cutoffVoltage"].as<float>();
+  const float capacity = doc["capacityMah"].as<float>();
+  bool enabled = false;
+  if (doc["cutoffEnabled"].is<bool>()) enabled = doc["cutoffEnabled"].as<bool>();
+  else enabled = doc["cutoffEnabled"].as<int>() != 0;
+  if (!batteryConfigAccepted(warn, critical, cutoff, capacity)) {
+    server.send(400, "application/json", "{\"error\":\"Voltages must be above 6 V and at most 12.6 V, with cutoff below critical below warn. Capacity is 100 to 20000 mAh.\"}");
+    return;
+  }
+
+  const uint16_t warnCenti = (uint16_t)batteryCenti(warn);
+  const uint16_t criticalCenti = (uint16_t)batteryCenti(critical);
+  const uint16_t cutoffCenti = (uint16_t)batteryCenti(cutoff);
+  const uint16_t capacityMah = (uint16_t)(capacity + 0.5f);
+  sendTeensyCommand(0x13, 9);
+  TEENSY_SERIAL.write((uint8_t)(warnCenti >> 8));
+  TEENSY_SERIAL.write((uint8_t)(warnCenti & 0xFF));
+  TEENSY_SERIAL.write((uint8_t)(criticalCenti >> 8));
+  TEENSY_SERIAL.write((uint8_t)(criticalCenti & 0xFF));
+  TEENSY_SERIAL.write((uint8_t)(cutoffCenti >> 8));
+  TEENSY_SERIAL.write((uint8_t)(cutoffCenti & 0xFF));
+  TEENSY_SERIAL.write(enabled ? (uint8_t)1 : (uint8_t)0);
+  TEENSY_SERIAL.write((uint8_t)(capacityMah >> 8));
+  TEENSY_SERIAL.write((uint8_t)(capacityMah & 0xFF));
+  TEENSY_SERIAL.write(0xFE);
+
+  uint8_t buffer[8];
+  size_t bytesRead = 0;
+  const bool acked = readTeensyResponse(0xAA, buffer, sizeof(buffer), bytesRead, 400) && bytesRead >= 1 && buffer[0] == 0x13;
+  if (!acked) {
+    server.send(400, "application/json", "{\"error\":\"Teensy rejected the pack limits\"}");
+    return;
+  }
+  JsonDocument reply;
+  writeBatteryConfigJson(reply, warnCenti / 100.0f, criticalCenti / 100.0f, cutoffCenti / 100.0f, enabled, capacityMah, true);
+  String response;
+  serializeJson(reply, response);
   server.send(200, "application/json", response);
 }
 
@@ -2599,6 +2785,16 @@ bool readTeensyResponse(uint8_t expectedMarker, uint8_t* buffer, size_t maxLen, 
         }
         if (TEENSY_SERIAL.available() > 0) {
           uint8_t marker = TEENSY_SERIAL.read();
+          if (marker != expectedMarker) {
+            // Drain the rest of this frame so a cutoff notice (0xBC) or a
+            // rejected config (0xAB) cannot shift the next reply.
+            if (marker == 0xBC) g_packCutoffNotice = true;
+            unsigned long drainStart = millis();
+            while (millis() - start < timeout && millis() - drainStart < 30) {
+              if (TEENSY_SERIAL.available() > 0 && TEENSY_SERIAL.read() == 0xFE) break;
+            }
+            continue;
+          }
           if (marker == expectedMarker) {
             // Read data until 0xFE
             while (millis() - start < timeout && bytesRead < maxLen - 1) {

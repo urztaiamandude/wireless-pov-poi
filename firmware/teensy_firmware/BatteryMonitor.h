@@ -1,8 +1,10 @@
 /*
  * INA219 pack monitor for the Teensy 4.1 sketch.
  *
- * Included by teensy_firmware.ino. This is monitoring only: it never
- * disconnects the pack. There is no BMS on this poi.
+ * Included by teensy_firmware.ino. Warnings cap LED brightness. A latched
+ * cutoff can drive the D24V50F5 EN pin low after the pack stays under the
+ * cutoff voltage. There is no BMS. The cutoff does not run when the bus
+ * voltage is under 6 V (no pack, including USB / bench 5 V).
  *
  * Hardware assumption (confirm the shunt marking on the breakout):
  *   Common INA219 module with a 0.1 ohm shunt (silkscreen R100).
@@ -102,10 +104,16 @@ static const uint16_t kIna219Calibration = 4096;
 static const float kBatteryCapacityMahDefault = 1300.0f;
 static const float kBatteryLowVoltsDefault = 10.5f;       // 3.5 V per cell
 static const float kBatteryCriticalVoltsDefault = 9.6f;   // 3.2 V per cell
+static const float kBatteryCutoffVoltsDefault = 9.0f;     // 3.0 V per cell
+static const bool kBatteryCutoffEnabledDefault = true;
 static const float kBatteryHysteresisVolts = 0.15f;
 static const float kBatteryPackPresentVolts = 6.0f;       // below this: no 3S pack
 static const uint32_t kBatterySamplePeriodMs = 1000;
 static const uint32_t kBatteryRetryPeriodMs = 5000;
+static const uint32_t kBatteryCutoffDebounceMs = 3000;
+// Runtime limits are stored in centivolts. Above the no-pack floor, at most a full 3S pack.
+static const int kBatteryCentiMin = 601;
+static const int kBatteryCentiMax = 1260;
 
 class BatteryMonitor {
 public:
@@ -122,10 +130,16 @@ public:
   int runtimeMinutes() const;
   bool isLow() const;
   bool isCritical() const;
+  bool cutoffEnabled() const { return m_cutoffEnabled; }
+  bool cutoffPending() const { return m_cutoffPending; }
+  bool cutoffLatched() const { return m_cutoffLatched; }
+  float cutoffVolts() const { return m_cutoffVolts; }
 
-  void setCapacityMah(float mah);
+  // Rejects out-of-range values and leaves the previous limits in place.
+  // Requires cutoff < critical < warn, each above 6.00 V and at most 12.60 V,
+  // and capacity from 100 to 20000 mAh. A latched cutoff stays latched.
+  bool setLimits(float warnVolts, float criticalVolts, float cutoffVolts, bool cutoffEnabled, float capacityMah);
   float capacityMah() const { return m_capacityMah; }
-  void setThresholds(float lowVolts, float criticalVolts);
   float lowVolts() const { return m_lowVolts; }
   float criticalVolts() const { return m_criticalVolts; }
 
@@ -136,8 +150,10 @@ private:
   bool readRegister(uint8_t reg, uint16_t& value);
   void writeRegister(uint8_t reg, uint16_t value);
   void finishSample(uint32_t nowMs);
-  void updateAlarms();
+  void updateAlarms(uint32_t nowMs);
   static float percentFromVoltage(float volts);
+  static int toCenti(float volts);
+  static bool limitsAccepted(float warnVolts, float criticalVolts, float cutoffVolts, float capacityMah);
 
   Step m_step = StepIdle;
   bool m_wireReady = false;
@@ -145,6 +161,11 @@ private:
   bool m_haveSample = false;
   bool m_low = false;
   bool m_critical = false;
+  bool m_cutoffEnabled = kBatteryCutoffEnabledDefault;
+  bool m_cutoffArmed = false;
+  bool m_cutoffPending = false;
+  bool m_cutoffLatched = false;
+  uint32_t m_cutoffArmedMs = 0;
   uint32_t m_lastSampleMs = 0;
   uint32_t m_lastAttemptMs = 0;
   uint16_t m_busRaw = 0;
@@ -155,6 +176,7 @@ private:
   float m_capacityMah = kBatteryCapacityMahDefault;
   float m_lowVolts = kBatteryLowVoltsDefault;
   float m_criticalVolts = kBatteryCriticalVoltsDefault;
+  float m_cutoffVolts = kBatteryCutoffVoltsDefault;
 };
 
 inline bool BatteryMonitor::begin() {
@@ -174,6 +196,8 @@ inline bool BatteryMonitor::configure() {
     m_haveSample = false;
     m_low = false;
     m_critical = false;
+    m_cutoffArmed = false;
+    m_cutoffPending = false;
     m_step = StepIdle;
     return false;
   }
@@ -209,6 +233,8 @@ inline void BatteryMonitor::poll(uint32_t nowMs) {
       m_haveSample = false;
       m_low = false;
       m_critical = false;
+      m_cutoffArmed = false;
+      m_cutoffPending = false;
       m_step = StepIdle;
       m_lastAttemptMs = nowMs;
       Serial.println("INA219 stopped answering; battery monitor off");
@@ -224,6 +250,8 @@ inline void BatteryMonitor::poll(uint32_t nowMs) {
     m_haveSample = false;
     m_low = false;
     m_critical = false;
+    m_cutoffArmed = false;
+    m_cutoffPending = false;
     m_step = StepIdle;
     m_lastAttemptMs = nowMs;
     Serial.println("INA219 stopped answering; battery monitor off");
@@ -246,15 +274,19 @@ inline void BatteryMonitor::poll(uint32_t nowMs) {
 inline void BatteryMonitor::finishSample(uint32_t nowMs) {
   m_lastSampleMs = nowMs;
   m_step = StepIdle;
-  updateAlarms();
+  updateAlarms(nowMs);
 }
 
-inline void BatteryMonitor::updateAlarms() {
+inline void BatteryMonitor::updateAlarms(uint32_t nowMs) {
   const bool wasLow = m_low;
   const bool wasCritical = m_critical;
   if (m_voltageV < kBatteryPackPresentVolts) {
     m_low = false;
     m_critical = false;
+    if (!m_cutoffLatched) {
+      m_cutoffArmed = false;
+      m_cutoffPending = false;
+    }
   } else {
     if (m_critical) {
       if (m_voltageV > m_criticalVolts + kBatteryHysteresisVolts) m_critical = false;
@@ -267,6 +299,28 @@ inline void BatteryMonitor::updateAlarms() {
       m_low = true;
     }
     if (m_critical) m_low = true;
+
+    // Under 6 V is not a pack, so it never starts this timer. A reading
+    // back above the cutoff clears it. Once latched, voltage rebound does not.
+    if (m_cutoffLatched) {
+      m_cutoffPending = false;
+    } else if (!m_cutoffEnabled || m_voltageV >= m_cutoffVolts) {
+      m_cutoffArmed = false;
+      m_cutoffPending = false;
+    } else {
+      if (!m_cutoffArmed) {
+        m_cutoffArmed = true;
+        m_cutoffArmedMs = nowMs;
+      }
+      if ((uint32_t)(nowMs - m_cutoffArmedMs) >= kBatteryCutoffDebounceMs) {
+        m_cutoffLatched = true;
+        m_cutoffPending = false;
+        m_cutoffArmed = false;
+        Serial.println("Battery cutoff latched");
+      } else {
+        m_cutoffPending = true;
+      }
+    }
   }
   if (!wasCritical && m_critical) {
     Serial.println("Battery critical: brightness cap and blink");
@@ -299,18 +353,37 @@ inline int BatteryMonitor::runtimeMinutes() const {
   return (int)(minutes + 0.5f);
 }
 
-inline void BatteryMonitor::setCapacityMah(float mah) {
-  if (mah < 100.0f) mah = 100.0f;
-  if (mah > 20000.0f) mah = 20000.0f;
-  m_capacityMah = mah;
+inline int BatteryMonitor::toCenti(float volts) {
+  if (volts <= 0.0f) return 0;
+  const float scaled = volts * 100.0f + 0.5f;
+  if (scaled > 20000.0f) return 20000;
+  return (int)scaled;
 }
 
-inline void BatteryMonitor::setThresholds(float lowVolts, float criticalVolts) {
-  if (criticalVolts < 8.0f) criticalVolts = 8.0f;
-  if (lowVolts > 12.4f) lowVolts = 12.4f;
-  if (lowVolts < criticalVolts + 0.3f) lowVolts = criticalVolts + 0.3f;
-  m_lowVolts = lowVolts;
-  m_criticalVolts = criticalVolts;
+inline bool BatteryMonitor::limitsAccepted(float warnVolts, float criticalVolts, float cutoffVolts, float capacityMah) {
+  const int warn = toCenti(warnVolts);
+  const int critical = toCenti(criticalVolts);
+  const int cutoff = toCenti(cutoffVolts);
+  if (warn < kBatteryCentiMin || warn > kBatteryCentiMax) return false;
+  if (critical < kBatteryCentiMin || critical > kBatteryCentiMax) return false;
+  if (cutoff < kBatteryCentiMin || cutoff > kBatteryCentiMax) return false;
+  if (!(cutoff < critical && critical < warn)) return false;
+  if (capacityMah < 100.0f || capacityMah > 20000.0f) return false;
+  return true;
+}
+
+inline bool BatteryMonitor::setLimits(float warnVolts, float criticalVolts, float cutoffVolts, bool cutoffEnabled, float capacityMah) {
+  if (!limitsAccepted(warnVolts, criticalVolts, cutoffVolts, capacityMah)) return false;
+  m_lowVolts = toCenti(warnVolts) / 100.0f;
+  m_criticalVolts = toCenti(criticalVolts) / 100.0f;
+  m_cutoffVolts = toCenti(cutoffVolts) / 100.0f;
+  m_capacityMah = (float)((int)(capacityMah + 0.5f));
+  m_cutoffEnabled = cutoffEnabled;
+  if (!m_cutoffEnabled && !m_cutoffLatched) {
+    m_cutoffArmed = false;
+    m_cutoffPending = false;
+  }
+  return true;
 }
 
 inline float BatteryMonitor::percentFromVoltage(float volts) {
