@@ -1,34 +1,48 @@
 /*
- * STATUS: NOT YET INTEGRATED
- * teensy_firmware.ino does not #include this file. It is not part of the
- * PlatformIO or Arduino build. Kept for a future INA219 monitor on Teensy
- * I2C (SDA pin 18, SCL pin 19). Do not treat the comments below as the
- * running power system. The portable plan is a Pololu D24V50F5 and no BMS.
- * D24V25F5S is not a Pololu part number.
+ * INA219 pack monitor for the Teensy 4.1 sketch.
  *
- * Battery Monitor Module for POV Poi
+ * Included by teensy_firmware.ino. Warnings cap LED brightness. A latched
+ * cutoff can drive the D24V50F5 EN pin low after the pack stays under the
+ * cutoff voltage. There is no BMS. The cutoff does not run when the bus
+ * voltage is under 6 V (no pack, including USB / bench 5 V).
  *
- * Monitors battery voltage and current via INA219 module
- * Provides low-battery alerts and runtime estimation
+ * Hardware assumption (confirm the shunt marking on the breakout):
+ *   Common INA219 module with a 0.1 ohm shunt (silkscreen R100).
+ *   I2C address 0x40 (A0 and A1 open).
+ *   Teensy I2C0: SDA pin 18, SCL pin 19.
+ *   VCC from 3.3 V or 5 V, whichever the module silkscreen allows.
+ *   Vin+ on the battery side of the shunt, Vin- toward the D24V50F5,
+ *   so positive current is current leaving the pack.
  *
- * Hardware: INA219 I2C voltage/current monitor
- * - Connect INA219 SCL to Teensy pin 19 (I2C0_SCL)
- * - Connect INA219 SDA to Teensy pin 18 (I2C0_SDA)
- * - Connect INA219 GND to system ground
- * - Connect INA219 VCC to system 5V
+ * Calibration (TI INA219 datasheet, same numbers as the Adafruit
+ * 32 V / 2 A profile, which is what 4096 actually is):
+ *   PGA ±320 mV, bus range 32 V, 12-bit, continuous shunt+bus.
+ *   Config register 0x399F.
+ *   Full-scale shunt voltage 0.32 V / 0.1 ohm = 3.2 A. Above that the
+ *   current register overflows; bus voltage still reads.
+ *   Current_LSB = 100 µA (max code 32767 ≈ 3.28 A).
+ *   Cal = trunc(0.04096 / (Current_LSB * Rshunt))
+ *       = trunc(0.04096 / (0.0001 * 0.1)) = 4096.
+ *   Current register LSB = 100 µA. Power is V * I from those readings.
  *
- * Connection:
- *   - Positive lead: measures voltage from battery to buck regulator
- *   - Load: between INA219 and buck regulator input
+ * The old comments in this file said 4096 was "10 A on a 0.004 ohm
+ * shunt" and that getCurrent() was both 2.56 mA/bit and 0.1 A/bit.
+ * Those comments disagreed with the formula and with 0x399F. 4096 is
+ * the 0.1 ohm / 100 µA calibration, and current is raw * 0.0001 A.
+ *
+ * A different shunt (some boards are 0.01 ohm) scales current by
+ * R_assumed / R_actual. Change kShuntOhms and kCalibration together.
+ *
+ * Pack: 3S 1300 mAh nominal. Percent is a voltage estimate, not coulomb
+ * counting, and it sags under load. Below 6 V the reading is reported
+ * but treated as "no pack" (bench 5 V rail, or an open XT60) so the
+ * LED warning does not fire.
  */
 
 #ifndef BATTERY_MONITOR_H
 #define BATTERY_MONITOR_H
 
 #if defined(__INTELLISENSE__) || defined(__clangd__)
-  // Shims for editor/indexer environments (IntelliSense, clangd).
-  // Checked first so that editors defining ARDUINO still get stubs instead of
-  // trying to resolve unavailable Arduino core headers.
   #include <cstdint>
 
   struct BatteryMonitorSerialShim {
@@ -39,10 +53,12 @@
   struct BatteryMonitorWireShim {
     void begin() {}
     void setClock(uint32_t) {}
+    void setSDA(uint8_t) {}
+    void setSCL(uint8_t) {}
     void beginTransmission(uint8_t) {}
     uint8_t endTransmission() { return 0; }
     void write(uint8_t) {}
-    void requestFrom(uint8_t, uint8_t) {}
+    uint8_t requestFrom(uint8_t, uint8_t) { return 0; }
     int available() { return 0; }
     int read() { return 0; }
   };
@@ -50,207 +66,366 @@
   static BatteryMonitorSerialShim Serial;
   static BatteryMonitorWireShim Wire;
 
-  inline void delay(unsigned long) {}
-
-  template <typename T>
-  inline T constrain(T value, T low, T high) {
-    return (value < low) ? low : ((value > high) ? high : value);
-  }
-
-  template <typename T>
-  inline T max(T a, T b) {
-    return (a > b) ? a : b;
-  }
+  inline unsigned long millis() { return 0; }
 #elif __has_include(<Arduino.h>)
   #include <Arduino.h>
   #include <Wire.h>
 #elif __has_include(<WProgram.h>)
-  // Fallback for older Arduino cores that ship WProgram.h instead of Arduino.h.
   #include <WProgram.h>
   #include <Wire.h>
 #else
-  // Reached only when neither Arduino.h nor WProgram.h is available and we are
-  // not inside an editor/indexer session.  This produces a clear compile-time
-  // error instead of a cryptic "file not found" message.
-  #error "Wire.h not found. Ensure the Wire library is installed and your board is correctly configured."
+  #error "Wire.h not found. Build this header with the Teensy 4.1 core."
 #endif
 
-// INA219 I2C Address
-#define INA219_ADDRESS 0x40  // Default address (A0/A1 pins not connected)
+#ifndef BATTERY_I2C_SDA_PIN
+#define BATTERY_I2C_SDA_PIN 18
+#endif
+#ifndef BATTERY_I2C_SCL_PIN
+#define BATTERY_I2C_SCL_PIN 19
+#endif
 
-// INA219 Register addresses
-#define INA219_REG_CONFIG      0x00
-#define INA219_REG_SHUNT_VOLT  0x01
-#define INA219_REG_BUS_VOLT    0x02
-#define INA219_REG_POWER       0x03
-#define INA219_REG_CURRENT     0x04
-#define INA219_REG_CALIB       0x05
+static const uint8_t INA219_ADDRESS = 0x40;
 
-// Configuration for INA219
-// Bits 15-13: Bus voltage range (001 = 32V)
-// Bits 12-10: Shunt voltage range (001 = 40mV)
-// Bits 9-7: Bus ADC resolution (1111 = 12-bit)
-// Bits 6-4: Shunt ADC resolution (1111 = 12-bit)
-// Bits 3-0: Mode (0111 = Continuous shunt+bus voltage)
-#define INA219_CONFIG 0x399F  // 16-bit value: Bus 32V, Shunt 40mV, 12-bit ADC, Continuous
+static const uint8_t INA219_REG_CONFIG = 0x00;
+static const uint8_t INA219_REG_SHUNT_VOLT = 0x01;
+static const uint8_t INA219_REG_BUS_VOLT = 0x02;
+static const uint8_t INA219_REG_POWER = 0x03;
+static const uint8_t INA219_REG_CURRENT = 0x04;
+static const uint8_t INA219_REG_CALIB = 0x05;
+
+// BRNG=32V, PGA=±320mV (gain /8), 12-bit bus, 12-bit shunt, continuous.
+static const uint16_t INA219_CONFIG = 0x399F;
+
+// 0.1 ohm shunt, Current_LSB 100 µA. See the file header.
+static const float kIna219ShuntOhms = 0.1f;
+static const float kIna219CurrentLsbA = 0.0001f;
+static const uint16_t kIna219Calibration = 4096;
+
+static const float kBatteryCapacityMahDefault = 1300.0f;
+static const float kBatteryLowVoltsDefault = 10.5f;       // 3.5 V per cell
+static const float kBatteryCriticalVoltsDefault = 9.6f;   // 3.2 V per cell
+static const float kBatteryCutoffVoltsDefault = 9.0f;     // 3.0 V per cell
+static const bool kBatteryCutoffEnabledDefault = true;
+static const float kBatteryHysteresisVolts = 0.15f;
+static const float kBatteryPackPresentVolts = 6.0f;       // below this: no 3S pack
+static const uint32_t kBatterySamplePeriodMs = 1000;
+static const uint32_t kBatteryRetryPeriodMs = 5000;
+static const uint32_t kBatteryCutoffDebounceMs = 3000;
+// Runtime limits are stored in centivolts. Above the no-pack floor, at most a full 3S pack.
+static const int kBatteryCentiMin = 601;
+static const int kBatteryCentiMax = 1260;
 
 class BatteryMonitor {
 public:
-  // Initialization
   bool begin();
+  void poll(uint32_t nowMs);
 
-  // Voltage readings (in volts)
-  float getVoltage();      // Battery voltage
-  float getShuntVoltage(); // Voltage across current sense resistor (for diagnostics)
+  bool isPresent() const { return m_present; }
+  bool hasSample() const { return m_present && m_haveSample; }
+  bool packPresent() const;
+  float voltage() const { return m_haveSample ? m_voltageV : 0.0f; }
+  float current() const { return m_haveSample ? m_currentA : 0.0f; }
+  float power() const { return m_haveSample ? (m_voltageV * m_currentA) : 0.0f; }
+  float percent() const { return m_haveSample ? m_percent : 0.0f; }
+  int runtimeMinutes() const;
+  bool isLow() const;
+  bool isCritical() const;
+  bool cutoffEnabled() const { return m_cutoffEnabled; }
+  bool cutoffPending() const { return m_cutoffPending; }
+  bool cutoffLatched() const { return m_cutoffLatched; }
+  float cutoffVolts() const { return m_cutoffVolts; }
 
-  // Current readings (in amps)
-  float getCurrent();      // Current draw
-  float getPower();        // Power consumption (watts)
-
-  // Battery status
-  float getPercentage();   // Estimated battery remaining (%)
-  int getRuntimeMinutes(); // Estimated runtime at current draw
-  bool isLowBattery();     // True if voltage < 10.5V (battery exhausted)
-  bool isCritical();       // True if voltage < 9.6V (stop immediately)
-
-  // Calibration
-  void setCalibration(uint16_t calValue);
+  // Rejects out-of-range values and leaves the previous limits in place.
+  // Requires cutoff < critical < warn, each above 6.00 V and at most 12.60 V,
+  // and capacity from 100 to 20000 mAh. A latched cutoff stays latched.
+  bool setLimits(float warnVolts, float criticalVolts, float cutoffVolts, bool cutoffEnabled, float capacityMah);
+  float capacityMah() const { return m_capacityMah; }
+  float lowVolts() const { return m_lowVolts; }
+  float criticalVolts() const { return m_criticalVolts; }
 
 private:
-  uint16_t readRegister(uint8_t reg);
+  enum Step : uint8_t { StepIdle, StepReadBus, StepReadCurrent };
+
+  bool configure();
+  bool readRegister(uint8_t reg, uint16_t& value);
   void writeRegister(uint8_t reg, uint16_t value);
+  void finishSample(uint32_t nowMs);
+  void updateAlarms(uint32_t nowMs);
+  static float percentFromVoltage(float volts);
+  static int toCenti(float volts);
+  static bool limitsAccepted(float warnVolts, float criticalVolts, float cutoffVolts, float capacityMah);
 
-  // Calibration value (0.04096 / (shunt resistance * max current))
-  // Default: 10A max with 0.004 ohm shunt = 4096 (see calibration section)
-  uint16_t calibrationValue = 4096;
+  Step m_step = StepIdle;
+  bool m_wireReady = false;
+  bool m_present = false;
+  bool m_haveSample = false;
+  bool m_low = false;
+  bool m_critical = false;
+  bool m_cutoffEnabled = kBatteryCutoffEnabledDefault;
+  bool m_cutoffArmed = false;
+  bool m_cutoffPending = false;
+  bool m_cutoffLatched = false;
+  uint32_t m_cutoffArmedMs = 0;
+  uint32_t m_lastSampleMs = 0;
+  uint32_t m_lastAttemptMs = 0;
+  uint16_t m_busRaw = 0;
 
-  // Battery characteristics
-  const float batteryCapacity = 1500.0;  // mAh (change based on which module)
-  const float nominalVoltage = 11.1;    // 3S LiPo nominal voltage
-  const float minVoltage = 9.0;         // 3S LiPo minimum safe voltage
-  const float maxVoltage = 12.6;        // 3S LiPo fully charged
+  float m_voltageV = 0.0f;
+  float m_currentA = 0.0f;
+  float m_percent = 0.0f;
+  float m_capacityMah = kBatteryCapacityMahDefault;
+  float m_lowVolts = kBatteryLowVoltsDefault;
+  float m_criticalVolts = kBatteryCriticalVoltsDefault;
+  float m_cutoffVolts = kBatteryCutoffVoltsDefault;
 };
 
-// Implementation
 inline bool BatteryMonitor::begin() {
+  Wire.setSDA(BATTERY_I2C_SDA_PIN);
+  Wire.setSCL(BATTERY_I2C_SCL_PIN);
   Wire.begin();
-  Wire.setClock(100000); // 100kHz I2C speed
+  Wire.setClock(400000);
+  m_wireReady = true;
+  m_lastAttemptMs = millis();
+  return configure();
+}
 
-  // Check if INA219 is present
+inline bool BatteryMonitor::configure() {
   Wire.beginTransmission(INA219_ADDRESS);
-  uint8_t error = Wire.endTransmission();
-  if (error != 0) {
-    Serial.println("INA219 not found at 0x40");
+  if (Wire.endTransmission() != 0) {
+    m_present = false;
+    m_haveSample = false;
+    m_low = false;
+    m_critical = false;
+    m_cutoffArmed = false;
+    m_cutoffPending = false;
+    m_step = StepIdle;
     return false;
   }
-
-  // Configure INA219
   writeRegister(INA219_REG_CONFIG, INA219_CONFIG);
-
-  // Set calibration register
-  // For 10A max with 0.004 ohm shunt: Cal = 4096
-  // Formula: Cal = 0.04096 / (Rshunt * I_max)
-  //   = 0.04096 / (0.004 * 10) = 1024
-  // We use 4096 as a practical value for most hobby LiPo setups
-  writeRegister(INA219_REG_CALIB, calibrationValue);
-
-  delay(10);
-  Serial.println("INA219 initialized successfully");
+  writeRegister(INA219_REG_CALIB, kIna219Calibration);
+  m_present = true;
+  m_step = StepIdle;
+  m_lastSampleMs = 0;
   return true;
 }
 
-inline uint16_t BatteryMonitor::readRegister(uint8_t reg) {
+inline void BatteryMonitor::poll(uint32_t nowMs) {
+  if (!m_wireReady) return;
+
+  if (!m_present) {
+    if (nowMs - m_lastAttemptMs < kBatteryRetryPeriodMs) return;
+    m_lastAttemptMs = nowMs;
+    if (configure()) {
+      Serial.println("INA219 answered at 0x40");
+    }
+    return;
+  }
+
+  if (m_step == StepIdle) {
+    if (m_haveSample && (nowMs - m_lastSampleMs < kBatterySamplePeriodMs)) return;
+    m_step = StepReadBus;
+  }
+
+  // One I2C transaction per call so a POV frame is not stalled for a full read.
+  if (m_step == StepReadBus) {
+    if (!readRegister(INA219_REG_BUS_VOLT, m_busRaw)) {
+      m_present = false;
+      m_haveSample = false;
+      m_low = false;
+      m_critical = false;
+      m_cutoffArmed = false;
+      m_cutoffPending = false;
+      m_step = StepIdle;
+      m_lastAttemptMs = nowMs;
+      Serial.println("INA219 stopped answering; battery monitor off");
+      return;
+    }
+    m_step = StepReadCurrent;
+    return;
+  }
+
+  uint16_t currentRaw = 0;
+  if (!readRegister(INA219_REG_CURRENT, currentRaw)) {
+    m_present = false;
+    m_haveSample = false;
+    m_low = false;
+    m_critical = false;
+    m_cutoffArmed = false;
+    m_cutoffPending = false;
+    m_step = StepIdle;
+    m_lastAttemptMs = nowMs;
+    Serial.println("INA219 stopped answering; battery monitor off");
+    return;
+  }
+
+  // Bus voltage: bits 15:3, 4 mV LSB. Bit 0 is the math-overflow flag.
+  const bool overflow = (m_busRaw & 0x0001) != 0;
+  m_voltageV = ((m_busRaw >> 3) * 4) / 1000.0f;
+  if (overflow) {
+    m_currentA = 0.0f;
+  } else {
+    m_currentA = (float)((int16_t)currentRaw) * kIna219CurrentLsbA;
+  }
+  m_percent = percentFromVoltage(m_voltageV);
+  m_haveSample = true;
+  finishSample(nowMs);
+}
+
+inline void BatteryMonitor::finishSample(uint32_t nowMs) {
+  m_lastSampleMs = nowMs;
+  m_step = StepIdle;
+  updateAlarms(nowMs);
+}
+
+inline void BatteryMonitor::updateAlarms(uint32_t nowMs) {
+  const bool wasLow = m_low;
+  const bool wasCritical = m_critical;
+  if (m_voltageV < kBatteryPackPresentVolts) {
+    m_low = false;
+    m_critical = false;
+    if (!m_cutoffLatched) {
+      m_cutoffArmed = false;
+      m_cutoffPending = false;
+    }
+  } else {
+    if (m_critical) {
+      if (m_voltageV > m_criticalVolts + kBatteryHysteresisVolts) m_critical = false;
+    } else if (m_voltageV < m_criticalVolts) {
+      m_critical = true;
+    }
+    if (m_low) {
+      if (m_voltageV > m_lowVolts + kBatteryHysteresisVolts) m_low = false;
+    } else if (m_voltageV < m_lowVolts) {
+      m_low = true;
+    }
+    if (m_critical) m_low = true;
+
+    // Under 6 V is not a pack, so it never starts this timer. A reading
+    // back above the cutoff clears it. Once latched, voltage rebound does not.
+    if (m_cutoffLatched) {
+      m_cutoffPending = false;
+    } else if (!m_cutoffEnabled || m_voltageV >= m_cutoffVolts) {
+      m_cutoffArmed = false;
+      m_cutoffPending = false;
+    } else {
+      if (!m_cutoffArmed) {
+        m_cutoffArmed = true;
+        m_cutoffArmedMs = nowMs;
+      }
+      if ((uint32_t)(nowMs - m_cutoffArmedMs) >= kBatteryCutoffDebounceMs) {
+        m_cutoffLatched = true;
+        m_cutoffPending = false;
+        m_cutoffArmed = false;
+        Serial.println("Battery cutoff latched");
+      } else {
+        m_cutoffPending = true;
+      }
+    }
+  }
+  if (!wasCritical && m_critical) {
+    Serial.println("Battery critical: brightness cap and blink");
+  } else if (!wasLow && m_low) {
+    Serial.println("Battery low: brightness capped");
+  } else if (wasLow && !m_low) {
+    Serial.println("Battery above warning threshold");
+  }
+}
+
+inline bool BatteryMonitor::packPresent() const {
+  return m_present && m_haveSample && m_voltageV >= kBatteryPackPresentVolts;
+}
+
+inline bool BatteryMonitor::isLow() const {
+  return packPresent() && m_low;
+}
+
+inline bool BatteryMonitor::isCritical() const {
+  return packPresent() && m_critical;
+}
+
+inline int BatteryMonitor::runtimeMinutes() const {
+  if (!packPresent()) return -1;
+  if (m_currentA < 0.05f) return -1;
+  const float remainingMah = m_capacityMah * (m_percent / 100.0f);
+  const float minutes = (remainingMah / (m_currentA * 1000.0f)) * 60.0f;
+  if (minutes <= 0.0f) return 0;
+  if (minutes > 30000.0f) return 30000;
+  return (int)(minutes + 0.5f);
+}
+
+inline int BatteryMonitor::toCenti(float volts) {
+  if (volts <= 0.0f) return 0;
+  const float scaled = volts * 100.0f + 0.5f;
+  if (scaled > 20000.0f) return 20000;
+  return (int)scaled;
+}
+
+inline bool BatteryMonitor::limitsAccepted(float warnVolts, float criticalVolts, float cutoffVolts, float capacityMah) {
+  const int warn = toCenti(warnVolts);
+  const int critical = toCenti(criticalVolts);
+  const int cutoff = toCenti(cutoffVolts);
+  if (warn < kBatteryCentiMin || warn > kBatteryCentiMax) return false;
+  if (critical < kBatteryCentiMin || critical > kBatteryCentiMax) return false;
+  if (cutoff < kBatteryCentiMin || cutoff > kBatteryCentiMax) return false;
+  if (!(cutoff < critical && critical < warn)) return false;
+  if (capacityMah < 100.0f || capacityMah > 20000.0f) return false;
+  return true;
+}
+
+inline bool BatteryMonitor::setLimits(float warnVolts, float criticalVolts, float cutoffVolts, bool cutoffEnabled, float capacityMah) {
+  if (!limitsAccepted(warnVolts, criticalVolts, cutoffVolts, capacityMah)) return false;
+  m_lowVolts = toCenti(warnVolts) / 100.0f;
+  m_criticalVolts = toCenti(criticalVolts) / 100.0f;
+  m_cutoffVolts = toCenti(cutoffVolts) / 100.0f;
+  m_capacityMah = (float)((int)(capacityMah + 0.5f));
+  m_cutoffEnabled = cutoffEnabled;
+  if (!m_cutoffEnabled && !m_cutoffLatched) {
+    m_cutoffArmed = false;
+    m_cutoffPending = false;
+  }
+  return true;
+}
+
+inline float BatteryMonitor::percentFromVoltage(float volts) {
+  // Rough 3S curve from pack voltage. Not a coulomb counter.
+  // 12.6 V is full (4.2 V/cell). 9.0 V is empty (3.0 V/cell).
+  static const float kVolts[] = {
+    12.6f, 12.3f, 12.0f, 11.7f, 11.4f, 11.1f, 10.8f, 10.5f, 9.9f, 9.0f
+  };
+  static const float kPct[] = {
+    100.0f, 90.0f, 75.0f, 55.0f, 35.0f, 20.0f, 12.0f, 8.0f, 4.0f, 0.0f
+  };
+  const int n = 10;
+  if (volts >= kVolts[0]) return 100.0f;
+  if (volts <= kVolts[n - 1]) return 0.0f;
+  for (int i = 0; i < n - 1; i++) {
+    if (volts <= kVolts[i] && volts >= kVolts[i + 1]) {
+      const float span = kVolts[i] - kVolts[i + 1];
+      const float t = (kVolts[i] - volts) / span;
+      return kPct[i] + (kPct[i + 1] - kPct[i]) * t;
+    }
+  }
+  return 0.0f;
+}
+
+inline bool BatteryMonitor::readRegister(uint8_t reg, uint16_t& value) {
   Wire.beginTransmission(INA219_ADDRESS);
   Wire.write(reg);
-  Wire.endTransmission();
-
-  Wire.requestFrom(INA219_ADDRESS, 2);
-  uint16_t value = 0;
-  if (Wire.available() >= 2) {
-    value = (uint16_t)Wire.read() << 8;
-    value |= Wire.read();
-  }
-  return value;
+  if (Wire.endTransmission() != 0) return false;
+  if (Wire.requestFrom(INA219_ADDRESS, (uint8_t)2) != 2) return false;
+  if (Wire.available() < 2) return false;
+  const uint16_t hi = (uint16_t)Wire.read();
+  const uint16_t lo = (uint16_t)Wire.read();
+  value = (hi << 8) | lo;
+  return true;
 }
 
 inline void BatteryMonitor::writeRegister(uint8_t reg, uint16_t value) {
   Wire.beginTransmission(INA219_ADDRESS);
   Wire.write(reg);
-  Wire.write((value >> 8) & 0xFF);
-  Wire.write(value & 0xFF);
+  Wire.write((uint8_t)((value >> 8) & 0xFF));
+  Wire.write((uint8_t)(value & 0xFF));
   Wire.endTransmission();
-}
-
-inline float BatteryMonitor::getVoltage() {
-  uint16_t raw = readRegister(INA219_REG_BUS_VOLT);
-  // Voltage is in bits 15-3, LSB = 4mV
-  float voltage = (raw >> 3) * 0.004;
-  return voltage;
-}
-
-inline float BatteryMonitor::getShuntVoltage() {
-  int16_t raw = (int16_t)readRegister(INA219_REG_SHUNT_VOLT);
-  // Shunt voltage is 16-bit, LSB = 0.01mV
-  float voltage = raw * 0.00001;
-  return voltage;
-}
-
-inline float BatteryMonitor::getCurrent() {
-  // Current is register value * LSB
-  // With calibration register set, LSB = 2.56mA per bit typical
-  // Actual value depends on calibration
-  int16_t raw = (int16_t)readRegister(INA219_REG_CURRENT);
-  // LSB = 0.1A per bit (with 4096 calibration value)
-  float current = raw * 0.001; // Rough approximation
-  return current;
-}
-
-inline float BatteryMonitor::getPower() {
-  uint16_t raw = readRegister(INA219_REG_POWER);
-  // Power = register value * 20mW per bit (with 4096 calibration)
-  float power = raw * 0.020;
-  return power;
-}
-
-inline float BatteryMonitor::getPercentage() {
-  float voltage = getVoltage();
-
-  // Simple linear approximation for 3S LiPo
-  // 12.6V = 100%, 9.0V = 0%
-  if (voltage >= maxVoltage) return 100.0;
-  if (voltage <= minVoltage) return 0.0;
-
-  float percentage = ((voltage - minVoltage) / (maxVoltage - minVoltage)) * 100.0;
-  return constrain(percentage, 0.0f, 100.0f);
-}
-
-inline int BatteryMonitor::getRuntimeMinutes() {
-  float current = getCurrent();
-  if (current < 0.1) return -1; // Not measuring properly
-
-  float percentage = getPercentage();
-  float remainingCapacity = (batteryCapacity / 100.0) * percentage;
-
-  // Runtime in minutes = (remaining mAh) / (current in mA)
-  int runtime = (remainingCapacity / (current * 1000.0)) * 60;
-  return max(0, runtime);
-}
-
-inline bool BatteryMonitor::isLowBattery() {
-  // 3S LiPo should not go below 10.5V (3.5V per cell)
-  // Below this, capacity is effectively depleted
-  return getVoltage() < 10.5;
-}
-
-inline bool BatteryMonitor::isCritical() {
-  // 3S LiPo should not go below 9.6V (3.2V per cell)
-  // Below this, battery may be damaged
-  return getVoltage() < 9.6;
-}
-
-inline void BatteryMonitor::setCalibration(uint16_t calValue) {
-  calibrationValue = calValue;
-  writeRegister(INA219_REG_CALIB, calibrationValue);
 }
 
 #endif // BATTERY_MONITOR_H

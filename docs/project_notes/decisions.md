@@ -168,3 +168,35 @@ Check this file before proposing any architectural change. Entries are numbered;
 **Consequences**: All team members (human and AI) should consult and update these files. CLAUDE.md links to them so Claude Code auto-loads them at session start.
 
 ---
+
+### ADR-012: INA219 monitor, 0.1 Ω shunt, brightness warning
+
+**Date**: 2026-12-06
+**Status**: Superseded in part by ADR-013
+
+The calibration, capacity, and brightness warning below still stand. The sentence that firmware does not switch the pack off does not. ADR-013 is the cutoff.
+
+**Context**: The BOM already places an INA219 on Teensy I2C0 (SDA 18, SCL 19, address 0x40), on the handle side of the XT60. `BatteryMonitor.h` was not compiled in. Its comments said calibration 4096 was 10 A on a 0.004 Ω shunt, while `0.04096 / (0.004 * 10)` is 1024, and `getCurrent()` multiplied by 0.001. The portable pack is a 3S 1300 mAh LiPo with no BMS.
+
+**Decision**: Compile the monitor into the Teensy sketch. Assume the common breakout shunt, 0.1 Ω (R100). Calibration stays 4096, which is `trunc(0.04096 / (0.0001 A * 0.1 Ω))`, and current is the register times 100 µA. Full scale is about 3.2 A. Capacity default is 1300 mAh. Warn at 10.5 V by capping FastLED brightness at 80. At 9.6 V cap brightness at 32 and blink the strip dark for 120 ms every 2 s. A bus voltage under 6 V is reported and does not warn, so the bench 5 V rail does not dim the LEDs. The ESP32 only forwards UART `0x11` as `GET /api/battery`. Firmware does not switch the pack off.
+
+**Alternatives**: Hard-coded 1500 mAh and the old current scale. Rejected; they do not match this pack or the 4096 calibration. A firmware cutoff that blacks the LEDs forever below 9.0 V. Not in this change; the buck enable pin is a safer place for a real disconnect, and it is not wired. Coulomb counting. Not used; percent is a voltage estimate.
+
+**Consequences**: Confirm the shunt marking before trusting amps. Current above about 3.2 A overflows the register. The UI can show a low pack while the poi is still powered. See [BATTERY_POWER_INTEGRATION.md](../BATTERY_POWER_INTEGRATION.md). The "firmware does not switch the pack off" line is replaced by ADR-013.
+
+---
+
+### ADR-013: Latched D24V50F5 cutoff on Teensy pin 2
+
+**Date**: 2026-12-06
+**Status**: Active
+
+**Context**: ADR-012 left the pack connected and asked whether the buck enable pin should be the disconnect. The owner kept the 0.1 Ω shunt as a compile-time constant, kept 10.5 V and 9.6 V as the warning defaults, and asked for a real cutoff at 9.0 V plus runtime limits.
+
+**Decision**: `BUCK_EN_PIN` is Teensy pin 2. It is not UART (0/1), APA102 data or clock (11/13), SPI MISO (12), the microphone (14), or I2C (18/19). The pin starts as `INPUT_DISABLE` so the D24V50F5's 100 kΩ pull-up to VIN holds EN on through reset. The sketch never drives the pin high. If a pack (bus at least 6 V) stays under the cutoff for 3000 ms of consecutive samples, the sketch blanks the LEDs, sends `0xFF 0xBC 0x01 0xFE`, then drives pin 2 low. The latch is RAM only. Recovery is a power cycle. Disabling the setting or a voltage rebound does not turn the regulator back on. Warn, critical, cutoff, cutoff enable, and capacity are `GET`/`POST /api/battery/config`, UART `0x12`/`0x13`, stored in Teensy EEPROM at address 16. Rejected values are not stored. The shunt is not a runtime setting.
+
+**Alternatives**: A pull-down on EN so the buck stays off until the pin goes high. Rejected: Teensy pins are not 5 V tolerant, and a pull-down holds the regulator off during reset. Removing the Pololu pull-up and using a transistor. Left as an optional note, not the default wire. ESP32 Preferences as the store. Rejected: the Teensy has to know the limits before the ESP32 talks. Persisting the latch. Rejected: a power cycle must be able to start again on a charged pack.
+
+**Consequences**: Wire pin 2 to EN and do not add a pull-down. Both boards die when EN falls, so the UI warning is the pending flag during the debounce. A bench 5 V supply stays under 6 V and does not trip the cutoff.
+
+---

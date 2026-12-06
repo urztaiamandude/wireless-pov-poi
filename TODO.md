@@ -19,7 +19,7 @@ Next, once the parts are here. Bench supply first. The pack has no BMS.
 - [ ] On first light, confirm `COLOR_ORDER` `BGR` against a known red. Many APA102 strips are `BRG`.
 - [ ] Download `pov-poi-debug-apk` from a green **Android debug APK** run on `main`, install it, join `POV-POI-WiFi` / `povpoi123`, confirm `192.168.4.1` in Display Config, tap **Test connection**, then try brightness, patterns, image upload, Image Lab, and Live draw.
 - [ ] If the APK is not installed, the same address in the phone browser serves the React app when SPIFFS has `/index.html`, and the embedded page when it does not.
-- [ ] On the 3S 1300 mAh LiPo, read pack voltage with a meter and keep it above about 10.5 V (3.5 V per cell). The INA219 is in the wiring plan and is not read by firmware. There is no `/api/battery` and no BMS.
+- [ ] On the 3S 1300 mAh LiPo, confirm `GET /api/battery` against a meter. The warning caps brightness at 10.5 V and blinks at 9.6 V. A pack that stays under 9.0 V for about 3 seconds should blank the LEDs and hold the buck off until a power cycle. There is no BMS. A bench 5 V supply should show "no pack" and leave the buck on. Confirm the EN wire is Teensy pin 2 with no added pull-down.
 - [ ] Teensy pin 13 is the APA102 clock (`CLOCK_PIN`) through one SN74AHCT1G125. The onboard LED is on that same pin, so it follows the LED clock. It is not a status heartbeat.
 
 ## Firmware
@@ -28,12 +28,13 @@ Each block is its own pull request. A protocol change updates `docs/PROTOCOLS.md
 
 ### Battery monitor (INA219)
 
-`BatteryMonitor.h` is not `#include`d. Address in the header is `0x40`. Wiring is Teensy I2C0: SDA pin 18, SCL pin 19.
+Wired in. Teensy I2C0, SDA pin 18, SCL pin 19, address `0x40`. Capacity default 1300 mAh. Shunt assumption 0.1 Ω, calibration 4096, current LSB 100 µA. UART `0x11`, `GET /api/battery`, brightness cap at 10.5 V, blink at 9.6 V. Cutoff at 9.0 V drives Teensy pin 2 into the D24V50F5 EN pin. Both UIs show the reading and the limit controls.
 
-- [ ] Compile it into `teensy_firmware.ino` and read the INA219.
-- [ ] Replace the hardcoded `batteryCapacity` of 1500 mAh with the 1300 mAh 3S pack.
-- [ ] Fix the shunt calibration. The header sets `calibrationValue` to 4096 and comments that as 10 A on a 0.004 Ω shunt (`0.04096 / (Rshunt * Imax)` is not 4096). `getCurrent()` then comments both 2.56 mA/bit and 0.1 A/bit, and multiplies by 0.001.
-- [ ] Add a binary UART battery command (`0xFF … 0xFE`), an ESP32 `GET /api/battery` route, a low-battery warning and cutoff, and a readout on both UIs.
+- [x] Compile `BatteryMonitor.h` into `teensy_firmware.ino` and read the INA219 without blocking the LED loop for a full conversion.
+- [x] Capacity default is 1300 mAh. `setLimits` changes it at runtime. The old 1500 mAh constant is gone.
+- [x] Calibration matches a 0.1 Ω shunt. Current is `raw * 0.0001` A. Confirm the breakout is marked R100.
+- [x] UART `0x11` / reply `0xBE`, `GET /api/battery`, low-battery brightness cap, readout on the embedded page and the React app.
+- [ ] Try it on a real INA219 and a 3S pack. Confirm pin 2 shuts the D24V50F5 off only after the debounce, and that a power cycle on a charged pack brings it back. The 0.1 Ω shunt marking is still unchecked.
 
 ### Memory safety and bounds
 

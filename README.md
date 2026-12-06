@@ -29,7 +29,7 @@ Open work: [TODO.md](TODO.md).
 
 Wiring: [docs/WIRING.md](docs/WIRING.md). Power: [docs/POWER_SUPPLY_DESIGN.md](docs/POWER_SUPPLY_DESIGN.md). PSRAM soldering: [docs/PSRAM_INSTALLATION.md](docs/PSRAM_INSTALLATION.md).
 
-The INA219 is part of the hardware plan. `BatteryMonitor.h` is **not** included by the sketch, and there is no battery API in the running firmware. Until that is integrated, watch pack voltage with a meter. Do not rely on the UI for cutoff. There is no BMS to do it for you.
+The Teensy reads an INA219 at I2C address `0x40` (SDA pin 18, SCL pin 19) when the chip answers. `GET /api/battery` returns voltage, current, and a percent estimate. Below **10.5 V** the sketch caps LED brightness at 80. Below **9.6 V** the cap is 32 and the strip blinks dark for 120 ms every 2 s. If the pack stays under **9.0 V** (3.0 V per cell) for about 3 seconds, the sketch blanks the LEDs and drives Teensy **pin 2** low into the D24V50F5 **EN** pin. That cutoff latches until a power cycle. There is still **no BMS**. A reading under 6 V is treated as no pack, so a bench 5 V supply does not dim the LEDs or shut the buck off. If nothing answers at `0x40`, monitoring stays off and the cutoff cannot trip. Confirm the breakout shunt is **0.1 Ω** (R100); current math assumes that. `GET` and `POST /api/battery/config` change the warn, critical, and cutoff voltages, whether cutoff is enabled, and the capacity. The Teensy stores those in EEPROM. The shunt value stays a compile-time constant.
 
 A Teensy that already has LED config in EEPROM (magic byte `0xA5` at address 0) keeps that saved sacrificial count instead of the compile-time default. Set it from the web UI, or clear that EEPROM byte, on a board that was programmed with the old default of 1.
 
@@ -71,7 +71,7 @@ mDNS is **not** a fixed `povpoi.local`. The firmware starts `http://povpoi-<id>.
 | Path | What it is |
 |---|---|
 | `firmware/teensy_firmware/teensy_firmware.ino` | The only Teensy firmware. |
-| `firmware/teensy_firmware/BatteryMonitor.h` | Not included. Future INA219 monitor. |
+| `firmware/teensy_firmware/BatteryMonitor.h` | INA219 reader, included by the Teensy sketch. |
 | `firmware/teensy_firmware/BMPImageReader.h` | Not included. Future BMP loader. |
 | `firmware/teensy_firmware/BMPImageSequence.h` | Not included. Future BMP playlist. |
 | `firmware/esp32_firmware/` | ESP32-S3 firmware, embedded page, and `webui/`. |
@@ -124,7 +124,7 @@ The workflow runs on every push to `main`, on pull requests that change `firmwar
 
 It is a debug build. The debug keystore is created by the Android Gradle plugin, so the workflow has no signing secrets. Join `POV-POI-WiFi` (`povpoi123`) before using the app with a poi.
 
-The ESP32 also serves this app at `http://192.168.4.1` when the built web UI is on SPIFFS. Open that address in the phone browser if you would rather not install the APK. When SPIFFS has no `/index.html`, that same address serves the smaller page embedded in the ESP32 firmware.
+The ESP32 also serves this app at `http://192.168.4.1` when the built web UI is on SPIFFS. Open that address in the phone browser if you would rather not install the APK. When SPIFFS has no `/index.html`, that same address serves the smaller page embedded in the ESP32 firmware. Both pages show the pack reading from `GET /api/battery`.
 
 Image tools:
 
@@ -135,7 +135,7 @@ python3 -m pytest test_*.py -v
 
 ## What is already in the firmware
 
-Images, patterns 0–18 (including music-reactive 11–15 when a mic is fitted), sequences, brightness, frame rate, SD image and pattern files, BLE, a REST API, live frames, and multi-poi sync code. The Teensy PSRAM array is 200 images. The ESP32 API and sequence playback only reach slots 0–127. Sync is experimental until it is tried on two real poi: ESP-NOW pairing is not saved across reboot, mirror mode does not copy images, and the older HTTP sync route does not apply what it receives. OTA updates are not implemented. Battery monitoring is not implemented.
+Images, patterns 0–18 (including music-reactive 11–15 when a mic is fitted), sequences, brightness, frame rate, SD image and pattern files, BLE, a REST API, live frames, and multi-poi sync code. The Teensy PSRAM array is 200 images. The ESP32 API and sequence playback only reach slots 0–127. Sync is experimental until it is tried on two real poi: ESP-NOW pairing is not saved across reboot, mirror mode does not copy images, and the older HTTP sync route does not apply what it receives. OTA updates are not implemented. Battery monitoring reads the INA219, warns with a brightness cap, and can latch the D24V50F5 off through its EN pin.
 
 ## License
 

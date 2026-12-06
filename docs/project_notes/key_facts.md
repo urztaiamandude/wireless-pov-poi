@@ -31,7 +31,8 @@ Quick lookup for ports, pins, constants, and non-secret configuration.
 | 13 | APA102 CLOCK (CI) |
 | 0 (RX1) | UART RX ← ESP32 TX |
 | 1 (TX1) | UART TX → ESP32 RX |
-| 18 / 19 | I2C SDA / SCL for the INA219. Not read by firmware yet |
+| 2 | D24V50F5 EN. `BUCK_EN_PIN`. High-Z at boot, driven low to latch the buck off |
+| 18 / 19 | I2C0 SDA / SCL for the INA219 at 0x40. Read by `BatteryMonitor.h` |
 | A0 | Optional MAX9814, powered from 3.3 V |
 
 ### ESP32 / ESP32-S3
@@ -52,6 +53,7 @@ Quick lookup for ports, pins, constants, and non-secret configuration.
 | Baud rate (Teensy ↔ ESP32) | 115200 |
 | Brightness | Raw byte on `POST /api/brightness` (no 0–255 clamp; values wrap). `powersave` can cap at 180 and `ultrasave` at 80 |
 | Frame rate | `POST /api/framerate` stores a `uint16` and does not clamp to 10–1000. Power modes set 1000, 60, 30, or 15. A 2-byte FPS of 0 is ignored by the Teensy |
+| Pack monitor | 1300 mAh 3S. Shunt assumption 0.1 Ω, cal 4096, 100 µA/bit. Warn 10.5 V (brightness cap 80). Critical 9.6 V (cap 32, 120 ms blink / 2 s). Cutoff 9.0 V for 3 s, then pin 2 holds EN low. A bus voltage under 6 V is not treated as a pack. UART `0x11`/`0xBE`, limits `0x12`/`0xB1` and `0x13`. EEPROM magic `0xB1` at address 16. `GET /api/battery` and `GET`/`POST /api/battery/config` |
 | Image slots | Teensy array `MAX_IMAGES` 200. ESP32 upload, SD load slot, and sequence image indexes are 0–127. Web uploads use 5–127 |
 
 ---

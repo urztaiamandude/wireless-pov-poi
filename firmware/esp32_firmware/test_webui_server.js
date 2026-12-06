@@ -17,6 +17,30 @@ let state = {
   sdCardPresent: false
 };
 
+let batteryConfig = {
+  warnVoltage: 10.5,
+  criticalVoltage: 9.6,
+  cutoffVoltage: 9.0,
+  cutoffEnabled: true,
+  capacityMah: 1300,
+  shuntOhms: 0.1,
+  cutoffDebounceMs: 3000,
+  buckEnPin: 2,
+  fromTeensy: true
+};
+
+function batteryLimitsOk(warn, critical, cutoff, capacity) {
+  const warnCenti = Math.round(warn * 100);
+  const criticalCenti = Math.round(critical * 100);
+  const cutoffCenti = Math.round(cutoff * 100);
+  if (warnCenti < 601 || warnCenti > 1260) return false;
+  if (criticalCenti < 601 || criticalCenti > 1260) return false;
+  if (cutoffCenti < 601 || cutoffCenti > 1260) return false;
+  if (!(cutoffCenti < criticalCenti && criticalCenti < warnCenti)) return false;
+  if (capacity < 100 || capacity > 20000) return false;
+  return true;
+}
+
 function parseJsonBody(body) {
   try {
     return JSON.parse(body);
@@ -31,6 +55,47 @@ function jsonResponse(res, code, obj) {
 }
 
 const routes = {
+  'GET /api/battery': (req, res) => {
+    jsonResponse(res, 200, {
+      present: true,
+      pack: true,
+      voltage: 11.82,
+      current: 0.46,
+      power: 5.44,
+      percent: 42,
+      runtimeMinutes: 71,
+      low: false,
+      critical: false,
+      cutoffPending: false,
+      cutoffLatched: false,
+      shuntOhms: 0.1,
+      buckEnPin: 2
+    });
+  },
+  'GET /api/battery/config': (req, res) => {
+    jsonResponse(res, 200, batteryConfig);
+  },
+  'POST /api/battery/config': (req, res, body) => {
+    const d = parseJsonBody(body);
+    const warn = Number(d.warnVoltage);
+    const critical = Number(d.criticalVoltage);
+    const cutoff = Number(d.cutoffVoltage);
+    const capacity = Number(d.capacityMah);
+    if (!batteryLimitsOk(warn, critical, cutoff, capacity) || typeof d.cutoffEnabled !== 'boolean') {
+      jsonResponse(res, 400, { error: 'Voltages must be above 6 V and at most 12.6 V, with cutoff below critical below warn. Capacity is 100 to 20000 mAh.' });
+      return;
+    }
+    batteryConfig = {
+      ...batteryConfig,
+      warnVoltage: Math.round(warn * 100) / 100,
+      criticalVoltage: Math.round(critical * 100) / 100,
+      cutoffVoltage: Math.round(cutoff * 100) / 100,
+      cutoffEnabled: d.cutoffEnabled,
+      capacityMah: Math.round(capacity),
+      fromTeensy: true
+    };
+    jsonResponse(res, 200, batteryConfig);
+  },
   'GET /api/status': (req, res) => {
     jsonResponse(res, 200, {
       connected: state.connected,

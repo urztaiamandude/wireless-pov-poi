@@ -45,7 +45,7 @@ pio run -e esp32s3
 ## Known gaps
 
 - OTA updates are not implemented. Extra flash does not, by itself, provide an update path.
-- Battery monitoring is not implemented. There is no `/api/battery`. The INA219 is on the Teensy I2C pins and is not read.
+- Battery monitoring is on the Teensy I2C pins. The ESP32 only forwards it as `GET /api/battery`. It does not drive the LEDs or switch the pack.
 - Multi-poi sync is in the sketch and has not been proven on two spinning poi.
 - The ESP32 PSRAM is not used for image storage. `ps_malloc()` is not called.
 

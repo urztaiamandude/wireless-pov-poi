@@ -110,6 +110,25 @@ const Dashboard: React.FC<DashboardProps> = ({ previewUrl }) => {
   const [sdLoading, setSdLoading] = useState(false);
   const [sdPatternPresets, setSdPatternPresets] = useState<string[]>([]);
   const [presetName, setPresetName] = useState<string>('');
+  const [battery, setBattery] = useState<{
+    present: boolean;
+    pack: boolean;
+    voltage: number;
+    current: number;
+    percent: number;
+    runtimeMinutes: number;
+    low: boolean;
+    critical: boolean;
+    cutoffPending: boolean;
+    cutoffLatched: boolean;
+  } | null>(null);
+  const [packWarn, setPackWarn] = useState('10.50');
+  const [packCritical, setPackCritical] = useState('9.60');
+  const [packCutoff, setPackCutoff] = useState('9.00');
+  const [packMah, setPackMah] = useState('1300');
+  const [packCutoffEnabled, setPackCutoffEnabled] = useState(true);
+  const [packConfigMessage, setPackConfigMessage] = useState('');
+  const [packConfigError, setPackConfigError] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const lastBrightnessInteraction = useRef<number>(0);
@@ -173,6 +192,96 @@ const Dashboard: React.FC<DashboardProps> = ({ previewUrl }) => {
     const interval = setInterval(checkConnection, 5000);
     return () => clearInterval(interval);
   }, [deviceHost]);
+
+  useEffect(() => {
+    const loadBattery = async () => {
+      try {
+        const res = await fetch(`${getDeviceBase()}/api/battery`, { signal: AbortSignal.timeout(2000) });
+        if (!res.ok) {
+          setBattery(null);
+          return;
+        }
+        const data = await res.json();
+        setBattery({
+          present: !!data.present,
+          pack: !!data.pack,
+          voltage: typeof data.voltage === 'number' ? data.voltage : 0,
+          current: typeof data.current === 'number' ? data.current : 0,
+          percent: typeof data.percent === 'number' ? data.percent : 0,
+          runtimeMinutes: typeof data.runtimeMinutes === 'number' ? data.runtimeMinutes : -1,
+          low: !!data.low,
+          critical: !!data.critical,
+          cutoffPending: !!data.cutoffPending,
+          cutoffLatched: !!data.cutoffLatched,
+        });
+      } catch {
+        setBattery(null);
+      }
+    };
+    loadBattery();
+    const interval = setInterval(loadBattery, 2000);
+    return () => clearInterval(interval);
+  }, [deviceHost]);
+
+  useEffect(() => {
+    const loadConfig = async () => {
+      try {
+        const res = await fetch(`${getDeviceBase()}/api/battery/config`, { signal: AbortSignal.timeout(2000) });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (typeof data.warnVoltage === 'number') setPackWarn(data.warnVoltage.toFixed(2));
+        if (typeof data.criticalVoltage === 'number') setPackCritical(data.criticalVoltage.toFixed(2));
+        if (typeof data.cutoffVoltage === 'number') setPackCutoff(data.cutoffVoltage.toFixed(2));
+        if (typeof data.capacityMah === 'number') setPackMah(String(data.capacityMah));
+        if (typeof data.cutoffEnabled === 'boolean') setPackCutoffEnabled(data.cutoffEnabled);
+      } catch {
+        // The voltage poll still works if the config route is missing.
+      }
+    };
+    loadConfig();
+  }, [deviceHost]);
+
+  const savePackConfig = async () => {
+    const warn = Number(packWarn);
+    const critical = Number(packCritical);
+    const cutoff = Number(packCutoff);
+    const capacity = Number(packMah);
+    if (!(warn > 6 && warn <= 12.6 && critical > 6 && critical <= 12.6 && cutoff > 6 && cutoff <= 12.6)) {
+      setPackConfigError(true);
+      setPackConfigMessage('Each voltage must be above 6 V and at most 12.6 V.');
+      return;
+    }
+    if (!(cutoff < critical && critical < warn)) {
+      setPackConfigError(true);
+      setPackConfigMessage('Cutoff must be below critical, and critical below the warning.');
+      return;
+    }
+    if (!(capacity >= 100 && capacity <= 20000)) {
+      setPackConfigError(true);
+      setPackConfigMessage('Capacity must be from 100 to 20000 mAh.');
+      return;
+    }
+    try {
+      const res = await fetch(`${getDeviceBase()}/api/battery/config`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          warnVoltage: warn,
+          criticalVoltage: critical,
+          cutoffVoltage: cutoff,
+          cutoffEnabled: packCutoffEnabled,
+          capacityMah: capacity,
+        }),
+        signal: AbortSignal.timeout(3000),
+      });
+      const body = await res.json().catch(() => ({}));
+      setPackConfigError(!res.ok);
+      setPackConfigMessage(res.ok ? 'Saved on the Teensy.' : (body.error || 'Rejected'));
+    } catch {
+      setPackConfigError(true);
+      setPackConfigMessage('No reply from the poi.');
+    }
+  };
 
   // SD Card polling
   const refreshSdFiles = useCallback(async () => {
@@ -745,6 +854,67 @@ const Dashboard: React.FC<DashboardProps> = ({ previewUrl }) => {
               {previewUrl && <img src={previewUrl} alt="Preview" className="w-full h-full object-cover opacity-90 blur-[1px]" />}
               <div className="absolute inset-0 bg-gradient-to-t from-black via-transparent to-transparent opacity-60" />
             </div>
+          </div>
+
+          <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-4 space-y-2">
+            <div className="text-[9px] font-black text-slate-500 uppercase tracking-widest flex items-center gap-2">
+              {(battery?.cutoffLatched || battery?.cutoffPending || battery?.critical || battery?.low) ? <BatteryLow size={12} className="text-red-400" /> : <Battery size={12} className="text-green-400" />}
+              Pack
+            </div>
+            {!battery || !battery.present ? (
+              <div className="text-xs text-slate-400">No INA219 reading. Bench supply, or nothing answered at 0x40.</div>
+            ) : !battery.pack ? (
+              <div className="text-xs text-slate-400">Sensor is up. No 3S pack on the shunt ({battery.voltage.toFixed(2)} V). Under 6 V does not arm the cutoff.</div>
+            ) : (
+              <>
+                <div className={`text-lg font-bold font-mono ${battery.cutoffLatched || battery.critical ? 'text-red-400' : battery.cutoffPending || battery.low ? 'text-amber-400' : 'text-green-400'}`}>
+                  {battery.voltage.toFixed(2)} V · {Math.round(battery.percent)}%
+                </div>
+                <div className="text-[10px] text-slate-400 font-mono">
+                  {battery.current.toFixed(2)} A
+                  {battery.runtimeMinutes >= 0 ? ` · ~${battery.runtimeMinutes} min` : ''}
+                </div>
+                <div className={`text-[10px] ${battery.cutoffLatched || battery.cutoffPending || battery.low ? 'text-amber-300' : 'text-slate-500'}`}>
+                  {battery.cutoffLatched
+                    ? 'Cutoff latched. The buck stays off until a power cycle.'
+                    : battery.cutoffPending
+                      ? 'Under the cutoff. The buck turns off if this holds for about 3 seconds.'
+                      : battery.critical
+                        ? 'Critical. Brightness is capped and the strip blinks.'
+                        : battery.low
+                          ? 'Low pack. LED brightness is capped.'
+                          : 'Warning caps brightness. Cutoff holds the buck off until a power cycle.'}
+                </div>
+              </>
+            )}
+            <div className="grid grid-cols-2 gap-2 pt-2">
+              <label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">
+                Warn V
+                <input value={packWarn} onChange={e => setPackWarn(e.target.value)} type="number" min={6.01} max={12.6} step={0.01} className="mt-1 w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-2 text-sm text-white font-mono normal-case tracking-normal" />
+              </label>
+              <label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">
+                Critical V
+                <input value={packCritical} onChange={e => setPackCritical(e.target.value)} type="number" min={6.01} max={12.6} step={0.01} className="mt-1 w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-2 text-sm text-white font-mono normal-case tracking-normal" />
+              </label>
+              <label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">
+                Cutoff V
+                <input value={packCutoff} onChange={e => setPackCutoff(e.target.value)} type="number" min={6.01} max={12.6} step={0.01} className="mt-1 w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-2 text-sm text-white font-mono normal-case tracking-normal" />
+              </label>
+              <label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">
+                mAh
+                <input value={packMah} onChange={e => setPackMah(e.target.value)} type="number" min={100} max={20000} step={1} className="mt-1 w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-2 text-sm text-white font-mono normal-case tracking-normal" />
+              </label>
+            </div>
+            <label className="flex items-center gap-2 text-xs text-slate-300">
+              <input type="checkbox" checked={packCutoffEnabled} onChange={e => setPackCutoffEnabled(e.target.checked)} className="accent-emerald-400" />
+              Cutoff enabled. Teensy pin 2 drives the buck EN pin low and stays there.
+            </label>
+            <button type="button" onClick={savePackConfig} className="w-full py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-white">
+              Save pack limits
+            </button>
+            {packConfigMessage && (
+              <p className={`text-xs ${packConfigError ? 'text-rose-300' : 'text-emerald-300'}`}>{packConfigMessage}</p>
+            )}
           </div>
 
           {/* Power Mode Card */}

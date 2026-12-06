@@ -46,7 +46,7 @@ UART is crossed and only these pins:
 
 ## Battery reading never appears
 
-Expected. `BatteryMonitor.h` is not part of the build, and there is no `/api/battery`. Use a meter. The pack has no BMS.
+`GET /api/battery` should answer even with no pack. `present: false` means the Teensy did not return a sample: the INA219 is not on SDA pin 18 / SCL pin 19, the address is not 0x40, or the UART link is down. `present: true` and `pack: false` means the chip answered and the bus voltage is under 6 V (bench supply, or the XT60 is empty). That case does not shut the buck off. Current is only meaningful if the module shunt is 0.1 Ω. If the poi dies a few seconds after the pack sags under the cutoff, pin 2 has latched the D24V50F5 EN pin low. Recovery is a charged pack and a power cycle. If the buck never starts, pin 2 is being held low or something is pulling EN down. Leave EN to the module's own 100 kΩ pull-up. The warning does not replace a meter, and there is no BMS.
 
 ## More detail
 
