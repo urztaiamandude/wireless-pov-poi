@@ -404,11 +404,13 @@ void sendBatteryConfig() {
 }
 
 // Spin settings live past the battery record (addresses 16-26).
-// 32 magic, 33 version, 34 sync enabled, 35 degrees per image,
-// 37 minimum rate in deg/s. Little-endian uint16s.
+// 32 magic 0xC6, 33 version 2, 34 sync, 35 auto pitch, 36 radius cm,
+// 37 column pitch in centidegrees, 39 minimum rate in deg/s.
+// Little-endian uint16s. Magic 0xC5 (degrees per image) is ignored,
+// so an old record falls back to the leash defaults.
 #define SPIN_CFG_EEPROM_ADDR 32
-#define SPIN_CFG_MAGIC 0xC5
-#define SPIN_CFG_VERSION 1
+#define SPIN_CFG_MAGIC 0xC6
+#define SPIN_CFG_VERSION 2
 
 static int16_t clampInt16(float value) {
   if (value >= 0.0f) value += 0.5f;
@@ -422,9 +424,11 @@ void loadSpinConfig() {
   if (EEPROM.read(SPIN_CFG_EEPROM_ADDR) != SPIN_CFG_MAGIC) return;
   if (EEPROM.read(SPIN_CFG_EEPROM_ADDR + 1) != SPIN_CFG_VERSION) return;
   const bool enabled = EEPROM.read(SPIN_CFG_EEPROM_ADDR + 2) != 0;
-  const uint16_t degrees = eepromRead16(SPIN_CFG_EEPROM_ADDR + 3);
-  const uint16_t minRate = eepromRead16(SPIN_CFG_EEPROM_ADDR + 5);
-  if (!g_spin.setConfig(enabled, degrees, minRate)) {
+  const bool autoPitch = EEPROM.read(SPIN_CFG_EEPROM_ADDR + 3) != 0;
+  const uint8_t radius = EEPROM.read(SPIN_CFG_EEPROM_ADDR + 4);
+  const uint16_t centi = eepromRead16(SPIN_CFG_EEPROM_ADDR + 5);
+  const uint16_t minRate = eepromRead16(SPIN_CFG_EEPROM_ADDR + 7);
+  if (!g_spin.setConfig(enabled, autoPitch, radius, centi, minRate)) {
     Serial.println("Spin config in EEPROM rejected; compile-time defaults kept");
   }
 }
@@ -433,8 +437,10 @@ void saveSpinConfig() {
   EEPROM.update(SPIN_CFG_EEPROM_ADDR, SPIN_CFG_MAGIC);
   EEPROM.update(SPIN_CFG_EEPROM_ADDR + 1, SPIN_CFG_VERSION);
   EEPROM.update(SPIN_CFG_EEPROM_ADDR + 2, g_spin.syncEnabled() ? 1 : 0);
-  eepromWrite16(SPIN_CFG_EEPROM_ADDR + 3, g_spin.degreesPerImage());
-  eepromWrite16(SPIN_CFG_EEPROM_ADDR + 5, g_spin.minRateDegPerSec());
+  EEPROM.update(SPIN_CFG_EEPROM_ADDR + 3, g_spin.autoPitch() ? 1 : 0);
+  EEPROM.update(SPIN_CFG_EEPROM_ADDR + 4, g_spin.radiusCm());
+  eepromWrite16(SPIN_CFG_EEPROM_ADDR + 5, g_spin.columnCentideg());
+  eepromWrite16(SPIN_CFG_EEPROM_ADDR + 7, g_spin.minRateDegPerSec());
 }
 
 void sendSpinReport() {
@@ -468,13 +474,16 @@ void sendSpinReport() {
 }
 
 void sendSpinConfig() {
-  const uint16_t degrees = g_spin.degreesPerImage();
+  // Effective pitch: the auto value when auto is on, otherwise the manual one.
+  const uint16_t centi = g_spin.effectiveColumnCentideg();
   const uint16_t minRate = g_spin.minRateDegPerSec();
   ESP32_SERIAL.write(0xFF);
   ESP32_SERIAL.write(0xB2);
   ESP32_SERIAL.write(g_spin.syncEnabled() ? (uint8_t)1 : (uint8_t)0);
-  ESP32_SERIAL.write((uint8_t)(degrees >> 8));
-  ESP32_SERIAL.write((uint8_t)(degrees & 0xFF));
+  ESP32_SERIAL.write(g_spin.autoPitch() ? (uint8_t)1 : (uint8_t)0);
+  ESP32_SERIAL.write(g_spin.radiusCm());
+  ESP32_SERIAL.write((uint8_t)(centi >> 8));
+  ESP32_SERIAL.write((uint8_t)(centi & 0xFF));
   ESP32_SERIAL.write((uint8_t)(minRate >> 8));
   ESP32_SERIAL.write((uint8_t)(minRate & 0xFF));
   ESP32_SERIAL.write(g_spin.axis());
@@ -501,7 +510,9 @@ uint16_t activeImageWidth() {
 }
 
 void serviceDisplay() {
-  const uint32_t periodUs = g_spin.columnPeriodUs(activeImageWidth());
+  // Width 0 means this mode is not an image, so the frame-rate gate stays.
+  // The period itself does not use the width: columns tile at a fixed angle.
+  const uint32_t periodUs = (activeImageWidth() > 0) ? g_spin.columnPeriodUs() : 0;
   if (periodUs > 0) {
     const uint32_t nowUs = micros();
     if ((uint32_t)(nowUs - lastColumnUs) >= periodUs) {
@@ -956,23 +967,36 @@ void processSerialCommands() {
     // Start of command marker
     if (byte == 0xFF && cmdBufferIndex == 0) {
       cmdBuffer[cmdBufferIndex++] = byte;
+      continue;
     }
-    // Continue building command
-    else if (cmdBufferIndex > 0) {
-      cmdBuffer[cmdBufferIndex++] = byte;
-      
-      // Prevent buffer overflow
-      if (cmdBufferIndex >= CMD_BUFFER_SIZE) {
-        Serial.println("WARNING: Command buffer overflow, resetting");
+    if (cmdBufferIndex == 0) continue;
+
+    cmdBuffer[cmdBufferIndex++] = byte;
+
+    if (cmdBufferIndex >= CMD_BUFFER_SIZE) {
+      Serial.println("WARNING: Command buffer overflow, resetting");
+      cmdBufferIndex = 0;
+      continue;
+    }
+
+    // 0x16 carries centidegrees and a rate. Either low byte can be 0xFE
+    // (2.54 deg, or 254 deg/s). The length byte sizes the frame, and 0xFE
+    // is only the trailer after that many payload bytes.
+    if (cmdBufferIndex >= 3 && cmdBuffer[1] == 0x16) {
+      const uint16_t frameLen = (uint16_t)cmdBuffer[2] + 4;
+      if (frameLen < 4 || frameLen > CMD_BUFFER_SIZE) {
         cmdBufferIndex = 0;
         continue;
       }
-      
-      // Check if we have end marker (commands vary in length)
-      if (byte == 0xFE && cmdBufferIndex >= 4) {
-        parseCommand();
-        cmdBufferIndex = 0;
-      }
+      if (cmdBufferIndex < frameLen) continue;
+      if (cmdBuffer[frameLen - 1] == 0xFE) parseCommand();
+      cmdBufferIndex = 0;
+      continue;
+    }
+
+    if (byte == 0xFE && cmdBufferIndex >= 4) {
+      parseCommand();
+      cmdBufferIndex = 0;
     }
   }
 }
@@ -1165,12 +1189,14 @@ void parseCommand() {
       sendSpinConfig();
       break;
 
-    case 0x16:  // Set spin settings: enabled, degrees BE, min rate BE
-      if (dataLen >= 5) {
+    case 0x16:  // Set spin settings: enabled, auto, radius, centideg BE, min rate BE
+      if (dataLen >= 7) {
         const bool enabled = cmdBuffer[3] != 0;
-        const uint16_t degrees = ((uint16_t)cmdBuffer[4] << 8) | cmdBuffer[5];
-        const uint16_t minRate = ((uint16_t)cmdBuffer[6] << 8) | cmdBuffer[7];
-        if (g_spin.setConfig(enabled, degrees, minRate)) {
+        const bool autoPitch = cmdBuffer[4] != 0;
+        const uint8_t radius = cmdBuffer[5];
+        const uint16_t centi = ((uint16_t)cmdBuffer[6] << 8) | cmdBuffer[7];
+        const uint16_t minRate = ((uint16_t)cmdBuffer[8] << 8) | cmdBuffer[9];
+        if (g_spin.setConfig(enabled, autoPitch, radius, centi, minRate)) {
           saveSpinConfig();
           sendAck(cmd);
         } else {

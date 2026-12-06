@@ -18,7 +18,7 @@ Arduino IDE opens the same `.ino` (board Teensy 4.1, USB type Serial, 600 MHz). 
 - Patterns 0–18, sequences, live frames.
 - UART to the ESP32-S3 is binary: `0xFF`, command, length, payload, `0xFE`. Pins: RX1 = 0, TX1 = 1, 115200 8N1.
 - INA219 on I2C0 (SDA 18, SCL 19, address 0x40) via `BatteryMonitor.h`. Command `0x11` returns the latest sample. Commands `0x12` and `0x13` read and write the pack limits, which are stored in EEPROM. Pin 2 is the D24V50F5 EN output and stays high-Z until a latched cutoff. A missing chip does not halt the sketch.
-- GY-521 (MPU-6050) on the same I2C0 bus, address 0x68, via `SpinSensor.h`. VCC is 3.3 V and AD0 is tied low. Commands `0x14`, `0x15`, and `0x16` are the spin report and the speed-sync settings (EEPROM address 32). A missing chip leaves the `frameDelay` column gate unchanged.
+- GY-521 (MPU-6050) on the same I2C0 bus, address 0x68, via `SpinSensor.h`. VCC is 3.3 V and AD0 is tied low. Commands `0x14`, `0x15`, and `0x16` are the spin report and the column-pitch settings (EEPROM address 32, magic `0xC6`). Image columns tile at degrees-per-column over the measured rate. A missing chip leaves the `frameDelay` column gate unchanged.
 
 ## Not part of the build
 

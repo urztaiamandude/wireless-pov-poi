@@ -405,7 +405,7 @@ GY-521 SCL → Teensy pin 19 (same net as INA219 SCL)
 GY-521 AD0 → GND   (address 0x68; AD0 high would be 0x69)
 ```
 
-Leave XDA, XCL, and INT open. The sketch programs the gyro for ±2000 deg/s, a 42 Hz digital low-pass, and a 100 Hz sample rate, then smooths in software. `GET /api/spin` is rev/s and RPM. Image columns follow that rate when speed sync is on and the spin is at least the minimum (default 180 deg/s). Otherwise the frame-rate delay is unchanged. A missing chip is not a fault: WHO_AM_I must read 0x68, and anything else stays on the fixed delay.
+Leave XDA, XCL, and INT open. The sketch programs the gyro for ±2000 deg/s, a 42 Hz digital low-pass, and a 100 Hz sample rate, then smooths in software. `GET /api/spin` is rev/s and RPM. Image columns follow that rate when speed sync is on and the spin is at least the minimum (default 180 deg/s). Each column keeps a fixed angle and the picture tiles around the circle. Auto pitch uses the spin radius (default 60 cm) and the 60 LEDs/m pitch, which is 1.59 degrees per column. Otherwise the frame-rate delay is unchanged. A missing chip is not a fault: WHO_AM_I must read 0x68, and anything else stays on the fixed delay.
 
 ### D24V50F5 EN (low-voltage cutoff)
 

@@ -73,11 +73,11 @@ Use simple patterns to confirm orientation before loading complex images:
 
 ## Spin rate and column width
 
-With a GY-521 fitted and speed sync on, each image column is held for `degreesPerImage / (spin rate × image width)`. The default is 360 degrees, so the bitmap occupies one revolution and columns per revolution equals the image width. A smaller value repeats the bitmap more than once per turn. Below the minimum rate (default 180 deg/s) the columns go back to the frame-rate delay, which is also the path when no gyro is fitted.
+With a GY-521 fitted and speed sync on, each image column is held for `degreesPerColumn / spin rate`. The bitmap is not stretched across one revolution. The column index already wraps at the image width, so the picture tiles around the circle and keeps its proportions on a leash poi. Auto pitch (default) sets `degreesPerColumn` from the spin radius so one column's arc equals the LED pitch, 60 LEDs/m (16.67 mm). At the default 60 cm radius that is 1.59 degrees. A manual value from 0.2 to 10 degrees overrides it. Below the minimum rate (default 180 deg/s) the columns go back to the frame-rate delay, which is also the path when no gyro is fitted.
 
-The rate comes from the gyro axis perpendicular to the plane the strip sweeps. Default is the MPU-6050 Z axis: mount the GY-521 PCB parallel to that plane so Z points along the axle. See [WIRING.md](WIRING.md).
+The rate comes from the gyro axis perpendicular to the spin plane. Default is the MPU-6050 Z axis: mount the GY-521 PCB parallel to that plane so Z points along the axle. On a leash the measured rate is still the revolution rate. See [WIRING.md](WIRING.md).
 
-Validation note: spin at the target frame rate and confirm the image remains smooth and stable with no visible flicker or tearing; reduce FPS if artifacts appear. With speed sync on, confirm the picture keeps the same angular width at two different spin rates above the minimum.
+Validation note: spin at the target frame rate and confirm the image remains smooth and stable with no visible flicker or tearing; reduce FPS if artifacts appear. With speed sync on, confirm one column stays the same angle at two different spin rates above the minimum, and that the picture repeats around the circle instead of filling it once.
 
 ## Quick Reference Commands
 ```bash

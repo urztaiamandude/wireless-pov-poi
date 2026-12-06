@@ -29,10 +29,21 @@ let batteryConfig = {
   fromTeensy: true
 };
 
+function columnCentidegForRadius(radiusCm) {
+  const degrees = ((1000 / 60) / (radiusCm * 10)) * (180 / Math.PI);
+  let centi = Math.round(degrees * 100);
+  if (centi < 20) centi = 20;
+  if (centi > 1000) centi = 1000;
+  return centi;
+}
+
 let spinConfig = {
   syncEnabled: true,
-  degreesPerImage: 360,
+  autoPitch: true,
+  radiusCm: 60,
+  degreesPerColumn: columnCentidegForRadius(60) / 100,
   minRateDegPerSec: 180,
+  ledPitchMm: 16.67,
   axis: 'Z',
   axisIndex: 2,
   fullScaleDps: 2000,
@@ -41,8 +52,9 @@ let spinConfig = {
   fromTeensy: true
 };
 
-function spinLimitsOk(degrees, minRate) {
-  if (degrees < 15 || degrees > 720) return false;
+function spinLimitsOk(radius, centi, minRate) {
+  if (radius < 10 || radius > 150) return false;
+  if (centi < 20 || centi > 1000) return false;
   if (minRate < 30 || minRate > 1500) return false;
   return true;
 }
@@ -133,16 +145,20 @@ const routes = {
   },
   'POST /api/spin/config': (req, res, body) => {
     const d = parseJsonBody(body);
-    const degrees = Math.round(Number(d.degreesPerImage));
+    const radius = Math.round(Number(d.radiusCm));
+    const centi = Math.round(Number(d.degreesPerColumn) * 100);
     const minRate = Math.round(Number(d.minRateDegPerSec));
-    if (!spinLimitsOk(degrees, minRate) || typeof d.syncEnabled !== 'boolean') {
-      jsonResponse(res, 400, { error: 'Degrees per image must be from 15 to 720. Minimum rate must be from 30 to 1500 deg/s.' });
+    if (!spinLimitsOk(radius, centi, minRate) || typeof d.syncEnabled !== 'boolean' || typeof d.autoPitch !== 'boolean') {
+      jsonResponse(res, 400, { error: 'Radius must be from 10 to 150 cm. Degrees per column must be from 0.2 to 10. Minimum rate must be from 30 to 1500 deg/s.' });
       return;
     }
+    const effective = d.autoPitch ? columnCentidegForRadius(radius) : centi;
     spinConfig = {
       ...spinConfig,
       syncEnabled: d.syncEnabled,
-      degreesPerImage: degrees,
+      autoPitch: d.autoPitch,
+      radiusCm: radius,
+      degreesPerColumn: effective / 100,
       minRateDegPerSec: minRate,
       fromTeensy: true
     };

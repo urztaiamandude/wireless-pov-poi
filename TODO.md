@@ -38,11 +38,11 @@ Wired in. Teensy I2C0, SDA pin 18, SCL pin 19, address `0x40`. Capacity default 
 
 ### Spin rate (GY-521)
 
-Wired in. Same Teensy I2C0 bus as the INA219, address `0x68`, AD0 low, VCC 3.3 V. Gyro ±2000 deg/s. Default axis Z, 360 degrees per image, minimum 180 deg/s. UART `0x14`, `GET /api/spin`. Settings on `GET`/`POST /api/spin/config`, EEPROM address 32. No chip, or a slower spin, keeps `frameDelay`.
+Wired in. Same Teensy I2C0 bus as the INA219, address `0x68`, AD0 low, VCC 3.3 V. Gyro ±2000 deg/s. Default axis Z. Images tile at a fixed degrees-per-column (auto from a 60 cm radius, 1.59 deg). Minimum 180 deg/s. UART `0x14`, `GET /api/spin`. Settings on `GET`/`POST /api/spin/config`, EEPROM address 32, magic `0xC6`. No chip, or a slower spin, keeps `frameDelay`.
 
 - [x] Compile `SpinSensor.h` into `teensy_firmware.ino`. One I2C transaction per poll, skipped while the INA219 holds the bus. Missing WHO_AM_I leaves the frame-delay gate unchanged.
 - [x] UART `0x14`/`0xBF`, `0x15`/`0xB2`, `0x16`, and the REST routes. Both UIs show rev/s, RPM, and the three settings.
-- [ ] Try it on a real GY-521. Confirm axis Z matches the axle when the PCB is parallel to the sweep plane, and that a spin above 180 deg/s holds the image width while a slow swing does not.
+- [ ] Try it on a real GY-521. Confirm axis Z matches the axle when the PCB is parallel to the spin plane, and that a spin above 180 deg/s keeps the column angle (the picture tiles) while a slow swing does not.
 
 ### Memory safety and bounds
 

@@ -34,6 +34,7 @@ Current issue tracker aligned to the present repository structure.
 - 2026-12-06: FEATURE — INA219 monitoring on the Teensy (1300 mAh, 0.1 Ω, UART `0x11`, `GET /api/battery`, brightness warning).
 - 2026-12-06: FEATURE — Latched pack cutoff on Teensy pin 2 (D24V50F5 EN), default 9.0 V after 3 s. Runtime limits on `GET`/`POST /api/battery/config`, stored in Teensy EEPROM. ADR-013.
 - 2026-12-06: FEATURE — GY-521 spin-rate column timing. UART `0x14`–`0x16`, `GET /api/spin`, settings in EEPROM at address 32. Missing chip keeps `frameDelay`. ADR-014.
+- 2026-12-06: FEATURE — Leash tiling. Column time is degrees per column over the measured rate. Auto pitch from a 60 cm radius (1.59 deg). EEPROM magic bumped to `0xC6`. ADR-016.
 - 2026-12-06: FEATURE — microSD male-to-female flex ribbon, 15 cm or shorter, so the card can be swapped without opening the handle. ADR-015.
 
 ---

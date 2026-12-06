@@ -48,8 +48,8 @@ Image upload layout, from `receiveImage()`:
 | `0x12` | Battery limits | none. Reply is `0xFF 0xB1` then 9 bytes then `0xFE` |
 | `0x13` | Set battery limits | 9 bytes: warn, critical, and cutoff as uint16 centivolts big-endian, then cutoff enabled (0 or 1), then capacity mAh uint16 big-endian. Ack `0xAA` on success, `0xFF 0xAB 0x13 0xFE` on reject |
 | `0x14` | Spin rate | none. Reply is `0xFF 0xBF` then 8 bytes then `0xFE` |
-| `0x15` | Spin settings | none. Reply is `0xFF 0xB2` then 6 bytes then `0xFE` |
-| `0x16` | Set spin settings | 5 bytes: sync enabled (0 or 1), degrees per image uint16 big-endian, minimum rate in deg/s uint16 big-endian. Ack `0xAA` on success, `0xFF 0xAB 0x16 0xFE` on reject |
+| `0x15` | Spin settings | none. Reply is `0xFF 0xB2` then 8 bytes then `0xFE` |
+| `0x16` | Set spin settings | 7 bytes: sync enabled (0 or 1), auto pitch (0 or 1), radius cm, column pitch uint16 centidegrees big-endian, minimum rate in deg/s uint16 big-endian. Ack `0xAA` on success, `0xFF 0xAB 0x16 0xFE` on reject |
 | `0x20` | Save image to SD | filename length, filename, image slot |
 | `0x21` | List SD images | none |
 | `0x22` | Delete SD image | filename |
@@ -101,13 +101,17 @@ When the debounce expires the Teensy sends one unsolicited `0xFF 0xBC 0x01 0xFE`
 
 No chip is flags `0x00` and zeros. A sample older than 250 ms clears bit1 and bit3. Bit3 is set only for an image column stream (image mode, or a sequence item that is an image) while sync is on and the absolute rate is at least the minimum. Patterns, live frames, and the retro strobe do not set it, and the strobe path does not read the gyro.
 
-`0x15` returns the live settings:
+`0x15` returns the live settings. The column pitch in the reply is the value timing uses: the radius-derived pitch when auto is on, otherwise the stored manual pitch.
 
 ```
-0xFF  0xB2  enabled  deg_hi  deg_lo  min_hi  min_lo  axis  0xFE
+0xFF  0xB2  enabled  auto  radius  centi_hi  centi_lo  min_hi  min_lo  axis  0xFE
 ```
 
-`enabled` is 0 or 1. Degrees per image and the minimum rate are uint16 big-endian, in degrees and deg/s. The Teensy rejects `0x16` unless degrees are 15–720 and the minimum rate is 30–1500 deg/s. A rejected set does not change EEPROM. The store is address 32, magic `0xC5`, version 1. The axis byte is read-only.
+`enabled` and `auto` are 0 or 1. `radius` is centimeters. Column pitch is uint16 centidegrees, big-endian (159 means 1.59 degrees). The minimum rate is uint16 deg/s, big-endian. A payload byte may be `0xFE` (2.54 degrees, or 254 deg/s). The Teensy sizes a `0x16` frame from the length byte and treats `0xFE` as the trailer only after those payload bytes. The ESP32 does the same when it reads the 8-byte `0xB2` and `0xBF` reports.
+
+The Teensy rejects `0x16` unless the radius is 10–150 cm, the column pitch is 20–1000 centidegrees (0.2–10 degrees), and the minimum rate is 30–1500 deg/s. Auto pitch still stores the manual pitch, and timing ignores it until auto is off. A rejected set does not change EEPROM. The store is address 32, magic `0xC6`, version 2. A magic `0xC5` record (the old degrees-per-image layout) is ignored and the compile-time defaults load. The axis byte is read-only.
+
+Column time, while tracking, is `degreesPerColumn / abs(deg/s)` seconds. Image width is not in that formula. The column index wraps at the bitmap width, so the picture tiles. LED pitch is the compile-time constant `GYRO_LED_PITCH_MM` (1000/60 mm). Auto pitch is `(pitch_mm / (radius_cm × 10)) × (180 / π)` degrees.
 
 Most commands get a short ack from the Teensy. Status, battery, and SD list replies use their own framed packets (`0xBB`, `0xBE`, `0xCC`, and others). When you add a command, follow this framing. Do not add a parallel text protocol.
 
@@ -142,7 +146,7 @@ HTTP is the API both UIs use. The endpoint list in the firmware is the authority
 
 `GET /api/battery` asks the Teensy for command `0x11` and returns JSON (`present`, `pack`, `voltage`, `current`, `power`, `percent`, `runtimeMinutes`, `low`, `critical`, `cutoffPending`, `cutoffLatched`, `shuntOhms`, `buckEnPin`). `GET /api/battery/config` returns the stored warn, critical, and cutoff voltages, `cutoffEnabled`, and `capacityMah`. `POST /api/battery/config` writes them. The shunt stays 0.1 Ω in firmware. The cutoff can switch the buck off.
 
-`GET /api/spin` asks for command `0x14` and returns `present`, `sample`, `syncEnabled`, `tracking`, `axis`, `axisIndex`, `degPerSec`, `rpm`, `revPerSec`, and `fullScaleDps`. `GET` and `POST /api/spin/config` carry `syncEnabled`, `degreesPerImage`, and `minRateDegPerSec`. The axis stays the compile-time constant.
+`GET /api/spin` asks for command `0x14` and returns `present`, `sample`, `syncEnabled`, `tracking`, `axis`, `axisIndex`, `degPerSec`, `rpm`, `revPerSec`, and `fullScaleDps`. `GET` and `POST /api/spin/config` carry `syncEnabled`, `autoPitch`, `radiusCm`, `degreesPerColumn`, and `minRateDegPerSec`. The axis and the LED pitch stay compile-time constants.
 
 ## BLE
 

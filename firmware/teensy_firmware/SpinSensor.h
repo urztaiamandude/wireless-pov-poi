@@ -18,10 +18,14 @@
  *   constant, same as the shunt value on the INA219.
  *
  * Column time, when speed sync is on and the rate is at least the minimum:
- *   column_seconds = degreesPerImage / (abs(degPerSec) * imageWidth)
- *   At the default 360 degrees, one bitmap occupies one revolution, so
- *   columns per revolution equals the image width. 720 deg/s (2 rev/s)
- *   and a 64-column image is 7813 µs per column.
+ *   column_seconds = degreesPerColumn / abs(degPerSec)
+ *   The image is not stretched to 360 degrees. currentColumn already
+ *   wraps at the bitmap width, so the picture tiles around the circle
+ *   at a constant angular width per column. A leash poi (swung on a
+ *   tether) needs that: one image per revolution squashes the art.
+ *   Auto pitch sets degreesPerColumn so the arc of one column at the
+ *   spin radius equals the LED pitch (60 LEDs/m, 16.67 mm). At 60 cm
+ *   that is 1.59 degrees. A manual degreesPerColumn overrides it.
  *   Below the minimum rate, or with no chip, columnPeriodUs() returns 0
  *   and the sketch keeps the existing frameDelay millisecond gate.
  *
@@ -123,15 +127,35 @@ static const uint32_t GYRO_RETRY_PERIOD_MS = 5000;
 static const uint32_t GYRO_WAKE_SETTLE_MS = 100;
 static const uint32_t GYRO_STALE_MS = 250;
 
-// Runtime defaults. EEPROM (sketch, address 32) overrides these.
+// 60 LEDs/m. Center-to-center pitch is 16.666... mm. Auto column pitch
+// makes one column's arc at the spin radius equal this length.
+static const float GYRO_LED_PITCH_MM = 1000.0f / 60.0f;
+
+// Runtime defaults. EEPROM (sketch, address 32, magic 0xC6) overrides these.
+// A leash plus handle is about 60 cm from the spin center to the middle
+// of the strip. Auto is on, so the column pitch is computed from that.
 static const bool GYRO_SYNC_ENABLED_DEFAULT = true;
-static const uint16_t GYRO_DEGREES_PER_IMAGE_DEFAULT = 360;
+static const bool GYRO_AUTO_PITCH_DEFAULT = true;
+static const uint8_t GYRO_RADIUS_CM_DEFAULT = 60;
+static const uint8_t GYRO_RADIUS_CM_MIN = 10;
+static const uint8_t GYRO_RADIUS_CM_MAX = 150;
 static const uint16_t GYRO_MIN_RATE_DPS_DEFAULT = 180;
 
-static const uint16_t GYRO_DEGREES_MIN = 15;
-static const uint16_t GYRO_DEGREES_MAX = 720;
+// Column pitch is stored in centidegrees (0.01 deg). 20 = 0.20 deg, 1000 = 10.00 deg.
+static const uint16_t GYRO_COLUMN_CENTIDEG_MIN = 20;
+static const uint16_t GYRO_COLUMN_CENTIDEG_MAX = 1000;
 static const uint16_t GYRO_MIN_RATE_MIN = 30;
 static const uint16_t GYRO_MIN_RATE_MAX = 1500;
+
+// degrees = (pitch_mm / radius_mm) * (180 / pi). Centidegrees, rounded.
+inline uint16_t gyroColumnCentidegForRadius(uint8_t radiusCm) {
+  const float radiusMm = (float)radiusCm * 10.0f;
+  const float degrees = (GYRO_LED_PITCH_MM / radiusMm) * (180.0f / 3.14159265f);
+  float centi = degrees * 100.0f + 0.5f;
+  if (centi < (float)GYRO_COLUMN_CENTIDEG_MIN) centi = (float)GYRO_COLUMN_CENTIDEG_MIN;
+  if (centi > (float)GYRO_COLUMN_CENTIDEG_MAX) centi = (float)GYRO_COLUMN_CENTIDEG_MAX;
+  return (uint16_t)centi;
+}
 
 // APA102 clock-out for 32 LEDs needs a few hundred microseconds.
 // 500 µs is the fastest column. 50 ms is the slowest while tracking,
@@ -150,7 +174,11 @@ public:
   bool isPresent() const { return m_identified && m_phase == PhaseReady; }
   bool hasFreshSample() const;
   bool syncEnabled() const { return m_syncEnabled; }
-  uint16_t degreesPerImage() const { return m_degreesPerImage; }
+  bool autoPitch() const { return m_autoPitch; }
+  uint8_t radiusCm() const { return m_radiusCm; }
+  // Manual override, in centidegrees. Timing uses effectiveColumnCentideg().
+  uint16_t columnCentideg() const { return m_columnCentideg; }
+  uint16_t effectiveColumnCentideg() const;
   uint16_t minRateDegPerSec() const { return m_minRateDps; }
   uint8_t axis() const { return GYRO_SPIN_AXIS; }
   static const char* axisName();
@@ -164,11 +192,12 @@ public:
   bool tracking() const;
 
   // Rejects out-of-range values and leaves the previous settings in place.
-  // Degrees 15..720. Minimum rate 30..1500 deg/s.
-  bool setConfig(bool enabled, uint16_t degreesPerImage, uint16_t minRateDps);
+  // Radius 10..150 cm. Column pitch 0.20..10.00 deg. Minimum rate 30..1500 deg/s.
+  bool setConfig(bool enabled, bool autoPitch, uint8_t radiusCm, uint16_t columnCentideg, uint16_t minRateDps);
 
   // Microseconds per image column. 0 means "use frameDelay exactly".
-  uint32_t columnPeriodUs(uint16_t imageWidth) const;
+  // Does not depend on image width: the bitmap tiles by wrapping columns.
+  uint32_t columnPeriodUs() const;
 
 private:
   enum Phase : uint8_t {
@@ -187,7 +216,7 @@ private:
   bool probeWhoAmI();
   void loseChip(uint32_t nowMs);
   void acceptSample(int16_t raw, uint32_t nowMs);
-  static bool configAccepted(uint16_t degreesPerImage, uint16_t minRateDps);
+  static bool configAccepted(uint8_t radiusCm, uint16_t columnCentideg, uint16_t minRateDps);
   static float absoluteRate(float rate);
 
   Phase m_phase = PhaseAbsent;
@@ -195,7 +224,11 @@ private:
   bool m_identified = false;
   bool m_haveSample = false;
   bool m_syncEnabled = GYRO_SYNC_ENABLED_DEFAULT;
-  uint16_t m_degreesPerImage = GYRO_DEGREES_PER_IMAGE_DEFAULT;
+  bool m_autoPitch = GYRO_AUTO_PITCH_DEFAULT;
+  uint8_t m_radiusCm = GYRO_RADIUS_CM_DEFAULT;
+  // 159 centidegrees is the auto pitch at 60 cm (1.59 deg). Kept equal
+  // so turning auto off starts from the same column angle.
+  uint16_t m_columnCentideg = 159;
   uint16_t m_minRateDps = GYRO_MIN_RATE_DPS_DEFAULT;
   uint32_t m_wakeMs = 0;
   uint32_t m_lastSampleMs = 0;
@@ -209,10 +242,16 @@ inline const char* SpinSensor::axisName() {
   return "Z";
 }
 
-inline bool SpinSensor::configAccepted(uint16_t degreesPerImage, uint16_t minRateDps) {
-  if (degreesPerImage < GYRO_DEGREES_MIN || degreesPerImage > GYRO_DEGREES_MAX) return false;
+inline bool SpinSensor::configAccepted(uint8_t radiusCm, uint16_t columnCentideg, uint16_t minRateDps) {
+  if (radiusCm < GYRO_RADIUS_CM_MIN || radiusCm > GYRO_RADIUS_CM_MAX) return false;
+  if (columnCentideg < GYRO_COLUMN_CENTIDEG_MIN || columnCentideg > GYRO_COLUMN_CENTIDEG_MAX) return false;
   if (minRateDps < GYRO_MIN_RATE_MIN || minRateDps > GYRO_MIN_RATE_MAX) return false;
   return true;
+}
+
+inline uint16_t SpinSensor::effectiveColumnCentideg() const {
+  if (m_autoPitch) return gyroColumnCentidegForRadius(m_radiusCm);
+  return m_columnCentideg;
 }
 
 inline float SpinSensor::absoluteRate(float rate) {
@@ -229,19 +268,22 @@ inline bool SpinSensor::tracking() const {
   return absoluteRate(m_smoothedDps) >= (float)m_minRateDps;
 }
 
-inline bool SpinSensor::setConfig(bool enabled, uint16_t degreesPerImage, uint16_t minRateDps) {
-  if (!configAccepted(degreesPerImage, minRateDps)) return false;
+inline bool SpinSensor::setConfig(bool enabled, bool autoPitch, uint8_t radiusCm, uint16_t columnCentideg, uint16_t minRateDps) {
+  if (!configAccepted(radiusCm, columnCentideg, minRateDps)) return false;
   m_syncEnabled = enabled;
-  m_degreesPerImage = degreesPerImage;
+  m_autoPitch = autoPitch;
+  m_radiusCm = radiusCm;
+  m_columnCentideg = columnCentideg;
   m_minRateDps = minRateDps;
   return true;
 }
 
-inline uint32_t SpinSensor::columnPeriodUs(uint16_t imageWidth) const {
-  if (!tracking() || imageWidth == 0) return 0;
+inline uint32_t SpinSensor::columnPeriodUs() const {
+  if (!tracking()) return 0;
   const float rate = absoluteRate(m_smoothedDps);
   if (rate < 1.0f) return 0;
-  float us = ((float)m_degreesPerImage * 1000000.0f) / (rate * (float)imageWidth);
+  const float degrees = (float)effectiveColumnCentideg() / 100.0f;
+  float us = (degrees * 1000000.0f) / rate;
   if (us < (float)GYRO_COLUMN_MIN_US) us = (float)GYRO_COLUMN_MIN_US;
   if (us > (float)GYRO_COLUMN_MAX_US) us = (float)GYRO_COLUMN_MAX_US;
   return (uint32_t)(us + 0.5f);

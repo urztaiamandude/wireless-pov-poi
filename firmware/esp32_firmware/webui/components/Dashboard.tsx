@@ -141,8 +141,11 @@ const Dashboard: React.FC<DashboardProps> = ({ previewUrl }) => {
     fullScaleDps: number;
   } | null>(null);
   const [spinEnabled, setSpinEnabled] = useState(true);
-  const [spinDegrees, setSpinDegrees] = useState('360');
+  const [spinAuto, setSpinAuto] = useState(true);
+  const [spinRadius, setSpinRadius] = useState('60');
+  const [spinDegrees, setSpinDegrees] = useState('1.59');
   const [spinMinRate, setSpinMinRate] = useState('180');
+  const [spinPitchMm, setSpinPitchMm] = useState('16.67');
   const [spinAxisLabel, setSpinAxisLabel] = useState('Z');
   const [spinFullScale, setSpinFullScale] = useState(2000);
   const [spinConfigMessage, setSpinConfigMessage] = useState('');
@@ -295,8 +298,11 @@ const Dashboard: React.FC<DashboardProps> = ({ previewUrl }) => {
         if (!res.ok) return;
         const data = await res.json();
         if (typeof data.syncEnabled === 'boolean') setSpinEnabled(data.syncEnabled);
-        if (typeof data.degreesPerImage === 'number') setSpinDegrees(String(data.degreesPerImage));
+        if (typeof data.autoPitch === 'boolean') setSpinAuto(data.autoPitch);
+        if (typeof data.radiusCm === 'number') setSpinRadius(String(data.radiusCm));
+        if (typeof data.degreesPerColumn === 'number') setSpinDegrees(data.degreesPerColumn.toFixed(2));
         if (typeof data.minRateDegPerSec === 'number') setSpinMinRate(String(data.minRateDegPerSec));
+        if (typeof data.ledPitchMm === 'number') setSpinPitchMm(data.ledPitchMm.toFixed(2));
         if (typeof data.axis === 'string') setSpinAxisLabel(data.axis);
         if (typeof data.fullScaleDps === 'number') setSpinFullScale(data.fullScaleDps);
       } catch {
@@ -348,12 +354,37 @@ const Dashboard: React.FC<DashboardProps> = ({ previewUrl }) => {
     }
   };
 
+  const columnDegreesForRadius = (cm: number) => {
+    const deg = ((1000 / 60) / (cm * 10)) * (180 / Math.PI);
+    return Math.round(deg * 100) / 100;
+  };
+
+  const onSpinRadius = (value: string) => {
+    setSpinRadius(value);
+    if (!spinAuto) return;
+    const cm = Number(value);
+    if (cm >= 10 && cm <= 150) setSpinDegrees(columnDegreesForRadius(cm).toFixed(2));
+  };
+
+  const onSpinAuto = (on: boolean) => {
+    setSpinAuto(on);
+    if (!on) return;
+    const cm = Number(spinRadius);
+    if (cm >= 10 && cm <= 150) setSpinDegrees(columnDegreesForRadius(cm).toFixed(2));
+  };
+
   const saveSpinConfig = async () => {
-    const degrees = Math.round(Number(spinDegrees));
+    const radius = Math.round(Number(spinRadius));
+    const centi = Math.round(Number(spinDegrees) * 100);
     const minRate = Math.round(Number(spinMinRate));
-    if (!(degrees >= 15 && degrees <= 720)) {
+    if (!(radius >= 10 && radius <= 150)) {
       setSpinConfigError(true);
-      setSpinConfigMessage('Degrees per image must be from 15 to 720.');
+      setSpinConfigMessage('Spin radius must be from 10 to 150 cm.');
+      return;
+    }
+    if (!(centi >= 20 && centi <= 1000)) {
+      setSpinConfigError(true);
+      setSpinConfigMessage('Degrees per column must be from 0.2 to 10.');
       return;
     }
     if (!(minRate >= 30 && minRate <= 1500)) {
@@ -367,7 +398,9 @@ const Dashboard: React.FC<DashboardProps> = ({ previewUrl }) => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           syncEnabled: spinEnabled,
-          degreesPerImage: degrees,
+          autoPitch: spinAuto,
+          radiusCm: radius,
+          degreesPerColumn: centi / 100,
           minRateDegPerSec: minRate,
         }),
         signal: AbortSignal.timeout(3000),
@@ -375,6 +408,9 @@ const Dashboard: React.FC<DashboardProps> = ({ previewUrl }) => {
       const body = await res.json().catch(() => ({}));
       setSpinConfigError(!res.ok);
       setSpinConfigMessage(res.ok ? 'Saved on the Teensy.' : (body.error || 'Rejected'));
+      if (res.ok && typeof body.degreesPerColumn === 'number') {
+        setSpinDegrees(body.degreesPerColumn.toFixed(2));
+      }
     } catch {
       setSpinConfigError(true);
       setSpinConfigMessage('No reply from the poi.');
@@ -1035,8 +1071,12 @@ const Dashboard: React.FC<DashboardProps> = ({ previewUrl }) => {
             )}
             <div className="grid grid-cols-2 gap-2 pt-2">
               <label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">
-                Degrees / image
-                <input value={spinDegrees} onChange={e => setSpinDegrees(e.target.value)} type="number" min={15} max={720} step={1} className="mt-1 w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-2 text-sm text-white font-mono normal-case tracking-normal" />
+                Radius cm
+                <input value={spinRadius} onChange={e => onSpinRadius(e.target.value)} type="number" min={10} max={150} step={1} className="mt-1 w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-2 text-sm text-white font-mono normal-case tracking-normal" />
+              </label>
+              <label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">
+                Deg / column
+                <input value={spinDegrees} onChange={e => setSpinDegrees(e.target.value)} type="number" min={0.2} max={10} step={0.01} disabled={spinAuto} className="mt-1 w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-2 text-sm text-white font-mono normal-case tracking-normal disabled:opacity-60" />
               </label>
               <label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">
                 Min deg/s
@@ -1044,11 +1084,15 @@ const Dashboard: React.FC<DashboardProps> = ({ previewUrl }) => {
               </label>
             </div>
             <label className="flex items-center gap-2 text-xs text-slate-300">
+              <input type="checkbox" checked={spinAuto} onChange={e => onSpinAuto(e.target.checked)} className="accent-sky-400" />
+              Auto: one column equals the LED pitch at this radius
+            </label>
+            <label className="flex items-center gap-2 text-xs text-slate-300">
               <input type="checkbox" checked={spinEnabled} onChange={e => setSpinEnabled(e.target.checked)} className="accent-sky-400" />
               Match column timing to spin speed
             </label>
             <p className="text-[10px] text-slate-500">
-              Axis {spin?.axis || spinAxisLabel}, full scale ±{spin?.fullScaleDps || spinFullScale} deg/s. 360 degrees is one image per revolution. The board sits parallel to the plane the LEDs sweep, so axis Z is the axle.
+              Axis {spin?.axis || spinAxisLabel}, full scale ±{spin?.fullScaleDps || spinFullScale} deg/s. LED pitch {spinPitchMm} mm. The image tiles around the circle at this angle per column. It is not stretched to fill one turn. The board sits parallel to the spin plane, so axis Z is the axle.
             </p>
             <button type="button" onClick={saveSpinConfig} className="w-full py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-white">
               Save spin settings
