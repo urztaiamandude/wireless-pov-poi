@@ -27,7 +27,7 @@ Bench work does not use the pack. Use a 5 V 4 A supply on the same 5 V rail.
 
 ## Firmware status
 
-`teensy_firmware.ino` includes `BatteryMonitor.h` and polls the INA219 on I2C0 (SDA pin 18, SCL pin 19, address 0x40). One register is read per pass of `loop()`, about once a second, so the LED refresh is not stalled for a full conversion. If nothing answers, monitoring stays off and the LEDs are not dimmed. A bus voltage under 6 V is reported as no pack (bench 5 V rail, or an open XT60).
+`teensy_firmware.ino` includes `BatteryMonitor.h` and polls the INA219 on I2C0 (SDA pin 18, SCL pin 19, address 0x40). One register is read per pass of `loop()`, about once a second, so the LED refresh is not stalled for a full conversion. The GY-521 gyro is on that same bus at address 0x68 and takes its own single transaction on a later pass, never in the middle of the INA219's two-register sample. If nothing answers at 0x40, monitoring stays off and the LEDs are not dimmed. A bus voltage under 6 V is reported as no pack (bench 5 V rail, or an open XT60). Power both modules from 3.3 V.
 
 The ESP32 forwards the latest sample on `GET /api/battery` (UART command `0x11`, reply marker `0xBE`). The embedded page and the React app both show it. The phone app is that same React app.
 

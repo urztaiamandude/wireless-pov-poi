@@ -200,3 +200,18 @@ The calibration, capacity, and brightness warning below still stand. The sentenc
 **Consequences**: Wire pin 2 to EN and do not add a pull-down. Both boards die when EN falls, so the UI warning is the pending flag during the debounce. A bench 5 V supply stays under 6 V and does not trip the cutoff.
 
 ---
+
+### ADR-014: GY-521 spin axis Z, one image per revolution
+
+**Date**: 2026-12-06
+**Status**: Active
+
+**Context**: Image columns advance on a fixed `frameDelay`, so the same bitmap changes angular width when the poi spins faster or slower. The handle already has an I2C0 bus (SDA 18, SCL 19) for the INA219 at 0x40. A GY-521 (MPU-6050) can share that bus.
+
+**Decision**: Put the GY-521 at address 0x68 (AD0 low), VCC 3.3 V, full-scale ±2000 deg/s, DLPF config 3 (42 Hz), sample divider 9 (100 Hz), software smoother alpha 0.2. The default spin axis is Z (`GYRO_SPIN_AXIS` 2): the PCB is mounted parallel to the plane the LED strip sweeps, so the axis out of the board is the handle axle. That constant is not a web setting. Speed sync defaults on. Degrees per image defaults to 360, so one bitmap is one revolution and columns per revolution equals the image width. The minimum rate defaults to 180 deg/s (30 RPM). Below that, with sync off, or with no chip, `columnPeriodUs()` returns 0 and the sketch keeps the `frameDelay` millisecond gate. While tracking, the column period is clamped to 500–50000 µs. Only image mode and sequence image items use it. Patterns, live frames, and the retro strobe do not, and the strobe path does not start an I2C read. Settings (sync, degrees, minimum rate) are UART `0x15`/`0x16` and `GET`/`POST /api/spin/config`, stored at EEPROM address 32 (magic `0xC5`), past the battery record at 16. The live rate is UART `0x14` and `GET /api/spin`. The gyro takes one I2C transaction per `poll()` and skips the bus while the INA219 is between its two register reads. Both modules are powered from 3.3 V so the shared pull-ups are not at 5 V.
+
+**Alternatives**: A runtime axis field. Rejected for this pass; the orientation is a board constant, same as the shunt, and the UI still reports which axis is compiled in. Columns per revolution as the stored setting instead of degrees per image. Rejected as the stored value because it depends on the bitmap width; 360 degrees expresses the same default (columns per revolution = width) for every image. Default sync off. Rejected: a missing chip already leaves timing unchanged, and a fitted chip should track without a second setup step. Reading all three axes every sample. Rejected: one axis is the spin, and a 6-byte read is more bus time next to the LED loop.
+
+**Consequences**: Spins faster than 2000 deg/s (about 333 RPM) saturate. A board mounted on edge reads the wrong axis until `GYRO_SPIN_AXIS` changes. An MPU-6500 clone (WHO_AM_I 0x70) is ignored. Confirm Z against a known spin direction on the first poi; the sign is reported and the column order does not reverse.
+
+---

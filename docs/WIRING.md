@@ -92,9 +92,9 @@ See [ESP32-S3 Compatibility Guide](ESP32_S3_COMPATIBILITY.md) for detailed varia
 | Pin 0 | UART RX1 | ESP32 GPIO17 (TX2) | Serial receive from ESP32 |
 | Pin 1 | UART TX1 | ESP32 GPIO16 (RX2) | Serial transmit to ESP32 |
 | Pin A0 (pin 14) | Analog Input | MAX9814 OUT (optional) | Audio input for music-reactive patterns |
-| Pin 18 | I2C0 SDA | INA219 SDA | Pack monitor. Address 0x40 |
-| Pin 19 | I2C0 SCL | INA219 SCL | Pack monitor. Firmware reads it when the chip answers |
-| 3.3V | Power Output | MAX9814 VCC (optional) | Power for microphone module |
+| Pin 18 | I2C0 SDA | INA219 SDA and GY-521 SDA | Shared bus. INA219 address 0x40, GY-521 address 0x68 |
+| Pin 19 | I2C0 SCL | INA219 SCL and GY-521 SCL | Shared bus. One transaction per `loop()` pass per chip |
+| 3.3V | Power Output | GY-521 VCC, and MAX9814 VCC (optional) | Gyro and microphone. Do not power the GY-521 from 5 V |
 | GND | Ground | Common Ground | Shared with ESP32 and LEDs |
 | VIN | Power Input | 5V Power Supply | 5V input (or USB power) |
 
@@ -390,6 +390,22 @@ INA219 VCC → 3.3 V or 5 V, whichever the module silkscreen allows
 ```
 
 Address 0x40 (A0 and A1 open). The firmware assumes the shunt is 0.1 Ω (R100) and calibrates for about 3.2 A full scale. It reports the reading on `GET /api/battery`. Under about 6 V on the shunt (bench supply on the 5 V rail, or an empty XT60) the warning and the cutoff stay off.
+
+Power the INA219 from **3.3 V** when the GY-521 is on these same pins. A 5 V VCC on the INA219 pulls SDA and SCL up to 5 V through the module resistors. The Teensy 4.1 and the MPU-6050 are not 5 V tolerant.
+
+### GY-521 (MPU-6050 spin rate)
+
+The breakout shares I2C0 with the INA219. Mount the PCB parallel to the plane the LED strip sweeps, so the silkscreen Z axis points along the handle axle. That is `GYRO_SPIN_AXIS` (Z, index 2). X is 0 and Y is 1 if a later board stands the chip on edge; change the constant and reflash. The web UI shows the axis and does not write it.
+
+```
+GY-521 VCC → Teensy 3.3 V
+GY-521 GND → common ground
+GY-521 SDA → Teensy pin 18 (same net as INA219 SDA)
+GY-521 SCL → Teensy pin 19 (same net as INA219 SCL)
+GY-521 AD0 → GND   (address 0x68; AD0 high would be 0x69)
+```
+
+Leave XDA, XCL, and INT open. The sketch programs the gyro for ±2000 deg/s, a 42 Hz digital low-pass, and a 100 Hz sample rate, then smooths in software. `GET /api/spin` is rev/s and RPM. Image columns follow that rate when speed sync is on and the spin is at least the minimum (default 180 deg/s). Otherwise the frame-rate delay is unchanged. A missing chip is not a fault: WHO_AM_I must read 0x68, and anything else stays on the fixed delay.
 
 ### D24V50F5 EN (low-voltage cutoff)
 

@@ -121,6 +121,10 @@ public:
   void poll(uint32_t nowMs);
 
   bool isPresent() const { return m_present; }
+  // True between the bus-voltage read and the current read. The gyro
+  // skips its own transaction while this is set so the two devices
+  // never share a loop() pass on I2C0.
+  bool i2cBusy() const { return m_step != StepIdle; }
   bool hasSample() const { return m_present && m_haveSample; }
   bool packPresent() const;
   float voltage() const { return m_haveSample ? m_voltageV : 0.0f; }

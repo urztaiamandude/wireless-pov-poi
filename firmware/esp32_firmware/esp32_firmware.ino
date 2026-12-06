@@ -40,6 +40,9 @@ void handleStatus();
 void handleBattery();
 void handleGetBatteryConfig();
 void handleSetBatteryConfig();
+void handleSpin();
+void handleGetSpinConfig();
+void handleSetSpinConfig();
 void handleSetMode();
 void handleSetBrightness();
 void handleSetFrameRate();
@@ -121,6 +124,25 @@ const float kBatteryPackPresentVolts = 6.0f;
 const int kBatteryCutoffDebounceMs = 3000;
 const uint8_t kTeensyBuckEnPin = 2;
 bool g_packCutoffNotice = false;
+
+// Keep these in sync with firmware/teensy_firmware/SpinSensor.h.
+const bool kSpinSyncEnabled = true;
+const int kSpinDegreesPerImage = 360;
+const int kSpinMinRateDps = 180;
+const int kSpinAxisIndex = 2;
+const int kSpinFullScaleDps = 2000;
+const int kSpinDegreesMin = 15;
+const int kSpinDegreesMax = 720;
+const int kSpinMinRateMin = 30;
+const int kSpinMinRateMax = 1500;
+const int kSpinColumnMinUs = 500;
+const int kSpinColumnMaxUs = 50000;
+
+static const char* spinAxisName(uint8_t axis) {
+  if (axis == 0) return "X";
+  if (axis == 1) return "Y";
+  return "Z";
+}
 
 // Image dimension limits
 // Updated to match Teensy PSRAM capabilities: 400px width, 64px height (2x32 LEDs)
@@ -376,6 +398,9 @@ void setupWebServer() {
   server.on("/api/battery", HTTP_GET, handleBattery);
   server.on("/api/battery/config", HTTP_GET, handleGetBatteryConfig);
   server.on("/api/battery/config", HTTP_POST, handleSetBatteryConfig);
+  server.on("/api/spin", HTTP_GET, handleSpin);
+  server.on("/api/spin/config", HTTP_GET, handleGetSpinConfig);
+  server.on("/api/spin/config", HTTP_POST, handleSetSpinConfig);
   server.on("/api/mode", HTTP_POST, handleSetMode);
   server.on("/api/brightness", HTTP_POST, handleSetBrightness);
   server.on("/api/framerate", HTTP_POST, handleSetFrameRate);
@@ -632,6 +657,10 @@ static const char rootPage[] PROGMEM = R"rawliteral(
                     <div class="stat-label">Battery</div>
                     <div class="stat-value" id="battery-display">--</div>
                 </div>
+                <div class="stat-chip">
+                    <div class="stat-label">Spin</div>
+                    <div class="stat-value" id="spin-display">--</div>
+                </div>
             </div>
 
             <div class="card" id="battery-card">
@@ -646,6 +675,20 @@ static const char rootPage[] PROGMEM = R"rawliteral(
                 <label style="display:flex;align-items:center;gap:8px;font-size:12px;margin-bottom:10px"><input id="bat-en" type="checkbox"> Cutoff enabled (Teensy pin 2, buck EN)</label>
                 <button class="btn btn-primary" onclick="saveBatteryConfig()">Save pack limits</button>
                 <p id="bat-msg" style="font-size:12px;margin-top:8px;color:#94a3b8"></p>
+            </div>
+
+            <div class="card" id="spin-card">
+                <div class="card-title"><span class="dot" style="background:#38bdf8"></span> Spin timing</div>
+                <p id="spin-note" style="color:#94a3b8;font-size:12px;margin-bottom:10px">Image columns follow the GY-521 while the poi is spinning. Under the minimum rate, or with no sensor, the frame-rate slider stays in charge. Axis Z assumes the board is parallel to the plane the LEDs sweep.</p>
+                <div id="spin-readout" style="font-family:ui-monospace,monospace;font-size:18px;color:#e2e8f0;margin-bottom:8px">--</div>
+                <div class="grid2" style="margin-bottom:10px">
+                    <label style="font-size:11px;color:#94a3b8">Degrees per image<input id="spin-deg" type="number" min="15" max="720" step="1" style="width:100%;margin-top:4px;padding:8px;background:#020617;color:#e2e8f0;border:1px solid #334155;border-radius:8px"></label>
+                    <label style="font-size:11px;color:#94a3b8">Min rate (deg/s)<input id="spin-min" type="number" min="30" max="1500" step="1" style="width:100%;margin-top:4px;padding:8px;background:#020617;color:#e2e8f0;border:1px solid #334155;border-radius:8px"></label>
+                </div>
+                <label style="display:flex;align-items:center;gap:8px;font-size:12px;margin-bottom:10px"><input id="spin-en" type="checkbox"> Match column timing to spin speed</label>
+                <p id="spin-axis" style="font-size:11px;color:#64748b;margin-bottom:10px"></p>
+                <button class="btn btn-primary" onclick="saveSpinConfig()">Save spin settings</button>
+                <p id="spin-msg" style="font-size:12px;margin-top:8px;color:#94a3b8"></p>
             </div>
 
             <!-- LED Preview -->
@@ -2011,10 +2054,73 @@ static const char rootPage[] PROGMEM = R"rawliteral(
         }
     }
 
+    function spinLimitsOk(deg, minRate){
+        if(!(deg>=15 && deg<=720)) return 'Degrees per image must be from 15 to 720.';
+        if(!(minRate>=30 && minRate<=1500)) return 'Minimum rate must be from 30 to 1500 deg/s.';
+        return '';
+    }
+    async function updateSpin(){
+        try{
+            const res=await fetch('/api/spin');
+            const s=await res.json();
+            const el=document.getElementById('spin-display');
+            const readout=document.getElementById('spin-readout');
+            if(!el||!readout)return;
+            if(!s.present){
+                el.textContent='No gyro';
+                el.className='stat-value';
+                readout.textContent='No GY-521. Column timing stays on the frame rate.';
+                return;
+            }
+            const rpm=Math.abs(Number(s.rpm));
+            const rev=Math.abs(Number(s.revPerSec));
+            const text=rev.toFixed(2)+' rev/s · '+rpm.toFixed(0)+' RPM';
+            el.textContent=s.tracking?rpm.toFixed(0)+' RPM':'fixed';
+            el.className='stat-value '+(s.tracking?'ok':'');
+            readout.textContent=text+(s.tracking?' · columns tracking spin':' · fixed column timing');
+        }catch(e){
+            const el=document.getElementById('spin-display');
+            if(el){el.textContent='--';el.className='stat-value';}
+        }
+    }
+    async function loadSpinConfig(){
+        try{
+            const res=await fetch('/api/spin/config');
+            const c=await res.json();
+            if(!res.ok) return;
+            document.getElementById('spin-deg').value=c.degreesPerImage;
+            document.getElementById('spin-min').value=c.minRateDegPerSec;
+            document.getElementById('spin-en').checked=!!c.syncEnabled;
+            const axis=document.getElementById('spin-axis');
+            if(axis) axis.textContent='Gyro axis '+c.axis+' (index '+c.axisIndex+'), full scale ±'+c.fullScaleDps+' deg/s. 360 degrees is one image per revolution.';
+        }catch(e){}
+    }
+    async function saveSpinConfig(){
+        const deg=Math.round(Number(document.getElementById('spin-deg').value));
+        const minRate=Math.round(Number(document.getElementById('spin-min').value));
+        const msg=document.getElementById('spin-msg');
+        const why=spinLimitsOk(deg, minRate);
+        if(why){ msg.textContent=why; msg.style.color='#f87171'; return; }
+        try{
+            const res=await fetch('/api/spin/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
+                syncEnabled:document.getElementById('spin-en').checked, degreesPerImage:deg, minRateDegPerSec:minRate
+            })});
+            const body=await res.json();
+            msg.textContent=res.ok?'Saved on the Teensy.':(body.error||'Rejected');
+            msg.style.color=res.ok?'#4ade80':'#f87171';
+        }catch(e){
+            msg.textContent='No reply from the poi.';
+            msg.style.color='#f87171';
+        }
+    }
+
     setInterval(updateStatus,2000);
     updateBattery();
     loadBatteryConfig();
     setInterval(updateBattery,2000);
+    updateSpin();
+    loadSpinConfig();
+    setInterval(updateSpin,2000);
     updateSDStatus();refreshSDList();
     setInterval(updateSDStatus,5000);
     setInterval(refreshSDList,10000);
@@ -2227,6 +2333,134 @@ void handleSetBatteryConfig() {
   }
   JsonDocument reply;
   writeBatteryConfigJson(reply, warnCenti / 100.0f, criticalCenti / 100.0f, cutoffCenti / 100.0f, enabled, capacityMah, true);
+  String response;
+  serializeJson(reply, response);
+  server.send(200, "application/json", response);
+}
+
+static bool spinConfigAccepted(int degrees, int minRate) {
+  if (degrees < kSpinDegreesMin || degrees > kSpinDegreesMax) return false;
+  if (minRate < kSpinMinRateMin || minRate > kSpinMinRateMax) return false;
+  return true;
+}
+
+static void writeSpinJson(JsonDocument& doc, uint8_t flags, uint8_t axis, int degPerSec, int rpmTenths, int revHundredths, bool fromTeensy) {
+  const bool present = fromTeensy && ((flags & 0x01) != 0);
+  doc["present"] = present;
+  doc["sample"] = present && ((flags & 0x02) != 0);
+  doc["syncEnabled"] = present && ((flags & 0x04) != 0);
+  doc["tracking"] = present && ((flags & 0x08) != 0);
+  doc["axis"] = spinAxisName(axis);
+  doc["axisIndex"] = axis;
+  doc["degPerSec"] = present ? degPerSec : 0;
+  doc["rpm"] = present ? (rpmTenths / 10.0f) : 0;
+  doc["revPerSec"] = present ? (revHundredths / 100.0f) : 0;
+  doc["fullScaleDps"] = kSpinFullScaleDps;
+}
+
+void handleSpin() {
+  // Teensy command 0x14. Reply marker 0xBF, 8 payload bytes, then 0xFE.
+  sendTeensyCommand(0x14, 0);
+  TEENSY_SERIAL.write(0xFE);
+
+  uint8_t buffer[16];
+  size_t bytesRead = 0;
+  JsonDocument doc;
+  if (readTeensyResponse(0xBF, buffer, sizeof(buffer), bytesRead, 300) && bytesRead >= 8) {
+    const uint8_t flags = buffer[0];
+    const uint8_t axis = buffer[1];
+    const int16_t dps = (int16_t)(((uint16_t)buffer[2] << 8) | buffer[3]);
+    const int16_t rpm10 = (int16_t)(((uint16_t)buffer[4] << 8) | buffer[5]);
+    const int16_t rev100 = (int16_t)(((uint16_t)buffer[6] << 8) | buffer[7]);
+    writeSpinJson(doc, flags, axis, dps, rpm10, rev100, true);
+  } else {
+    writeSpinJson(doc, 0, kSpinAxisIndex, 0, 0, 0, false);
+    doc["error"] = "no spin reading";
+  }
+
+  String response;
+  serializeJson(doc, response);
+  server.send(200, "application/json", response);
+}
+
+static void writeSpinConfigJson(JsonDocument& doc, bool enabled, int degrees, int minRate, uint8_t axis, bool fromTeensy) {
+  doc["syncEnabled"] = enabled;
+  doc["degreesPerImage"] = degrees;
+  doc["minRateDegPerSec"] = minRate;
+  doc["axis"] = spinAxisName(axis);
+  doc["axisIndex"] = axis;
+  doc["fullScaleDps"] = kSpinFullScaleDps;
+  doc["columnMinUs"] = kSpinColumnMinUs;
+  doc["columnMaxUs"] = kSpinColumnMaxUs;
+  doc["fromTeensy"] = fromTeensy;
+}
+
+void handleGetSpinConfig() {
+  sendTeensyCommand(0x15, 0);
+  TEENSY_SERIAL.write(0xFE);
+
+  uint8_t buffer[16];
+  size_t bytesRead = 0;
+  JsonDocument doc;
+  bool enabled = kSpinSyncEnabled;
+  int degrees = kSpinDegreesPerImage;
+  int minRate = kSpinMinRateDps;
+  uint8_t axis = kSpinAxisIndex;
+  bool fromTeensy = false;
+  if (readTeensyResponse(0xB2, buffer, sizeof(buffer), bytesRead, 300) && bytesRead >= 6) {
+    enabled = buffer[0] != 0;
+    degrees = ((uint16_t)buffer[1] << 8) | buffer[2];
+    minRate = ((uint16_t)buffer[3] << 8) | buffer[4];
+    axis = buffer[5];
+    fromTeensy = true;
+  }
+  writeSpinConfigJson(doc, enabled, degrees, minRate, axis, fromTeensy);
+  String response;
+  serializeJson(doc, response);
+  server.send(200, "application/json", response);
+}
+
+void handleSetSpinConfig() {
+  if (!server.hasArg("plain")) {
+    server.send(400, "application/json", "{\"error\":\"No data\"}");
+    return;
+  }
+  JsonDocument doc;
+  if (deserializeJson(doc, server.arg("plain"))) {
+    server.send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
+    return;
+  }
+  if (doc["syncEnabled"].isNull() || doc["degreesPerImage"].isNull() || doc["minRateDegPerSec"].isNull()) {
+    server.send(400, "application/json", "{\"error\":\"syncEnabled, degreesPerImage, and minRateDegPerSec are required\"}");
+    return;
+  }
+  const int degrees = (int)(doc["degreesPerImage"].as<float>() + 0.5f);
+  const int minRate = (int)(doc["minRateDegPerSec"].as<float>() + 0.5f);
+  bool enabled = false;
+  if (doc["syncEnabled"].is<bool>()) enabled = doc["syncEnabled"].as<bool>();
+  else enabled = doc["syncEnabled"].as<int>() != 0;
+  if (!spinConfigAccepted(degrees, minRate)) {
+    server.send(400, "application/json", "{\"error\":\"Degrees per image must be from 15 to 720. Minimum rate must be from 30 to 1500 deg/s.\"}");
+    return;
+  }
+
+  sendTeensyCommand(0x16, 5);
+  TEENSY_SERIAL.write(enabled ? (uint8_t)1 : (uint8_t)0);
+  TEENSY_SERIAL.write((uint8_t)((degrees >> 8) & 0xFF));
+  TEENSY_SERIAL.write((uint8_t)(degrees & 0xFF));
+  TEENSY_SERIAL.write((uint8_t)((minRate >> 8) & 0xFF));
+  TEENSY_SERIAL.write((uint8_t)(minRate & 0xFF));
+  TEENSY_SERIAL.write(0xFE);
+
+  uint8_t buffer[8];
+  size_t bytesRead = 0;
+  const bool acked = readTeensyResponse(0xAA, buffer, sizeof(buffer), bytesRead, 400) && bytesRead >= 1 && buffer[0] == 0x16;
+  if (!acked) {
+    server.send(400, "application/json", "{\"error\":\"Teensy rejected the spin settings\"}");
+    return;
+  }
+  JsonDocument reply;
+  writeSpinConfigJson(reply, enabled, degrees, minRate, kSpinAxisIndex, true);
   String response;
   serializeJson(reply, response);
   server.send(200, "application/json", response);

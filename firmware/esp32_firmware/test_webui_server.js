@@ -29,6 +29,24 @@ let batteryConfig = {
   fromTeensy: true
 };
 
+let spinConfig = {
+  syncEnabled: true,
+  degreesPerImage: 360,
+  minRateDegPerSec: 180,
+  axis: 'Z',
+  axisIndex: 2,
+  fullScaleDps: 2000,
+  columnMinUs: 500,
+  columnMaxUs: 50000,
+  fromTeensy: true
+};
+
+function spinLimitsOk(degrees, minRate) {
+  if (degrees < 15 || degrees > 720) return false;
+  if (minRate < 30 || minRate > 1500) return false;
+  return true;
+}
+
 function batteryLimitsOk(warn, critical, cutoff, capacity) {
   const warnCenti = Math.round(warn * 100);
   const criticalCenti = Math.round(critical * 100);
@@ -95,6 +113,40 @@ const routes = {
       fromTeensy: true
     };
     jsonResponse(res, 200, batteryConfig);
+  },
+  'GET /api/spin': (req, res) => {
+    jsonResponse(res, 200, {
+      present: true,
+      sample: true,
+      syncEnabled: spinConfig.syncEnabled,
+      tracking: spinConfig.syncEnabled,
+      axis: spinConfig.axis,
+      axisIndex: spinConfig.axisIndex,
+      degPerSec: 720,
+      rpm: 120,
+      revPerSec: 2,
+      fullScaleDps: spinConfig.fullScaleDps
+    });
+  },
+  'GET /api/spin/config': (req, res) => {
+    jsonResponse(res, 200, spinConfig);
+  },
+  'POST /api/spin/config': (req, res, body) => {
+    const d = parseJsonBody(body);
+    const degrees = Math.round(Number(d.degreesPerImage));
+    const minRate = Math.round(Number(d.minRateDegPerSec));
+    if (!spinLimitsOk(degrees, minRate) || typeof d.syncEnabled !== 'boolean') {
+      jsonResponse(res, 400, { error: 'Degrees per image must be from 15 to 720. Minimum rate must be from 30 to 1500 deg/s.' });
+      return;
+    }
+    spinConfig = {
+      ...spinConfig,
+      syncEnabled: d.syncEnabled,
+      degreesPerImage: degrees,
+      minRateDegPerSec: minRate,
+      fromTeensy: true
+    };
+    jsonResponse(res, 200, spinConfig);
   },
   'GET /api/status': (req, res) => {
     jsonResponse(res, 200, {

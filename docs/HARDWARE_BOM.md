@@ -16,7 +16,8 @@ Prices are not listed. Buy current parts; do not hunt for old part numbers from 
 | 1 | microSD card, FAT32 | Teensy 4.1 built-in slot. Images and pattern presets. |
 | 2 | 1000 µF electrolytic, 10 V or higher, low ESR | One across 5 V at the buck output, one at the strip power inlet. |
 | 1 | Pololu D24V50F5 | 5 V, 5 A buck. Input from the 3S pack (about 9–12.6 V). There is no Pololu D24V25F5S; do not search for that number. |
-| 1 | INA219 breakout, 0.1 Ω shunt (R100), address 0x40 | Pack voltage and current. Mount on the **handle side** of the XT60 so it stays with the poi when the pack is swapped. Teensy SDA pin 18, SCL pin 19. The firmware reads it. A different shunt value needs a calibration change. |
+| 1 | INA219 breakout, 0.1 Ω shunt (R100), address 0x40 | Pack voltage and current. Mount on the **handle side** of the XT60 so it stays with the poi when the pack is swapped. Teensy SDA pin 18, SCL pin 19. The firmware reads it. A different shunt value needs a calibration change. Power VCC from **3.3 V** when the GY-521 shares the bus. |
+| 1 | GY-521 breakout (MPU-6050), address 0x68 | Spin rate for image column timing. Same Teensy I2C0 bus: SDA pin 18, SCL pin 19. VCC from **3.3 V**, GND common, AD0 tied to GND. Gyro full scale ±2000 deg/s. The sketch keeps fixed column timing if the chip does not answer. |
 | 1 | 10 A switch | Battery positive, in the handle, between the XT60 and the buck. |
 | 1 | 3S 1300 mAh drone LiPo, XT60 | Quick-swap pod on the spin axis. **No BMS on the poi.** |
 | 1 | XT60 pair | Pack side and handle side. |
