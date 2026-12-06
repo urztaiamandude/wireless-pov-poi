@@ -12,6 +12,10 @@ Python in `examples/`: PEP 8, type hints, Pillow for images.
 
 TypeScript in `firmware/esp32_firmware/webui/`: PascalCase components, `camelCase` functions, hooks prefixed with `use`, Tailwind utility classes (PostCSS, not a CDN stylesheet). Debounce slider and text changes before calling the ESP32 API.
 
+## Spin geometry: leash poi, do not assume hub rotation
+
+The rotation center is the performer's hand, the leash end, not any LED. The strip sits out at a radius (default 60 cm to the middle) and sweeps an arc. Image columns use a fixed `degreesPerColumn` and tile when the column index wraps. Auto pitch is the LED pitch (60 LEDs/m, 16.67 mm) over that radius, 1.59 degrees at 60 cm. Do not stretch one image across 360 degrees, do not polar-map or radially warp as if LED 0 were a hub, and do not give inner and outer LEDs different radii. LED 0 is the bottom of the image along the strip. The same rule is at the top of [AGENTS.md](../AGENTS.md). Change it only if the owner asks.
+
 ## Still easy to get wrong
 
 These match [AGENTS.md](../AGENTS.md).

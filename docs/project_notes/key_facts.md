@@ -2,6 +2,10 @@
 
 Quick lookup for ports, pins, constants, and non-secret configuration.
 
+## Spin geometry
+
+Leash poi. The rotation center is the performer's hand, not LED 0 and not the middle of the strip. The strip is offset from that center. Default radius is 60 cm to the middle of the strip. Columns advance at `degreesPerColumn` (auto pitch 1.59 degrees at 60 cm, from a 16.67 mm LED pitch) and the bitmap tiles when the column index wraps. Do not stretch one image to 360 degrees, do not polar-map it around a hub LED, and do not apply per-LED radius compensation. ADR-017.
+
 ---
 
 ## Hardware Identity

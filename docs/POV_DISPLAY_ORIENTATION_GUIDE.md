@@ -25,7 +25,10 @@ Images are converted to **32 pixels tall**, matching the 32 display LEDs (LED 0â
 This means the image array is indexed from row 0 at the bottom to row 31 at the top, and the firmware writes all LEDs 0â€“31.
 
 ## POV Spinning Effect Visualization
-Each column of pixels is shown in sequence as the poi rotates. Persistence of vision blends those time slices into a full 2D image around the arc of the spin:
+
+The rotation center is the performer's hand, not LED 0 and not the middle of the strip. The strip hangs out on the leash (default 60 cm to the middle) and sweeps an arc. LED 0 is only the bottom of the picture along that radius.
+
+Each column of pixels is shown in sequence as the poi rotates. The column index wraps at the bitmap width, so the picture tiles at its true aspect ratio. It is not stretched to one image per revolution, and it is not polar-mapped around a hub LED. Persistence of vision blends those time slices into the tiled image around the arc:
 
 ```
 Time   -> [Col 0]  [Col 1]  [Col 2]  ...  [Col N]

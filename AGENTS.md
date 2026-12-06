@@ -4,6 +4,14 @@ Rules for every coding agent on this repo (Cursor, Claude, Codex, Copilot, Gemin
 
 The root [README.md](README.md) is the description of the hardware. When this file and the README disagree about a part, pin, or power path, the README wins and this file gets updated in that same change.
 
+## Spin geometry: leash poi, do not assume hub rotation
+
+These are leash poi. The rotation center is the performer's hand, the end of the leash, not any LED. The whole strip sits out from that center and sweeps an arc. The default radius is 60 cm from the hand to the middle of the strip.
+
+Draw images column by column at a fixed angular pitch (`degreesPerColumn`). Auto pitch sets that angle so the arc of one column at the radius equals the LED pitch, 60 LEDs/m (16.67 mm). At 60 cm that is 1.59 degrees. The column index wraps at the bitmap width, so the picture tiles around the circle at its true aspect ratio.
+
+Do not stretch one image across 360 degrees. Do not polar-map or radially warp a bitmap as if LED 0 were a hub. Do not give inner and outer LEDs different radii or per-LED timing compensation. LED 0 (`g_displayLedStart`) is the bottom of the image along the strip, not the center of rotation. Change this only if the owner asks.
+
 ## Source of truth
 
 - Read [README.md](README.md) before changing hardware, firmware, or docs. Agents have been reading it and leaving it stale. If your change makes a sentence in the README wrong, edit the README in the same PR.

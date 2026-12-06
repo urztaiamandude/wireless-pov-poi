@@ -201,7 +201,7 @@ The calibration, capacity, and brightness warning below still stand. The sentenc
 
 ---
 
-### ADR-014: GY-521 spin axis Z, one image per revolution
+### ADR-014: GY-521 spin axis Z (one image per revolution is superseded)
 
 **Date**: 2026-12-06
 **Status**: Superseded in part by ADR-016
@@ -245,5 +245,20 @@ The axis, bus, filter, minimum rate, and fixed-timing fallback below still stand
 **Alternatives**: Opening the handle to swap the card. Left as the fallback if the ribbon misbehaves. A longer extension. Rejected: SDIO at the Teensy slot's speed is unreliable on a long flex.
 
 **Consequences**: The ribbon is in the per-poi BOM. This decision does not change the SD clock. That change waits until a ribbon actually fails a read.
+
+---
+
+### ADR-017: The hand is the center of rotation
+
+**Date**: 2026-12-06
+**Status**: Active
+
+**Context**: Agents kept treating the lead LED as a hub, the way a fan or a propeller spins. That geometry is wrong for this poi. ADR-016 already stores column pitch instead of degrees per image. This decision is the rule those agents have to read before they write display code.
+
+**Decision**: The rotation center is the performer's hand, the leash end. No LED is the hub. The strip is offset from that center and sweeps an arc. The default radius is 60 cm to the middle of the strip. Images advance one column at a time at `degreesPerColumn`. Auto pitch makes that angle the LED pitch (60 LEDs/m, 16.67 mm) divided by the radius, 1.59 degrees at 60 cm. The column index wraps at the bitmap width, so the picture tiles at its true aspect ratio. Do not stretch one image across 360 degrees. Do not polar-map or radially warp a bitmap as if LED 0 were a hub. Do not assign inner and outer LEDs different radii or per-LED timing compensation. LED 0 is the bottom of the image along the strip. Change this only if the owner asks. The same text is at the top of AGENTS.md, in CLAUDE.md, in the Copilot instructions, and in `.cursor/rules/spin-geometry.mdc`.
+
+**Alternatives**: Leave the rule only in ADR-016. Rejected: that ADR is about the gyro settings, and agents were still inventing hub mapping in other files. A per-LED radius correction so the outer pixels travel farther. Rejected unless the owner asks. The column is one time slice for the whole strip.
+
+**Consequences**: A new display path, image converter, or pattern that maps angle from LED index is a bug. Bitmap art that draws a starburst inside the picture is fine. That drawing is not the spin model.
 
 ---
