@@ -28,4 +28,5 @@ jobs:
           "$RUNNER_TEMP/pio/bin/pip" install platformio
 
       - name: Native geometry test
-        run: "$RUNNER_TEMP/pio/bin/pio" test -e native
+        run: |
+          "$RUNNER_TEMP/pio/bin/pio" test -e native
