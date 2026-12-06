@@ -37,6 +37,7 @@ void setupWebServer();
 void checkTeensyConnection();
 void handleRoot();
 void handleStatus();
+void handleBattery();
 void handleSetMode();
 void handleSetBrightness();
 void handleSetFrameRate();
@@ -105,6 +106,14 @@ const char* password = "povpoi123";
 static_assert(SERIAL_TX_PIN == 17, "SERIAL_TX_PIN must remain 17 for Teensy serial link");
 static_assert(SERIAL_RX_PIN == 16, "SERIAL_RX_PIN must remain 16 for Teensy serial link");
 const uint8_t kMaxPatternIndex = 18;
+
+// Keep these in sync with firmware/teensy_firmware/BatteryMonitor.h.
+// They describe the reading; the Teensy is what measures the pack.
+const int kBatteryCapacityMah = 1300;
+const float kBatteryLowVolts = 10.5f;
+const float kBatteryCriticalVolts = 9.6f;
+const float kBatteryShuntOhms = 0.1f;
+const float kBatteryPackPresentVolts = 6.0f;
 
 // Image dimension limits
 // Updated to match Teensy PSRAM capabilities: 400px width, 64px height (2x32 LEDs)
@@ -357,6 +366,7 @@ void setupWebServer() {
   
   // API endpoints
   server.on("/api/status", HTTP_GET, handleStatus);
+  server.on("/api/battery", HTTP_GET, handleBattery);
   server.on("/api/mode", HTTP_POST, handleSetMode);
   server.on("/api/brightness", HTTP_POST, handleSetBrightness);
   server.on("/api/framerate", HTTP_POST, handleSetFrameRate);
@@ -608,6 +618,10 @@ static const char rootPage[] PROGMEM = R"rawliteral(
                 <div class="stat-chip">
                     <div class="stat-label">FPS</div>
                     <div class="stat-value" id="fps-display">50</div>
+                </div>
+                <div class="stat-chip">
+                    <div class="stat-label">Battery</div>
+                    <div class="stat-value" id="battery-display">--</div>
                 </div>
             </div>
 
@@ -1899,7 +1913,35 @@ static const char rootPage[] PROGMEM = R"rawliteral(
     initLEDPreview();
     animateLEDPreview();
     updateStatus();
+    async function updateBattery(){
+        try{
+            const res=await fetch('/api/battery');
+            const b=await res.json();
+            const el=document.getElementById('battery-display');
+            if(!el)return;
+            if(!b.present){
+                el.textContent='No sensor';
+                el.className='stat-value';
+                return;
+            }
+            if(!b.pack){
+                el.textContent='No pack';
+                el.className='stat-value';
+                return;
+            }
+            const volts=Number(b.voltage);
+            const pct=Math.round(Number(b.percent));
+            el.textContent=volts.toFixed(1)+'V '+pct+'%';
+            el.className='stat-value '+(b.critical||b.low?'err':'ok');
+        }catch(e){
+            const el=document.getElementById('battery-display');
+            if(el){el.textContent='--';el.className='stat-value';}
+        }
+    }
+
     setInterval(updateStatus,2000);
+    updateBattery();
+    setInterval(updateBattery,2000);
     updateSDStatus();refreshSDList();
     setInterval(updateSDStatus,5000);
     setInterval(refreshSDList,10000);
@@ -1948,6 +1990,57 @@ void handleStatus() {
   doc["powerMode"] = state.powerMode;
   doc["count"] = state.imageCount > 0 ? state.imageCount : 10;  // Default: Teensy MAX_IMAGES without PSRAM
   
+  String response;
+  serializeJson(doc, response);
+  server.send(200, "application/json", response);
+}
+
+void handleBattery() {
+  // Teensy command 0x11. Reply marker 0xBE, 8 payload bytes, then 0xFE.
+  sendTeensyCommand(0x11, 0);
+  TEENSY_SERIAL.write(0xFE);
+
+  uint8_t buffer[16];
+  size_t bytesRead = 0;
+  JsonDocument doc;
+  doc["capacityMah"] = kBatteryCapacityMah;
+  doc["lowVoltage"] = kBatteryLowVolts;
+  doc["criticalVoltage"] = kBatteryCriticalVolts;
+  doc["shuntOhms"] = kBatteryShuntOhms;
+  doc["monitoringOnly"] = true;
+
+  if (readTeensyResponse(0xBE, buffer, sizeof(buffer), bytesRead, 300) && bytesRead >= 8) {
+    const uint8_t flags = buffer[0];
+    const uint16_t centiVolts = ((uint16_t)buffer[1] << 8) | buffer[2];
+    const int16_t milliAmps = (int16_t)(((uint16_t)buffer[3] << 8) | buffer[4]);
+    const uint8_t pct = buffer[5];
+    const int16_t runtimeMin = (int16_t)(((uint16_t)buffer[6] << 8) | buffer[7]);
+    const bool present = (flags & 0x01) != 0;
+    const float volts = centiVolts / 100.0f;
+    const float amps = milliAmps / 1000.0f;
+    const bool pack = present && ((flags & 0x08) != 0) && volts >= kBatteryPackPresentVolts;
+    doc["present"] = present;
+    doc["pack"] = pack;
+    doc["voltage"] = present ? volts : 0;
+    doc["current"] = present ? amps : 0;
+    doc["power"] = present ? (volts * amps) : 0;
+    doc["percent"] = present ? pct : 0;
+    doc["runtimeMinutes"] = present ? runtimeMin : -1;
+    doc["low"] = pack && ((flags & 0x02) != 0);
+    doc["critical"] = pack && ((flags & 0x04) != 0);
+  } else {
+    doc["present"] = false;
+    doc["pack"] = false;
+    doc["voltage"] = 0;
+    doc["current"] = 0;
+    doc["power"] = 0;
+    doc["percent"] = 0;
+    doc["runtimeMinutes"] = -1;
+    doc["low"] = false;
+    doc["critical"] = false;
+    doc["error"] = "no battery reading";
+  }
+
   String response;
   serializeJson(doc, response);
   server.send(200, "application/json", response);
@@ -2500,6 +2593,10 @@ bool readTeensyResponse(uint8_t expectedMarker, uint8_t* buffer, size_t maxLen, 
   while (millis() - start < timeout) {
     if (TEENSY_SERIAL.available() > 0) {
       if (TEENSY_SERIAL.read() == 0xFF) {
+        unsigned long markerWait = millis();
+        while (TEENSY_SERIAL.available() == 0 && millis() - start < timeout && millis() - markerWait < 20) {
+          // The marker byte follows 0xFF in the same frame. Wait for it.
+        }
         if (TEENSY_SERIAL.available() > 0) {
           uint8_t marker = TEENSY_SERIAL.read();
           if (marker == expectedMarker) {

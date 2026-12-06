@@ -9,7 +9,7 @@ Current plan for each poi. This replaces earlier notes that required a 3S BMS an
 - **No BMS** on the poi and no BMS in the pod.
 - Charge only on a balance charger, unplugged from the poi. Do not charge through the buck.
 
-A 3S pack is about 9.0 V empty to 12.6 V full. The D24V50F5 accepts that range. Without a BMS nothing will disconnect the pack for you. Stop using a pack that sags near 3.0 V per cell (9.0 V pack) under load. 3.5 V per cell is a kinder floor. Measure with a meter until the INA219 is actually read by firmware.
+A 3S pack is about 9.0 V empty to 12.6 V full. The D24V50F5 accepts that range. Without a BMS nothing will disconnect the pack for you. Stop using a pack that sags near 3.0 V per cell (9.0 V pack) under load. The firmware treats 3.5 V per cell (10.5 V pack) as the warning floor and 3.2 V per cell (9.6 V) as critical. Check the UI against a meter the first time you spin a pack.
 
 ## Wiring
 
@@ -27,8 +27,8 @@ Bench work does not use the pack. Use a 5 V 4 A supply on the same 5 V rail.
 
 ## Firmware status
 
-`firmware/teensy_firmware/BatteryMonitor.h` is **not** `#include`d by `teensy_firmware.ino`. The ESP32 firmware has no `/api/battery` route. The web UIs do not show pack voltage.
+`teensy_firmware.ino` includes `BatteryMonitor.h` and polls the INA219 on I2C0 (SDA pin 18, SCL pin 19, address 0x40). One register is read per pass of `loop()`, about once a second, so the LED refresh is not stalled for a full conversion. If nothing answers, monitoring stays off and the LEDs are not dimmed. A bus voltage under 6 V is reported as no pack (bench 5 V rail, or an open XT60).
 
-Do not paste the old integration snippets into the sketch. They target line numbers and a text protocol the current firmware does not use. See [BATTERY_CODE_INTEGRATION_SNIPPETS.md](BATTERY_CODE_INTEGRATION_SNIPPETS.md).
+The ESP32 forwards the latest sample on `GET /api/battery` (UART command `0x11`, reply marker `0xBE`). The embedded page and the React app both show it. The phone app is that same React app.
 
-When someone does integrate the monitor, it belongs on the Teensy (I2C to the INA219: SDA pin 18, SCL pin 19, as the header comments say) and the ESP32 should only forward a reading. That work is not done.
+Defaults: 1300 mAh, warning 10.5 V with brightness capped at 80, critical 9.6 V with brightness capped at 32 and a 120 ms dark blink every 2 s. Percent is a voltage estimate. Current assumes a 0.1 Ω shunt, calibration 4096, 100 µA per bit, full scale about 3.2 A. `setCapacityMah` and `setThresholds` on `BatteryMonitor` change the numbers in a rebuild. Nothing in this path opens the 10 A switch or the buck enable pin.

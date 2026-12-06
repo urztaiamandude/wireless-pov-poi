@@ -16,7 +16,7 @@ Prices are not listed. Buy current parts; do not hunt for old part numbers from 
 | 1 | microSD card, FAT32 | Teensy 4.1 built-in slot. Images and pattern presets. |
 | 2 | 1000 µF electrolytic, 10 V or higher, low ESR | One across 5 V at the buck output, one at the strip power inlet. |
 | 1 | Pololu D24V50F5 | 5 V, 5 A buck. Input from the 3S pack (about 9–12.6 V). There is no Pololu D24V25F5S; do not search for that number. |
-| 1 | INA219 breakout | Voltage and current. Mount on the **handle side** of the XT60 so it stays with the poi when the pack is swapped. Not read by firmware yet. |
+| 1 | INA219 breakout, 0.1 Ω shunt (R100), address 0x40 | Pack voltage and current. Mount on the **handle side** of the XT60 so it stays with the poi when the pack is swapped. Teensy SDA pin 18, SCL pin 19. The firmware reads it. A different shunt value needs a calibration change. |
 | 1 | 10 A switch | Battery positive, in the handle, between the XT60 and the buck. |
 | 1 | 3S 1300 mAh drone LiPo, XT60 | Quick-swap pod on the spin axis. **No BMS on the poi.** |
 | 1 | XT60 pair | Pack side and handle side. |
@@ -62,7 +62,7 @@ Do not power the LED strip from the Teensy 5 V pin. Take strip 5 V from the buck
     1000 µF at the buck output and at the strip
 ```
 
-No 3S BMS in this build. The pack is balance-charged, then unplugged and flown. Undervoltage cutoff is the operator's job until battery monitoring is actually in the firmware.
+No 3S BMS in this build. The pack is balance-charged, then unplugged and flown. The firmware warns (brightness cap at 10.5 V, blink at 9.6 V) and does not disconnect the pack. The operator still owns the cutoff.
 
 ## Fallback only
 

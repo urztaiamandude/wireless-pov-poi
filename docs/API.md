@@ -29,7 +29,7 @@ Validation failures use **400**, **413**, **500**, or **503** and a body `{"erro
 
 Two SD list routes use **HTTP 200** with an `error` string when the card is missing or the Teensy does not answer. See those routes below.
 
-There is no rate limit and no WebSocket server. Nothing is registered at `/ws` or `/api/battery`.
+There is no rate limit and no WebSocket server. Nothing is registered at `/ws`. `GET /api/battery` is the pack reading.
 
 ## Display values the Teensy understands
 
@@ -71,6 +71,7 @@ Image slots the ESP32 will assign, load, or put in a sequence are **0–127**. T
 |---|---|
 | GET | `/` |
 | GET | `/api/status` |
+| GET | `/api/battery` |
 | POST | `/api/mode` |
 | POST | `/api/brightness` |
 | POST | `/api/framerate` |
@@ -127,6 +128,39 @@ No body.
 ```
 
 `connected` and `sdCardPresent` come from the Teensy status poll. `brightness` and `framerate` are the ESP32's copy (boot defaults 128 and 50). `powerMode` is 0–3 (boot default 1, balanced). `count` is the number of images this boot has uploaded, or **10** when that count is still 0. It is not the Teensy slot count and it is not 200.
+
+## GET `/api/battery`
+
+No body. The ESP32 sends UART `0x11` and waits up to 300 ms for the `0xBE` report. The numbers below are the defaults in `BatteryMonitor.h`.
+
+```json
+{
+  "present": true,
+  "pack": true,
+  "voltage": 11.82,
+  "current": 0.46,
+  "power": 5.44,
+  "percent": 42,
+  "runtimeMinutes": 71,
+  "low": false,
+  "critical": false,
+  "capacityMah": 1300,
+  "lowVoltage": 10.5,
+  "criticalVoltage": 9.6,
+  "shuntOhms": 0.1,
+  "monitoringOnly": true
+}
+```
+
+`present` is false when the Teensy has no sample (no INA219 at `0x40`, or the UART reply did not arrive). The body then also has `"error": "no battery reading"`. HTTP status is still **200**.
+
+`pack` is false when the bus voltage is under 6 V. That is the bench-supply case: the chip can be alive while the XT60 is empty. `low` and `critical` stay false, and the Teensy does not cap brightness.
+
+`voltage` is pack volts. `current` is amps leaving the pack (positive when Vin+ is on the battery side of the shunt). `power` is volts times amps. `percent` is a voltage estimate for a 3S pack, not coulomb counting. `runtimeMinutes` is −1 when current is under about 50 mA or there is no pack.
+
+`low` means the pack is under 10.5 V (3.5 V per cell) and the Teensy is capping FastLED brightness at 80. `critical` means under 9.6 V (3.2 V per cell): the cap is 32 and the strip blinks dark for 120 ms every 2 s. `monitoringOnly` is always true. This route does not switch the pack off. There is no BMS.
+
+Current assumes a **0.1 Ω** shunt and calibration 4096 (100 µA per bit). The shunt saturates near 3.2 A. A module marked with a different shunt value will report the wrong current until `kIna219ShuntOhms` and `kIna219Calibration` change together.
 
 ## POST `/api/mode`
 
@@ -450,7 +484,7 @@ GET `/manifest.json` and GET `/sw.js` return strings embedded in the sketch.
 
 - `"status": "ok"` is not a confirmed result from the Teensy or from a peer.
 - No authentication. CORS is open.
-- No `/api/battery`, no WebSocket, no rate limit.
+- No WebSocket and no rate limit. `GET /api/battery` is monitoring only.
 - `GET /api/status` `count` is not image capacity.
 - `GET /api/sd/info` does not report card capacity.
 - `POST /api/sync/push` does not apply the body. `POST /api/sync/execute` reports success anyway.

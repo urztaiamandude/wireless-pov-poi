@@ -168,3 +168,18 @@ Check this file before proposing any architectural change. Entries are numbered;
 **Consequences**: All team members (human and AI) should consult and update these files. CLAUDE.md links to them so Claude Code auto-loads them at session start.
 
 ---
+
+### ADR-012: INA219 monitoring only, 0.1 Ω shunt, no pack disconnect
+
+**Date**: 2026-12-06
+**Status**: Active
+
+**Context**: The BOM already places an INA219 on Teensy I2C0 (SDA 18, SCL 19, address 0x40), on the handle side of the XT60. `BatteryMonitor.h` was not compiled in. Its comments said calibration 4096 was 10 A on a 0.004 Ω shunt, while `0.04096 / (0.004 * 10)` is 1024, and `getCurrent()` multiplied by 0.001. The portable pack is a 3S 1300 mAh LiPo with no BMS.
+
+**Decision**: Compile the monitor into the Teensy sketch. Assume the common breakout shunt, 0.1 Ω (R100). Calibration stays 4096, which is `trunc(0.04096 / (0.0001 A * 0.1 Ω))`, and current is the register times 100 µA. Full scale is about 3.2 A. Capacity default is 1300 mAh. Warn at 10.5 V by capping FastLED brightness at 80. At 9.6 V cap brightness at 32 and blink the strip dark for 120 ms every 2 s. A bus voltage under 6 V is reported and does not warn, so the bench 5 V rail does not dim the LEDs. The ESP32 only forwards UART `0x11` as `GET /api/battery`. Firmware does not switch the pack off.
+
+**Alternatives**: Hard-coded 1500 mAh and the old current scale. Rejected; they do not match this pack or the 4096 calibration. A firmware cutoff that blacks the LEDs forever below 9.0 V. Not in this change; the buck enable pin is a safer place for a real disconnect, and it is not wired. Coulomb counting. Not used; percent is a voltage estimate.
+
+**Consequences**: Confirm the shunt marking before trusting amps. Current above about 3.2 A overflows the register. The UI can show a low pack while the poi is still powered. See [BATTERY_POWER_INTEGRATION.md](../BATTERY_POWER_INTEGRATION.md).
+
+---

@@ -110,6 +110,16 @@ const Dashboard: React.FC<DashboardProps> = ({ previewUrl }) => {
   const [sdLoading, setSdLoading] = useState(false);
   const [sdPatternPresets, setSdPatternPresets] = useState<string[]>([]);
   const [presetName, setPresetName] = useState<string>('');
+  const [battery, setBattery] = useState<{
+    present: boolean;
+    pack: boolean;
+    voltage: number;
+    current: number;
+    percent: number;
+    runtimeMinutes: number;
+    low: boolean;
+    critical: boolean;
+  } | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const lastBrightnessInteraction = useRef<number>(0);
@@ -171,6 +181,34 @@ const Dashboard: React.FC<DashboardProps> = ({ previewUrl }) => {
     };
     checkConnection();
     const interval = setInterval(checkConnection, 5000);
+    return () => clearInterval(interval);
+  }, [deviceHost]);
+
+  useEffect(() => {
+    const loadBattery = async () => {
+      try {
+        const res = await fetch(`${getDeviceBase()}/api/battery`, { signal: AbortSignal.timeout(2000) });
+        if (!res.ok) {
+          setBattery(null);
+          return;
+        }
+        const data = await res.json();
+        setBattery({
+          present: !!data.present,
+          pack: !!data.pack,
+          voltage: typeof data.voltage === 'number' ? data.voltage : 0,
+          current: typeof data.current === 'number' ? data.current : 0,
+          percent: typeof data.percent === 'number' ? data.percent : 0,
+          runtimeMinutes: typeof data.runtimeMinutes === 'number' ? data.runtimeMinutes : -1,
+          low: !!data.low,
+          critical: !!data.critical,
+        });
+      } catch {
+        setBattery(null);
+      }
+    };
+    loadBattery();
+    const interval = setInterval(loadBattery, 5000);
     return () => clearInterval(interval);
   }, [deviceHost]);
 
@@ -745,6 +783,33 @@ const Dashboard: React.FC<DashboardProps> = ({ previewUrl }) => {
               {previewUrl && <img src={previewUrl} alt="Preview" className="w-full h-full object-cover opacity-90 blur-[1px]" />}
               <div className="absolute inset-0 bg-gradient-to-t from-black via-transparent to-transparent opacity-60" />
             </div>
+          </div>
+
+          <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-4 space-y-2">
+            <div className="text-[9px] font-black text-slate-500 uppercase tracking-widest flex items-center gap-2">
+              {(battery?.critical || battery?.low) ? <BatteryLow size={12} className="text-red-400" /> : <Battery size={12} className="text-green-400" />}
+              Pack
+            </div>
+            {!battery || !battery.present ? (
+              <div className="text-xs text-slate-400">No INA219 reading. Bench supply, or nothing answered at 0x40.</div>
+            ) : !battery.pack ? (
+              <div className="text-xs text-slate-400">Sensor is up. No 3S pack on the shunt ({battery.voltage.toFixed(2)} V).</div>
+            ) : (
+              <>
+                <div className={`text-lg font-bold font-mono ${battery.critical ? 'text-red-400' : battery.low ? 'text-amber-400' : 'text-green-400'}`}>
+                  {battery.voltage.toFixed(2)} V · {Math.round(battery.percent)}%
+                </div>
+                <div className="text-[10px] text-slate-400 font-mono">
+                  {battery.current.toFixed(2)} A
+                  {battery.runtimeMinutes >= 0 ? ` · ~${battery.runtimeMinutes} min` : ''}
+                </div>
+                {battery.low && (
+                  <div className="text-[10px] text-amber-300">
+                    Low pack. LED brightness is capped. There is no BMS and the pack stays connected.
+                  </div>
+                )}
+              </>
+            )}
           </div>
 
           {/* Power Mode Card */}

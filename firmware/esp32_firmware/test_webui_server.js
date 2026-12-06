@@ -31,6 +31,24 @@ function jsonResponse(res, code, obj) {
 }
 
 const routes = {
+  'GET /api/battery': (req, res) => {
+    jsonResponse(res, 200, {
+      present: true,
+      pack: true,
+      voltage: 11.82,
+      current: 0.46,
+      power: 5.44,
+      percent: 42,
+      runtimeMinutes: 71,
+      low: false,
+      critical: false,
+      capacityMah: 1300,
+      lowVoltage: 10.5,
+      criticalVoltage: 9.6,
+      shuntOhms: 0.1,
+      monitoringOnly: true
+    });
+  },
   'GET /api/status': (req, res) => {
     jsonResponse(res, 200, {
       connected: state.connected,

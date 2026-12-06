@@ -114,3 +114,15 @@ Entries are reverse-chronological. Search this file before debugging any recurri
 **Prevention**: When Capacitor or the Android Gradle Plugin version changes, set the wrapper to that plugin's minimum Gradle version before expecting a CI APK.
 
 ---
+
+### 2026-12-06 — BUG-010: INA219 calibration comments did not match the register
+
+**Issue**: `BatteryMonitor.h` stored calibration 4096 and described it as 10 A through a 0.004 Ω shunt. The same comment computed `0.04096 / (0.004 * 10) = 1024`. `getCurrent()` multiplied the register by 0.001 and also mentioned 2.56 mA/bit and 0.1 A/bit. The config word `0x399F` is the ±320 mV / 32 V profile, not a 40 mV range. Capacity was 1500 mAh.
+
+**Root Cause**: The header was never compiled into the sketch, so the contradictory comments were not checked against a reading. 4096 is the usual 0.1 Ω breakout value (100 µA per bit), not the 0.004 Ω figure.
+
+**Solution**: Document a 0.1 Ω shunt, keep calibration 4096, scale current by 0.0001 A per bit, and default the pack to 1300 mAh. The sketch includes the header.
+
+**Prevention**: If the breakout shunt is not marked R100, change `kIna219ShuntOhms` and `kIna219Calibration` together and check `GET /api/battery` against a meter.
+
+---

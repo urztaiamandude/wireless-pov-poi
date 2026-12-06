@@ -31,6 +31,7 @@ Current issue tracker aligned to the present repository structure.
 - ✅ BLE bridge implementation for ESP32 firmware (`src/ble_bridge.*`)
 - ✅ Python image conversion and test utilities in `examples/`
 - ✅ Android debug APK workflow (artifact `pov-poi-debug-apk`); Gradle wrapper 8.13 for AGP 8.13
+- 2026-12-06: FEATURE — INA219 monitoring on the Teensy (1300 mAh, 0.1 Ω, UART `0x11`, `GET /api/battery`, brightness warning). No pack disconnect.
 
 ---
 

@@ -44,6 +44,7 @@ Image upload layout, from `receiveImage()`:
 | `0x0A` | Read LED config | none. Reply is `0xFF 0xBD num sacrificial display 0xFE` |
 | `0x0B` | Next image slot | slot index. The Teensy accepts `0 .. MAX_IMAGES-1` (0–199 on the PSRAM build) and resets the slot to 0 after the next `0x02`. The ESP32 only sends 0–127. Sequence items store an image index in 7 bits, so slots 128–199 cannot be played from a sequence. |
 | `0x10` | Status | none |
+| `0x11` | Battery | none. Reply is `0xFF 0xBE` then 8 bytes then `0xFE` |
 | `0x20` | Save image to SD | filename length, filename, image slot |
 | `0x21` | List SD images | none |
 | `0x22` | Delete SD image | filename |
@@ -53,7 +54,23 @@ Image upload layout, from `receiveImage()`:
 
 `0x20`–`0x30` are compiled in because `SD_SUPPORT` is defined. SD paths are `/poi_images/*.pov` and `/poi_patterns/*.pat`.
 
-Most commands get a short ack from the Teensy. Status and SD list replies use their own framed packets (`0xBB`, `0xCC`, and others). When you add a command, follow this framing. Do not add a parallel text protocol.
+`0x11` does not send the `0xAA` ack. The Teensy answers with one framed report:
+
+```
+0xFF  0xBE  flags  v_hi  v_lo  i_hi  i_lo  percent  rt_hi  rt_lo  0xFE
+```
+
+| Field | Encoding |
+|---|---|
+| `flags` | bit0 sample valid, bit1 low (brightness cap), bit2 critical (cap and blink), bit3 pack voltage is at least 6 V |
+| voltage | uint16 centivolts, big-endian. 1182 means 11.82 V |
+| current | int16 milliamps, big-endian. Positive means current leaving the pack |
+| `percent` | 0–100, from pack voltage. Not a coulomb count |
+| runtime | int16 minutes, big-endian. −1 if there is no pack or the current is under 50 mA |
+
+No sample (chip missing, or it has not been read yet) is flags `0x00` and zeros, with runtime −1. A bus voltage under 6 V still sets bit0 and reports the voltage, and leaves bit3 clear so the LED warning stays off.
+
+Most commands get a short ack from the Teensy. Status, battery, and SD list replies use their own framed packets (`0xBB`, `0xBE`, `0xCC`, and others). When you add a command, follow this framing. Do not add a parallel text protocol.
 
 ## WiFi and HTTP
 
@@ -72,6 +89,7 @@ HTTP is the API both UIs use. The endpoint list in the firmware is the authority
 |---|---|---|
 | GET | `/` | Embedded page, or SPIFFS `index.html` if present |
 | GET | `/api/status` | Status |
+| GET | `/api/battery` | Latest INA219 reading from UART `0x11` |
 | POST | `/api/mode` | Display mode |
 | POST | `/api/brightness` | Brightness |
 | POST | `/api/framerate` | Frame rate |
@@ -80,7 +98,7 @@ HTTP is the API both UIs use. The endpoint list in the firmware is the authority
 | POST | `/api/live` | Live frame |
 | GET/POST | `/api/hardware/leds` | Physical count and sacrificial count |
 
-There is no `/api/battery`.
+`GET /api/battery` asks the Teensy for command `0x11` and returns JSON (`present`, `pack`, `voltage`, `current`, `power`, `percent`, `runtimeMinutes`, `low`, `critical`, plus the 1300 mAh / 10.5 V / 9.6 V / 0.1 Ω assumptions). `monitoringOnly` is true. The route does not switch the pack.
 
 ## BLE
 

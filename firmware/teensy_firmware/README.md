@@ -17,12 +17,12 @@ Arduino IDE opens the same `.ino` (board Teensy 4.1, USB type Serial, 600 MHz). 
 - The PSRAM array is `MAX_IMAGES` 200, each up to 400 columns by 32 rows. Slots the ESP32 can upload, load, or put in a sequence are 0–127 (web uploads use 5–127). Sequence playback keeps 7 bits of image index, so slots 128–199 are not reachable from the ESP32. The boot log still prints `MAX_IMAGES` (200).
 - Patterns 0–18, sequences, live frames.
 - UART to the ESP32-S3 is binary: `0xFF`, command, length, payload, `0xFE`. Pins: RX1 = 0, TX1 = 1, 115200 8N1.
+- INA219 on I2C0 (SDA 18, SCL 19, address 0x40) via `BatteryMonitor.h`. Command `0x11` returns the latest sample. A missing chip does not halt the sketch.
 
 ## Not part of the build
 
 These headers are not `#include`d. Each file says so at the top.
 
-- `BatteryMonitor.h` — future INA219 reader
 - `BMPImageReader.h` — future BMP loader
 - `BMPImageSequence.h` — future BMP playlist
 

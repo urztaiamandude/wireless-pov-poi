@@ -91,6 +91,8 @@ See [ESP32-S3 Compatibility Guide](ESP32_S3_COMPATIBILITY.md) for detailed varia
 | Pin 0 | UART RX1 | ESP32 GPIO17 (TX2) | Serial receive from ESP32 |
 | Pin 1 | UART TX1 | ESP32 GPIO16 (RX2) | Serial transmit to ESP32 |
 | Pin A0 (pin 14) | Analog Input | MAX9814 OUT (optional) | Audio input for music-reactive patterns |
+| Pin 18 | I2C0 SDA | INA219 SDA | Pack monitor. Address 0x40 |
+| Pin 19 | I2C0 SCL | INA219 SCL | Pack monitor. Firmware reads it when the chip answers |
 | 3.3V | Power Output | MAX9814 VCC (optional) | Power for microphone module |
 | GND | Ground | Common Ground | Shared with ESP32 and LEDs |
 | VIN | Power Input | 5V Power Supply | 5V input (or USB power) |
@@ -374,8 +376,22 @@ LED Strip Power Input:
         └────── LED ──────┘
 ```
 
+### INA219 (pack voltage and current)
+
+The module stays in the handle, on the battery side of the buck:
+
+```
+Pack + → 10 A switch → INA219 Vin+ → shunt → Vin- → D24V50F5 VIN
+INA219 SDA → Teensy pin 18
+INA219 SCL → Teensy pin 19
+INA219 GND → common ground
+INA219 VCC → 3.3 V or 5 V, whichever the module silkscreen allows
+```
+
+Address 0x40 (A0 and A1 open). The firmware assumes the shunt is 0.1 Ω (R100) and calibrates for about 3.2 A full scale. It reports the reading on `GET /api/battery`. It does not disconnect the pack. Under about 6 V on the shunt (bench supply on the 5 V rail, or an empty XT60) the warning stays off.
+
 ### Current Measurement Points
-For monitoring power consumption:
+For a meter check of the 5 V rail:
 ```
 Power Supply (+) ───[Ammeter]─── 5V Rail
 ```

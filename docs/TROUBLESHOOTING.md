@@ -46,7 +46,7 @@ UART is crossed and only these pins:
 
 ## Battery reading never appears
 
-Expected. `BatteryMonitor.h` is not part of the build, and there is no `/api/battery`. Use a meter. The pack has no BMS.
+`GET /api/battery` should answer even with no pack. `present: false` means the Teensy did not return a sample: the INA219 is not on SDA pin 18 / SCL pin 19, the address is not 0x40, or the UART link is down. `present: true` and `pack: false` means the chip answered and the bus voltage is under 6 V (bench supply, or the XT60 is empty). Current is only meaningful if the module shunt is 0.1 Ω. The warning does not replace a meter, and there is no BMS.
 
 ## More detail
 

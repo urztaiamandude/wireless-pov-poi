@@ -40,11 +40,10 @@ The portable plan is in the README and the BOM: 3S 1300 mAh, XT60, no BMS, Polol
 
 | Document | Status |
 |---|---|
-| [BATTERY_POWER_INTEGRATION.md](BATTERY_POWER_INTEGRATION.md) | Current plan and the fact that the monitor code is not in the build. |
+| [BATTERY_POWER_INTEGRATION.md](BATTERY_POWER_INTEGRATION.md) | Pack, wiring, and what the monitor does. |
 | [BATTERY_WIRING_QUICK_REFERENCE.md](BATTERY_WIRING_QUICK_REFERENCE.md) | Wiring for that plan. |
-| [BATTERY_IMPLEMENTATION_ROADMAP.md](BATTERY_IMPLEMENTATION_ROADMAP.md) | What is and is not done. The old roadmap is withdrawn. |
-| [BATTERY_WEB_INTERFACE.md](BATTERY_WEB_INTERFACE.md) | Not implemented. No dashboard file, no `/api/battery`. |
-| [BATTERY_CODE_INTEGRATION_SNIPPETS.md](BATTERY_CODE_INTEGRATION_SNIPPETS.md) | Do not paste these into the sketch. |
+| [BATTERY_IMPLEMENTATION_ROADMAP.md](BATTERY_IMPLEMENTATION_ROADMAP.md) | What is in the firmware, and what is still unproven on a pack. |
+| [BATTERY_WEB_INTERFACE.md](BATTERY_WEB_INTERFACE.md) | Where the pack reading shows up. |
 
 ## Background, not the running code
 

@@ -14,6 +14,7 @@
  *   many strips are BRG — if a known red looks blue, change COLOR_ORDER)
  * - Optional MAX9814 on A0, powered from 3.3V
  * - ESP32-S3 on Serial1 (RX1=0, TX1=1)
+ * - INA219 on I2C0 (SDA pin 18, SCL pin 19, address 0x40), monitoring only
  * - microSD in the built-in slot (SD_SUPPORT is enabled)
  */
 
@@ -59,6 +60,19 @@ static_assert(NUM_LEDS == 32, "NUM_LEDS must be 32 — physical APA102 count");
 #define AUDIO_PIN A0         // Analog input from MAX9814 OUT
 #define AUDIO_SAMPLES 64     // Samples for running average
 #define AUDIO_NOISE_FLOOR 50 // Minimum threshold to filter ambient noise
+
+// INA219 on Wire (I2C0). BatteryMonitor.h uses these pin numbers.
+#define BATTERY_I2C_SDA_PIN 18
+#define BATTERY_I2C_SCL_PIN 19
+static_assert(BATTERY_I2C_SDA_PIN == 18, "INA219 SDA stays on Teensy pin 18");
+static_assert(BATTERY_I2C_SCL_PIN == 19, "INA219 SCL stays on Teensy pin 19");
+// Caps applied on top of the requested brightness. Not a pack disconnect.
+static const uint8_t kLowBatteryBrightnessCap = 80;
+static const uint8_t kCriticalBatteryBrightnessCap = 32;
+static const uint32_t kCriticalBlinkPeriodMs = 2000;
+static const uint32_t kCriticalBlinkDarkMs = 120;
+
+#include "BatteryMonitor.h"
 
 // Communication
 #define SERIAL_BAUD 115200
@@ -159,6 +173,10 @@ uint32_t frameDelay = 20;  // 50 FPS default
 uint8_t currentColumn = 0;
 bool displaying = false;
 
+// Requested brightness. The battery warning may show a lower value.
+uint8_t g_userBrightness = 128;
+BatteryMonitor g_battery;
+
 // Multi-poi sync time offset (in milliseconds)
 // When synced with a peer, this offset adjusts pattern timing so both poi
 // animate in phase. Positive means peer clock is ahead of ours.
@@ -236,6 +254,62 @@ void saveLEDConfig(uint8_t numLeds, uint8_t sacrificial) {
   Serial.printf("LED config saved: %u physical, %u sacrificial\n", numLeds, sacrificial);
 }
 
+void applyBatteryBrightness() {
+  uint8_t cap = 255;
+  if (g_battery.isCritical()) cap = kCriticalBatteryBrightnessCap;
+  else if (g_battery.isLow()) cap = kLowBatteryBrightnessCap;
+  const uint8_t applied = (g_userBrightness < cap) ? g_userBrightness : cap;
+  FastLED.setBrightness(applied);
+}
+
+bool batteryBlinkDark() {
+  if (!g_battery.isCritical()) return false;
+  return (millis() % kCriticalBlinkPeriodMs) < kCriticalBlinkDarkMs;
+}
+
+void sendBatteryReport() {
+  // 0xFF 0xBE flags v_hi v_lo i_hi i_lo percent rt_hi rt_lo 0xFE
+  // flags: bit0 sample valid, bit1 low, bit2 critical, bit3 pack looks like 3S
+  uint8_t flags = 0;
+  uint16_t centiVolts = 0;
+  int16_t milliAmps = 0;
+  uint8_t pct = 0;
+  int16_t runtimeMin = -1;
+  if (g_battery.hasSample()) {
+    flags |= 0x01;
+    if (g_battery.isLow()) flags |= 0x02;
+    if (g_battery.isCritical()) flags |= 0x04;
+    if (g_battery.packPresent()) flags |= 0x08;
+    const float volts = g_battery.voltage();
+    const float amps = g_battery.current();
+    int centi = (int)(volts * 100.0f + 0.5f);
+    if (centi < 0) centi = 0;
+    if (centi > 65535) centi = 65535;
+    centiVolts = (uint16_t)centi;
+    float ma = amps * 1000.0f;
+    if (ma > 32767.0f) ma = 32767.0f;
+    if (ma < -32768.0f) ma = -32768.0f;
+    milliAmps = (int16_t)ma;
+    float percent = g_battery.percent() + 0.5f;
+    if (percent < 0.0f) percent = 0.0f;
+    if (percent > 100.0f) percent = 100.0f;
+    pct = (uint8_t)percent;
+    const int runtime = g_battery.runtimeMinutes();
+    runtimeMin = (runtime < -1) ? -1 : (int16_t)runtime;
+  }
+  ESP32_SERIAL.write(0xFF);
+  ESP32_SERIAL.write(0xBE);
+  ESP32_SERIAL.write(flags);
+  ESP32_SERIAL.write((uint8_t)(centiVolts >> 8));
+  ESP32_SERIAL.write((uint8_t)(centiVolts & 0xFF));
+  ESP32_SERIAL.write((uint8_t)((uint16_t)milliAmps >> 8));
+  ESP32_SERIAL.write((uint8_t)((uint16_t)milliAmps & 0xFF));
+  ESP32_SERIAL.write(pct);
+  ESP32_SERIAL.write((uint8_t)((uint16_t)runtimeMin >> 8));
+  ESP32_SERIAL.write((uint8_t)((uint16_t)runtimeMin & 0xFF));
+  ESP32_SERIAL.write(0xFE);
+}
+
 void setup() {
   // Initialize Serial for debugging
   Serial.begin(115200);
@@ -284,9 +358,17 @@ void setup() {
   // Initialize FastLED
   loadLEDConfig();
   FastLED.addLeds<LED_TYPE, DATA_PIN, CLOCK_PIN, COLOR_ORDER>(leds, NUM_LEDS);
-  FastLED.setBrightness(128);
+  g_userBrightness = 128;
+  FastLED.setBrightness(g_userBrightness);
   FastLED.clear();
   FastLED.show();
+
+  // Missing INA219 is normal on the bench supply. Do not halt.
+  if (g_battery.begin()) {
+    Serial.println("INA219 at 0x40, 0.1 ohm shunt, 1300 mAh 3S");
+  } else {
+    Serial.println("INA219 not found at 0x40; battery monitor off");
+  }
   
   // Initialize storage
   initStorage();
@@ -311,7 +393,19 @@ void setup() {
 void loop() {
   // Process serial commands from ESP32
   processSerialCommands();
-  
+
+  // One INA219 register per call, about once a second. Skipped work is a
+  // couple of microseconds. A missing chip retries every 5 s.
+  g_battery.poll(millis());
+  applyBatteryBrightness();
+
+  // Critical pack: 120 ms dark every 2 s. This is a warning, not a shutdown.
+  if (batteryBlinkDark()) {
+    FastLED.clear();
+    FastLED.show();
+    return;
+  }
+
   // Retro Strobe (pattern 18) needs >1500 Hz FastLED.show() rate.
   // Bypass the normal frameDelay gate and use microsecond-precision timing.
   if (currentMode == 2 && currentIndex < MAX_PATTERNS &&
@@ -681,9 +775,10 @@ void parseCommand() {
       
     case 0x06:  // Set brightness
       if (dataLen >= 1) {
-        FastLED.setBrightness(cmdBuffer[3]);
+        g_userBrightness = cmdBuffer[3];
+        applyBatteryBrightness();
         Serial.print("Brightness set to: ");
-        Serial.println(cmdBuffer[3]);
+        Serial.println(g_userBrightness);
       }
       sendAck(cmd);
       break;
@@ -773,6 +868,10 @@ void parseCommand() {
 
     case 0x10:  // Status request
       sendStatus();
+      break;
+
+    case 0x11:  // Battery report
+      sendBatteryReport();
       break;
       
     #ifdef SD_SUPPORT
