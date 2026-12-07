@@ -10,6 +10,7 @@ If a document below conflicts with the README or the code, the README and the co
 |---|---|
 | [HARDWARE_BOM.md](HARDWARE_BOM.md) | Parts for one pair, including the level shifters and the LiPo plan. |
 | [WIRING.md](WIRING.md) | Pinout and the SN74AHCT1G125 wiring. |
+| [BREADBOARD_WIRING.md](BREADBOARD_WIRING.md) | Bench hookup: one connection table, from the pin defines. |
 | [FLASHING.md](FLASHING.md) | PlatformIO, Arduino IDE, Teensy Loader, Raspberry Pi, ESP32 browser flash. |
 | [PSRAM_INSTALLATION.md](PSRAM_INSTALLATION.md) | Soldering the two PSRAM chips. Required, not optional. |
 | [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | First checks when something is dark, wrong-colored, or offline. |

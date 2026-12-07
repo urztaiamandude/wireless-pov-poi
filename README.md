@@ -7,6 +7,7 @@ Wireless persistence-of-vision (POV) poi. A Teensy 4.1 clocks 32 APA102 frames o
 This README is the source of truth for the current rebuild. If another document disagrees with this file or with the firmware, trust this file and the code. The hardware is being rebuilt from scratch and has not been fully validated end to end.
 
 Parts for one pair: [docs/HARDWARE_BOM.md](docs/HARDWARE_BOM.md).  
+Breadboard wiring, from the pin defines: [docs/BREADBOARD_WIRING.md](docs/BREADBOARD_WIRING.md).  
 How to flash: [docs/FLASHING.md](docs/FLASHING.md).  
 Doc map: [docs/README.md](docs/README.md).  
 Open work: [TODO.md](TODO.md).

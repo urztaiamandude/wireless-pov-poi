@@ -22,6 +22,7 @@ Do not stretch one image across 360 degrees. Do not polar-map or radially warp a
   - [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)
   - [docs/PROTOCOLS.md](docs/PROTOCOLS.md) — Teensy ↔ ESP32 serial frame `0xFF CMD LEN DATA 0xFE`
   - [docs/WIRING.md](docs/WIRING.md)
+  - [docs/BREADBOARD_WIRING.md](docs/BREADBOARD_WIRING.md) — bench hookup from the pin defines
   - [docs/POWER_SUPPLY_DESIGN.md](docs/POWER_SUPPLY_DESIGN.md)
   - [docs/BATTERY_POWER_INTEGRATION.md](docs/BATTERY_POWER_INTEGRATION.md) and [docs/BATTERY_WIRING_QUICK_REFERENCE.md](docs/BATTERY_WIRING_QUICK_REFERENCE.md)
 
