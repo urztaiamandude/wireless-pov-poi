@@ -274,6 +274,21 @@ The axis, bus, filter, minimum rate, and fixed-timing fallback below still stand
 
 **Alternatives**: Clock 64 LEDs as one chain. Rejected: the two faces would then be different slices of one image, and the column time would have to cover twice the bits. A second data pin so the back strip can be un-mirrored. Not in this change. Leave the pitch at 60 LEDs/m. Rejected: the physical strips are 144/m, and auto pitch would draw columns wider than the pixels.
 
-**Consequences**: A saved manual degrees-per-column stays until it is written again. Auto pitch follows the new constant without an EEPROM magic change. The 4 A bench supply does not cover full white. The INA219 0.1 Ω reading saturates near 3.2 A. The D24V50F5 is 5 A.
+**Consequences**: A saved manual degrees-per-column stays until it is written again. Auto pitch follows the new constant without an EEPROM magic change. Uncapped full white is 3.84 A. ADR-019 caps brightness so that case stays under 3 A. The D24V50F5 is 5 A.
+
+---
+
+### ADR-019: Cap LED current for two strips on a 4 A bench supply
+
+**Date**: 2026-12-07
+**Status**: Active
+
+**Context**: Two 32-LED APA102 strips share clock and data. Brightness 255, all white, is 64 × 60 mA = 3840 mA. The bench supply is 4 A and the INA219 0.1 Ω shunt reads to about 3.2 A. FastLED's `show()` only sums the 32 frames it clocks, and its default channel model is 16/11/15 mA.
+
+**Decision**: `LED_MAX_CURRENT_MA` is 3000. `PHYSICAL_STRIP_COUNT` is 2. `MAX_BRIGHTNESS` is 199, because 3840 × 199 / 255 = 2996 mA and 3840 × 200 / 255 = 3011 mA. `POST /api/brightness`, the UART `0x06` handler, and a peer brightness all clamp to 199. FastLED is given `setPowerModel(PowerModelRGB(100, 100, 100, 5))` (20 mA per channel, 1 mA dark) and `setMaxPowerInVoltsAndMilliamps(5, 1500)`. 1500 is half of 3000 because the second strip repeats the same frame. Power-mode caps stay 199, 180, and 80.
+
+**Alternatives**: Pass 3000 mA straight to FastLED. Rejected: it would allow about 6000 mA on the wires. Leave the WS2812 channel model. Rejected: it would count a white pixel as about 42 mA and the half budget would not hold the real draw. Clock 64 LEDs so FastLED counts both strips. Rejected: the strips are in parallel, not in series.
+
+**Consequences**: A request for 255 is stored and shown as 199. The limiter can still dim a bright frame further. The 4 A bench supply covers one poi at the cap.
 
 ---

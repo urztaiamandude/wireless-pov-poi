@@ -34,7 +34,7 @@ Optional, per poi:
 
 | Qty | Part | Role |
 |---|---|---|
-| 1 | 5 V, 4 A regulated bench supply | Bring-up and bench testing. Both strips at full white are 64 × 60 mA ≈ 3.84 A before the boards, so this supply is not enough for full white. The portable buck is 5 A. Use two supplies only if both poi are on the bench at full brightness together. |
+| 1 | 5 V, 4 A regulated bench supply | Bring-up and bench testing. Uncapped full white is 64 × 60 mA ≈ 3.84 A. The firmware brightness cap (199) holds that case to 2996 mA, so this supply covers one poi. The portable buck is 5 A. Use two supplies only if both poi are on the bench at full brightness together. |
 | 1 | Balance charger for 3S LiPo | Charge packs **off** the poi. Do not charge through the buck or the XT60 pod. |
 
 Wire, heat-shrink, and a second XT60 pigtail are assumed.

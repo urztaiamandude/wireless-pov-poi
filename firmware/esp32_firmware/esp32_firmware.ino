@@ -31,6 +31,9 @@
 // ESP-NOW multi-poi sync
 #include "src/espnow_sync.h"
 #include "SpinGeometry.h"
+#include "LedPower.h"
+static_assert(180 <= MAX_BRIGHTNESS, "powersave brightness cap is under the LED budget");
+static_assert(80 <= MAX_BRIGHTNESS, "ultrasave brightness cap is under the LED budget");
 
 // Forward declarations for PlatformIO compilation
 void setupWiFi();
@@ -742,7 +745,7 @@ static const char rootPage[] PROGMEM = R"rawliteral(
                 <div class="card-title"><span class="dot" style="background:#eab308"></span> System Controls</div>
                 <div class="ctrl">
                     <label>Brightness <span id="brightness-value">128</span></label>
-                    <input type="range" id="brightness" min="0" max="255" value="128" oninput="updateBrightness(this.value)">
+                    <input type="range" id="brightness" min="0" max="199" value="128" oninput="updateBrightness(this.value)">
                 </div>
                 <div class="ctrl">
                     <label>Frame Rate <span id="framerate-value">50</span> FPS</label>
@@ -1296,7 +1299,7 @@ static const char rootPage[] PROGMEM = R"rawliteral(
     async function changeContentIndex(){await changeMode()}
 
     function updateBrightness(value){
-        var v=parseInt(value);if(isNaN(v))return;v=Math.max(0,Math.min(255,v));
+        var v=parseInt(value);if(isNaN(v))return;v=Math.max(0,Math.min(199,v));
         document.getElementById('brightness-value').textContent=v;
         document.getElementById('bright-display').textContent=v;
         brightness=v;
@@ -1780,7 +1783,7 @@ static const char rootPage[] PROGMEM = R"rawliteral(
             });
             html+='</div></div>';
             html+='<div class="ctrl"><label style="font-size:12px">Brightness <span id="peer-bv-'+i+'">'+(peer.brightness||128)+'</span></label>';
-            html+='<input type="range" min="0" max="255" value="'+(peer.brightness||128)+'" oninput="sendPeerBrightness('+i+',this.value);document.getElementById(\'peer-bv-'+i+'\').textContent=this.value"></div>';
+            html+='<input type="range" min="0" max="199" value="'+(peer.brightness||128)+'" oninput="sendPeerBrightness('+i+',this.value);document.getElementById(\'peer-bv-'+i+'\').textContent=this.value"></div>';
             html+='</div>';
         });
         c.innerHTML=html;
@@ -2551,7 +2554,7 @@ void handleSetBrightness() {
       server.send(400, "application/json", "{\"error\":\"Invalid data\"}");
       return;
     }
-    state.brightness = doc["brightness"].as<uint8_t>();
+    state.brightness = clampBrightness(doc["brightness"].as<int>());
 
     // Send command to Teensy
     sendTeensyCommand(0x06, 1);
@@ -2610,14 +2613,14 @@ void handlePowerMode() {
 
       uint8_t cpuMhz = 160;
       uint16_t fpsLimit = 60;
-      uint8_t brightnessLimit = 255;
+      uint8_t brightnessLimit = MAX_BRIGHTNESS;
 
       if (modeStr == "performance") {
         state.powerMode = 0;
-        cpuMhz = 240; fpsLimit = 1000; brightnessLimit = 255;
+        cpuMhz = 240; fpsLimit = 1000; brightnessLimit = MAX_BRIGHTNESS;
       } else if (modeStr == "balanced") {
         state.powerMode = 1;
-        cpuMhz = 160; fpsLimit = 60; brightnessLimit = 255;
+        cpuMhz = 160; fpsLimit = 60; brightnessLimit = MAX_BRIGHTNESS;
       } else if (modeStr == "powersave") {
         state.powerMode = 2;
         cpuMhz = 80; fpsLimit = 30; brightnessLimit = 180;
@@ -3641,6 +3644,7 @@ void applyPatternToTeensy(uint8_t idx, uint8_t type,
 
 void applyBrightnessToTeensy(uint8_t brightness) {
   _syncCommandInProgress = true;
+  brightness = clampBrightness(brightness);
   state.brightness = brightness;
   sendTeensyCommand(0x06, 1);
   TEENSY_SERIAL.write(brightness);
@@ -3831,7 +3835,7 @@ void handleMultiPoiPeerCmd() {
     espNowSync.sendPeerPattern(peerIdx, idx, type, r1, g1, b1, r2, g2, b2, speed);
   }
   else if (cmd == "brightness") {
-    uint8_t brightness = doc["brightness"] | 128;
+    uint8_t brightness = clampBrightness(doc["brightness"] | 128);
     espNowSync.sendPeerBrightness(peerIdx, brightness);
   }
   else if (cmd == "framerate") {

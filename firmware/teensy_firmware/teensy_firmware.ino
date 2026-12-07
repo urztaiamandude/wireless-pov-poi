@@ -95,7 +95,10 @@ static const uint32_t kCriticalBlinkPeriodMs = 2000;
 static const uint32_t kCriticalBlinkDarkMs = 120;
 
 #include "BatteryMonitor.h"
+#include "LedPower.h"
 #include "SpinSensor.h"
+static_assert(kLowBatteryBrightnessCap <= MAX_BRIGHTNESS, "low-pack cap is under the LED budget");
+static_assert(kCriticalBatteryBrightnessCap <= MAX_BRIGHTNESS, "critical-pack cap is under the LED budget");
 
 // Communication
 #define SERIAL_BAUD 115200
@@ -288,7 +291,8 @@ void applyBatteryBrightness() {
   uint8_t cap = 255;
   if (g_battery.isCritical()) cap = kCriticalBatteryBrightnessCap;
   else if (g_battery.isLow()) cap = kLowBatteryBrightnessCap;
-  const uint8_t applied = (g_userBrightness < cap) ? g_userBrightness : cap;
+  const uint8_t requested = clampBrightness(g_userBrightness);
+  const uint8_t applied = (requested < cap) ? requested : cap;
   FastLED.setBrightness(applied);
 }
 
@@ -614,6 +618,14 @@ void setup() {
   // (start + 32 frames + end), about 187 µs. A 0.66 deg column at
   // 720 deg/s is about 917 µs, so the shift finishes inside the column.
   FastLED.addLeds<LED_TYPE, DATA_PIN, CLOCK_PIN, COLOR_ORDER>(leds, NUM_LEDS);
+  // Default FastLED model is 16/11/15 mA (about 42 mA white). These APA102s
+  // are 20 mA per channel, 60 mA white, which is 100 mW per channel at 5 V.
+  // Dark current stays 5 mW (1 mA). FASTLED_BUDGET_MILLIAMPS is half of
+  // LED_MAX_CURRENT_MA because show() only counts the 32 frames it clocks
+  // and both strips draw that frame. FastLED also holds back its Teensy
+  // baseline (about 100 mA), so the LED share is a little under 3000 mA.
+  FastLED.setPowerModel(PowerModelRGB(100, 100, 100, 5));
+  FastLED.setMaxPowerInVoltsAndMilliamps(5, FASTLED_BUDGET_MILLIAMPS);
   g_userBrightness = 128;
   FastLED.setBrightness(g_userBrightness);
   FastLED.clear();
@@ -1063,7 +1075,7 @@ void parseCommand() {
       
     case 0x06:  // Set brightness
       if (dataLen >= 1) {
-        g_userBrightness = cmdBuffer[3];
+        g_userBrightness = clampBrightness(cmdBuffer[3]);
         applyBatteryBrightness();
         Serial.print("Brightness set to: ");
         Serial.println(g_userBrightness);

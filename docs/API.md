@@ -278,7 +278,7 @@ Success: **200** `{"status":"ok"}`. UART `0x01` with `[mode][index]`. In mirror 
 
 `brightness` is required. Missing or non-integer: **400** `{"error":"Invalid data"}`.
 
-The value is cast to `uint8_t` and forwarded. The ESP32 does not clamp it to 0–255; a larger integer wraps. The Teensy passes that byte to `FastLED.setBrightness` with no further clamp. A power-mode change can lower the stored brightness later (see below).
+The value is clamped to `MAX_BRIGHTNESS` (199) and forwarded. A larger integer becomes 199. A negative integer becomes 0. The Teensy clamps the UART byte again before `FastLED.setBrightness`. At 199, 64 LEDs at full white are 3840 × 199 / 255 = 2996 mA. A power-mode change can lower the stored brightness later (see below).
 
 Success: **200** `{"status":"ok"}`. UART `0x06`. Mirrored over ESP-NOW when mirror mode is on.
 
@@ -300,14 +300,14 @@ The handler searches the raw body for the text `"mode":` and then a quoted strin
 
 | `mode` | `powerMode` | ESP32 CPU | FPS sent | Brightness cap |
 |---|---|---|---|---|
-| `performance` | 0 | 240 MHz | 1000 | 255 |
-| `balanced` | 1 | 160 MHz | 60 | 255 |
+| `performance` | 0 | 240 MHz | 1000 | 199 |
+| `balanced` | 1 | 160 MHz | 60 | 199 |
 | `powersave` | 2 | 80 MHz | 30 | 180 |
 | `ultrasave` | 3 | 80 MHz | 15 | 80 |
 
 Unknown text: **400** `{"error":"Unknown mode"}`. No `"mode":` field: **400** `{"error":"No data"}`.
 
-On success the ESP32 sets its CPU frequency, stores the FPS, and sends UART `0x07`. If the current brightness is above the cap, it lowers `state.brightness` and sends UART `0x06`. The cap is not applied to a later `POST /api/brightness`.
+On success the ESP32 sets its CPU frequency, stores the FPS, and sends UART `0x07`. If the current brightness is above the cap, it lowers `state.brightness` and sends UART `0x06`. A later `POST /api/brightness` can raise it again, up to 199. It does not stay at the power-mode cap.
 
 Success body:
 

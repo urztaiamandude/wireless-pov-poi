@@ -11,7 +11,7 @@ import { Device, PowerMode } from '../types';
 import { useDebounce } from '../hooks';
 import { hapticImpact, isNativePlatform } from '../nativeFeatures';
 import { getDeviceBase, getDeviceHost, subscribeDeviceHost } from '../deviceAddress';
-import { clampFrameRate, clampPatternSpeed, FRAME_RATE_MAX_FPS, FRAME_RATE_MIN_FPS, RETRO_STROBE_PATTERN_ID, RETRO_STROBE_SPEED_MAX, PATTERN_SPEED_MAX, PATTERN_SPEED_MIN } from '../displayLimits';
+import { clampBrightness, clampFrameRate, clampPatternSpeed, FRAME_RATE_MAX_FPS, FRAME_RATE_MIN_FPS, MAX_BRIGHTNESS, RETRO_STROBE_PATTERN_ID, RETRO_STROBE_SPEED_MAX, PATTERN_SPEED_MAX, PATTERN_SPEED_MIN } from '../displayLimits';
 import LiveDraw from './LiveDraw';
 import { imageFileToRawRgb } from '../povImage';
 
@@ -875,7 +875,7 @@ const Dashboard: React.FC<DashboardProps> = ({ previewUrl }) => {
           const res = await fetch(`${base}/api/brightness`, {
             method,
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ brightness: Number(value) })
+            body: JSON.stringify({ brightness: clampBrightness(Number(value)) })
           });
           if (!res.ok) {
             const errText = await res.text();
@@ -1452,11 +1452,11 @@ const Dashboard: React.FC<DashboardProps> = ({ previewUrl }) => {
                     <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest flex items-center gap-2">
                       <Sun size={14} className="text-yellow-500" /> Brightness
                     </label>
-                    <span className="text-cyan-400 font-mono text-sm">{Math.round((localBrightness / 255) * 100)}%</span>
+                    <span className="text-cyan-400 font-mono text-sm">{Math.round((localBrightness / MAX_BRIGHTNESS) * 100)}%</span>
                   </div>
                   <input
-                    type="range" min="0" max="255" value={localBrightness}
-                    onChange={(e) => { const v = parseInt(e.target.value); if (!isNaN(v)) handleBrightnessChange(Math.max(0, Math.min(255, v))); }}
+                    type="range" min="0" max={MAX_BRIGHTNESS} value={localBrightness}
+                    onChange={(e) => { const v = parseInt(e.target.value); if (!isNaN(v)) handleBrightnessChange(clampBrightness(v)); }}
                     className="w-full h-2 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-cyan-500"
                   />
                 </div>
