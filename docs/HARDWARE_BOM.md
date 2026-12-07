@@ -11,7 +11,7 @@ Prices are not listed. Buy current parts; do not hunt for old part numbers from 
 | 1 | Teensy 4.1 | POV engine. USB for flashing. |
 | 2 | 8 MB PSRAM, Teensy 4.1 footprint (IPS6404L-SQ-SPN or APS6404L-3SQR-SN) | **Required.** Firmware halts without both chips. See [PSRAM_INSTALLATION.md](PSRAM_INSTALLATION.md). |
 | 1 | ESP32-S3-DevKitC-1, N16R8 (16 MB flash, 8 MB PSRAM) | WiFi, BLE, web UIs. |
-| 32 LEDs | APA102 (DotStar) strip, **60 LEDs/m**, cut to 32 | ~16.7 mm pitch. About 534 mm of strip. |
+| 2 | APA102 (DotStar) strip, **144 LEDs/m**, 5050, cut to 32 | Two 32-LED segments, back to back, on the same clock and data. Pitch is 1000/144 mm (6.94 mm). Each segment is about 222 mm. The back side is a horizontal mirror, so text reads backwards there. Keep the split off the shared clock and data lines short. Full white is 64 × 60 mA ≈ 3.84 A. |
 | 2 | SN74AHCT1G125, SOT-23-5 | One gate for APA102 data, one for clock. |
 | 1 | microSD card, FAT32 | Teensy 4.1 built-in slot. Images and pattern presets. |
 | 1 | microSD male-to-female flex ribbon extension, 15 cm or shorter | Lets you swap the card without opening the handle. Keep the ribbon about 15 cm or shorter; the Teensy 4.1 built-in slot runs 4-bit SDIO at high speed and long flex cables can cause read errors. If reads fail, lower the SD clock in firmware. Mount the female end where it is reachable on the handle. [Pimoroni 15 cm](https://shop.pimoroni.com/en-us/products/microsd-extension-cable) or [Amazon cablecc 10 cm](https://www.amazon.com/dp/B07QXPG8HG). |
@@ -34,7 +34,7 @@ Optional, per poi:
 
 | Qty | Part | Role |
 |---|---|---|
-| 1 | 5 V, 4 A regulated bench supply | Bring-up and bench testing. Enough for one poi at full white (32 × 60 mA ≈ 1.9 A, plus the two boards). Use two supplies only if both poi are on the bench at full brightness together. |
+| 1 | 5 V, 4 A regulated bench supply | Bring-up and bench testing. Both strips at full white are 64 × 60 mA ≈ 3.84 A before the boards, so this supply is not enough for full white. The portable buck is 5 A. Use two supplies only if both poi are on the bench at full brightness together. |
 | 1 | Balance charger for 3S LiPo | Charge packs **off** the poi. Do not charge through the buck or the XT60 pod. |
 
 Wire, heat-shrink, and a second XT60 pigtail are assumed.

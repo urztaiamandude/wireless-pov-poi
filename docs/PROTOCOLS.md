@@ -107,11 +107,11 @@ No chip is flags `0x00` and zeros. A sample older than 250 ms clears bit1 and bi
 0xFF  0xB2  enabled  auto  radius  centi_hi  centi_lo  min_hi  min_lo  axis  0xFE
 ```
 
-`enabled` and `auto` are 0 or 1. `radius` is centimeters. Column pitch is uint16 centidegrees, big-endian (159 means 1.59 degrees). The minimum rate is uint16 deg/s, big-endian. A payload byte may be `0xFE` (2.54 degrees, or 254 deg/s). The Teensy sizes a `0x16` frame from the length byte and treats `0xFE` as the trailer only after those payload bytes. The ESP32 does the same when it reads the 8-byte `0xB2` and `0xBF` reports.
+`enabled` and `auto` are 0 or 1. `radius` is centimeters. Column pitch is uint16 centidegrees, big-endian (66 means 0.66 degrees). The minimum rate is uint16 deg/s, big-endian. A payload byte may be `0xFE` (2.54 degrees, or 254 deg/s). The Teensy sizes a `0x16` frame from the length byte and treats `0xFE` as the trailer only after those payload bytes. The ESP32 does the same when it reads the 8-byte `0xB2` and `0xBF` reports.
 
 The Teensy rejects `0x16` unless the radius is 10–150 cm, the column pitch is 20–1000 centidegrees (0.2–10 degrees), and the minimum rate is 30–1500 deg/s. Auto pitch still stores the manual pitch, and timing ignores it until auto is off. A rejected set does not change EEPROM. The store is address 32, magic `0xC6`, version 2. A magic `0xC5` record (the old degrees-per-image layout) is ignored and the compile-time defaults load. The axis byte is read-only.
 
-Column time, while tracking, is `degreesPerColumn / abs(deg/s)` seconds. Image width is not in that formula. The column index wraps at the bitmap width, so the picture tiles. LED pitch is the compile-time constant `GYRO_LED_PITCH_MM` (1000/60 mm). Auto pitch is `(pitch_mm / (radius_cm × 10)) × (180 / π)` degrees.
+Column time, while tracking, is `degreesPerColumn / abs(deg/s)` seconds. Image width is not in that formula. The column index wraps at the bitmap width, so the picture tiles. LED pitch is the compile-time constant `GYRO_LED_PITCH_MM` (1000/144 mm). Auto pitch is `(pitch_mm / (radius_cm × 10)) × (180 / π)` degrees.
 
 Most commands get a short ack from the Teensy. Status, battery, and SD list replies use their own framed packets (`0xBB`, `0xBE`, `0xCC`, and others). When you add a command, follow this framing. Do not add a parallel text protocol.
 

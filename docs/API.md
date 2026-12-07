@@ -230,9 +230,9 @@ No body. The ESP32 sends UART `0x15`. If the Teensy does not answer, the body is
   "syncEnabled": true,
   "autoPitch": true,
   "radiusCm": 60,
-  "degreesPerColumn": 1.59,
+  "degreesPerColumn": 0.66,
   "minRateDegPerSec": 180,
-  "ledPitchMm": 16.67,
+  "ledPitchMm": 6.94,
   "axis": "Z",
   "axisIndex": 2,
   "fullScaleDps": 2000,
@@ -242,7 +242,7 @@ No body. The ESP32 sends UART `0x15`. If the Teensy does not answer, the body is
 }
 ```
 
-`axis`, `ledPitchMm`, `fullScaleDps`, `columnMinUs`, and `columnMaxUs` are firmware constants. POST cannot change them. `degreesPerColumn` is the pitch timing uses. With `autoPitch` true it is computed from `radiusCm` so one column's arc equals `ledPitchMm` (60 LEDs/m). At 60 cm that is 1.59 degrees. The image tiles around the circle at that angle per column. It is not stretched to 360 degrees. The minimum rate is the spin below which the fixed frame delay stays in charge.
+`axis`, `ledPitchMm`, `fullScaleDps`, `columnMinUs`, and `columnMaxUs` are firmware constants. POST cannot change them. `degreesPerColumn` is the pitch timing uses. With `autoPitch` true it is computed from `radiusCm` so one column's arc equals `ledPitchMm` (144 LEDs/m). At 60 cm that is 0.66 degrees. The image tiles around the circle at that angle per column. It is not stretched to 360 degrees. The minimum rate is the spin below which the fixed frame delay stays in charge.
 
 ## POST `/api/spin/config`
 
@@ -251,7 +251,7 @@ No body. The ESP32 sends UART `0x15`. If the Teensy does not answer, the body is
   "syncEnabled": true,
   "autoPitch": true,
   "radiusCm": 60,
-  "degreesPerColumn": 1.59,
+  "degreesPerColumn": 0.66,
   "minRateDegPerSec": 180
 }
 ```

@@ -2,7 +2,7 @@
 
 For coding agents: see [AGENTS.md](AGENTS.md).
 
-Wireless persistence-of-vision (POV) poi. A Teensy 4.1 drives a 32-LED APA102 strip. An ESP32-S3 hosts WiFi, BLE, and the control UIs, and talks to the Teensy over a binary UART protocol.
+Wireless persistence-of-vision (POV) poi. A Teensy 4.1 clocks 32 APA102 frames onto two strips that share data and clock. An ESP32-S3 hosts WiFi, BLE, and the control UIs, and talks to the Teensy over a binary UART protocol.
 
 This README is the source of truth for the current rebuild. If another document disagrees with this file or with the firmware, trust this file and the code. The hardware is being rebuilt from scratch and has not been fully validated end to end.
 
@@ -17,11 +17,11 @@ Open work: [TODO.md](TODO.md).
 |---|---|
 | POV engine | Teensy 4.1. **2× 8 MB PSRAM must be soldered on.** The firmware halts if PSRAM is missing. |
 | Co-processor | ESP32-S3 DevKitC-1 (N16R8: 16 MB flash, 8 MB PSRAM) |
-| LEDs | APA102 strip, 60 LEDs/m, cut to 32. All 32 are display pixels. |
+| LEDs | Two APA102 strips, 144 LEDs/m, 5050, 32 LEDs each, back to back on the same data and clock. Firmware still clocks 32 frames. The back side is a horizontal mirror. All 32 indexes are display pixels. |
 | Level shift | **2× SN74AHCT1G125** per poi (one gate each for data and clock). VCC = 5 V, OE tied to GND, Teensy 3.3 V in, 5 V out to the strip. |
 | Sacrificial LEDs | **Default 0.** Still configurable at runtime (web UI → Advanced Settings → LED hardware, stored on the Teensy in EEPROM). A sacrificial LED plus a MOSFET shifter is only a fallback if the buffer is not fitted. |
 | Color order | Firmware `COLOR_ORDER` is **BGR**. On first power-up, light a known red. If red and blue are swapped, change it to `BRG` in `firmware/teensy_firmware/teensy_firmware.ino` and reflash. Many APA102 strips are BRG. |
-| Bring-up power | 5 V, 4 A bench supply. |
+| Bring-up power | 5 V, 4 A bench supply. Full white on both strips is about 3.84 A before the boards, so the bench supply is for bring-up, not both strips at full white. |
 | Portable power | 3S 1300 mAh drone LiPo, XT60, quick-swap pod on the spin axis. **No BMS.** Balance-charge the pack off the poi. Pololu **D24V50F5** (5 V, 5 A) buck. INA219 on the **handle side** of the XT60. 10 A switch in the battery positive. |
 | Microphone | Optional MAX9814, powered from 3.3 V, output to Teensy **A0**. |
 | Spin sensor | GY-521 breakout (MPU-6050), I2C address `0x68` (AD0 low), on the same Teensy I2C0 bus as the INA219 (SDA 18, SCL 19). VCC from **3.3 V**. Gyro full scale ±2000 deg/s. |
@@ -32,7 +32,7 @@ Wiring: [docs/WIRING.md](docs/WIRING.md). Power: [docs/POWER_SUPPLY_DESIGN.md](d
 
 The Teensy reads an INA219 at I2C address `0x40` (SDA pin 18, SCL pin 19) when the chip answers. `GET /api/battery` returns voltage, current, and a percent estimate. Below **10.5 V** the sketch caps LED brightness at 80. Below **9.6 V** the cap is 32 and the strip blinks dark for 120 ms every 2 s. If the pack stays under **9.0 V** (3.0 V per cell) for about 3 seconds, the sketch blanks the LEDs and drives Teensy **pin 2** low into the D24V50F5 **EN** pin. That cutoff latches until a power cycle. There is still **no BMS**. A reading under 6 V is treated as no pack, so a bench 5 V supply does not dim the LEDs or shut the buck off. If nothing answers at `0x40`, monitoring stays off and the cutoff cannot trip. Confirm the breakout shunt is **0.1 Ω** (R100); current math assumes that. `GET` and `POST /api/battery/config` change the warn, critical, and cutoff voltages, whether cutoff is enabled, and the capacity. The Teensy stores those in EEPROM. The shunt value stays a compile-time constant.
 
-The same I2C0 bus also carries a GY-521 (MPU-6050) at address `0x68`. Power that module from **3.3 V**, tie AD0 to GND, and power the INA219 from 3.3 V as well so neither board's pull-ups take SDA or SCL to 5 V. The Teensy checks WHO_AM_I at boot. If the gyro is missing or stops answering, image columns keep the existing frame-rate timing. When it is present and speed sync is on, a spin of at least **180 deg/s** (30 RPM) holds each image column for a fixed angle, so the picture tiles around the circle instead of stretching to fill one revolution. That matches a leash poi swung on a tether. The default radius is **60 cm** from the spin center to the middle of the strip. Auto pitch sets the column angle so the arc at that radius equals the LED pitch (60 LEDs/m, 16.67 mm), which is **1.59 degrees** at 60 cm. A manual degrees-per-column overrides it. The gyro axis is **Z**: the PCB sits parallel to the spin plane, so the axis out of the board is the axle and the rate is still the revolution rate. That axis is a compile-time constant (`GYRO_SPIN_AXIS`), not a web setting. `GET /api/spin` reports rev/s and RPM. `GET` and `POST /api/spin/config` change speed sync, auto pitch, radius, degrees per column, and the minimum rate. Those are stored in Teensy EEPROM at address 32, past the battery record at address 16. Below the minimum rate the frame-rate slider is in charge again. The full scale is ±2000 deg/s (about 333 RPM); a faster spin saturates the gyro.
+The same I2C0 bus also carries a GY-521 (MPU-6050) at address `0x68`. Power that module from **3.3 V**, tie AD0 to GND, and power the INA219 from 3.3 V as well so neither board's pull-ups take SDA or SCL to 5 V. The Teensy checks WHO_AM_I at boot. If the gyro is missing or stops answering, image columns keep the existing frame-rate timing. When it is present and speed sync is on, a spin of at least **180 deg/s** (30 RPM) holds each image column for a fixed angle, so the picture tiles around the circle instead of stretching to fill one revolution. That matches a leash poi swung on a tether. The default radius is **60 cm** from the spin center to the middle of the strip. Auto pitch sets the column angle so the arc at that radius equals the LED pitch (144 LEDs/m, 6.94 mm), which is **0.66 degrees** at 60 cm. A manual degrees-per-column overrides it. The gyro axis is **Z**: the PCB sits parallel to the spin plane, so the axis out of the board is the axle and the rate is still the revolution rate. That axis is a compile-time constant (`GYRO_SPIN_AXIS`), not a web setting. `GET /api/spin` reports rev/s and RPM. `GET` and `POST /api/spin/config` change speed sync, auto pitch, radius, degrees per column, and the minimum rate. Those are stored in Teensy EEPROM at address 32, past the battery record at address 16. Below the minimum rate the frame-rate slider is in charge again. The full scale is ±2000 deg/s (about 333 RPM); a faster spin saturates the gyro.
 
 A Teensy that already has LED config in EEPROM (magic byte `0xA5` at address 0) keeps that saved sacrificial count instead of the compile-time default. Set it from the web UI, or clear that EEPROM byte, on a board that was programmed with the old default of 1. Spin settings use a different record (magic `0xC6` at address 32) and do not touch the LED or battery bytes. An older `0xC5` record (degrees per image) is ignored and the leash defaults load.
 
@@ -50,7 +50,7 @@ ESP32-S3  (web server, BLE, REST)
 Teensy 4.1  (POV, FastLED, SD, PSRAM)
     │  pin 11 data, pin 13 clock, through SN74AHCT1G125
     ▼
-APA102 × 32
+APA102 × 2 strips of 32, same data and clock
 ```
 
 The Teensy is the only chip wired to the LEDs. `POST /api/brightness` forwards a raw byte and does not clamp it. `POST /api/power/mode` can lower that brightness (`powersave` 180, `ultrasave` 80). `POST /api/pattern` clamps pattern index and type to 0–18. `POST /api/hardware/leds` accepts `numLeds` from 2 to 32 only when the sacrificial count is lower than that.

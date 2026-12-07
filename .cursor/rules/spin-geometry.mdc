@@ -7,7 +7,7 @@ alwaysApply: true
 
 These are leash poi. The rotation center is the performer's hand, the end of the leash, not any LED. The whole strip sits out from that center and sweeps an arc. The default radius is 60 cm from the hand to the middle of the strip.
 
-Draw images column by column at a fixed angular pitch (`degreesPerColumn`). Auto pitch sets that angle so the arc of one column at the radius equals the LED pitch, 60 LEDs/m (16.67 mm). At 60 cm that is 1.59 degrees. The column index wraps at the bitmap width, so the picture tiles around the circle at its true aspect ratio.
+Draw images column by column at a fixed angular pitch (`degreesPerColumn`). Auto pitch sets that angle so the arc of one column at the radius equals the LED pitch, 144 LEDs/m (6.94 mm). At 60 cm that is 0.66 degrees. The column index wraps at the bitmap width, so the picture tiles around the circle at its true aspect ratio.
 
 Do not stretch one image across 360 degrees. Do not polar-map or radially warp a bitmap as if LED 0 were a hub. Do not give inner and outer LEDs different radii or per-LED timing compensation. LED 0 (`g_displayLedStart`) is the bottom of the image along the strip, not the center of rotation. Change this only if the owner asks.
 

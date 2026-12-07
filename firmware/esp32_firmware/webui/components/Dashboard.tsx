@@ -15,6 +15,9 @@ import { clampFrameRate, clampPatternSpeed, FRAME_RATE_MAX_FPS, FRAME_RATE_MIN_F
 import LiveDraw from './LiveDraw';
 import { imageFileToRawRgb } from '../povImage';
 
+// 144 LEDs/m. Must match kSpinLedPitchMm in SpinGeometry.h.
+const kLedPitchMm = 1000 / 144;
+
 /** Convert a hex color string like "#ff0000" to {r, g, b} for the firmware API */
 const hexToRgb = (hex: string) => {
   let h = hex.replace('#', '').toLowerCase();
@@ -143,9 +146,9 @@ const Dashboard: React.FC<DashboardProps> = ({ previewUrl }) => {
   const [spinEnabled, setSpinEnabled] = useState(true);
   const [spinAuto, setSpinAuto] = useState(true);
   const [spinRadius, setSpinRadius] = useState('60');
-  const [spinDegrees, setSpinDegrees] = useState('1.59');
+  const [spinDegrees, setSpinDegrees] = useState('0.66');
   const [spinMinRate, setSpinMinRate] = useState('180');
-  const [spinPitchMm, setSpinPitchMm] = useState('16.67');
+  const [spinPitchMm, setSpinPitchMm] = useState('6.94');
   const [spinAxisLabel, setSpinAxisLabel] = useState('Z');
   const [spinFullScale, setSpinFullScale] = useState(2000);
   const [spinConfigMessage, setSpinConfigMessage] = useState('');
@@ -355,7 +358,7 @@ const Dashboard: React.FC<DashboardProps> = ({ previewUrl }) => {
   };
 
   const columnDegreesForRadius = (cm: number) => {
-    const deg = ((1000 / 60) / (cm * 10)) * (180 / Math.PI);
+    const deg = (kLedPitchMm / (cm * 10)) * (180 / Math.PI);
     return Math.round(deg * 100) / 100;
   };
 

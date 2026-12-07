@@ -29,8 +29,8 @@
  *   at a constant angular width per column. A leash poi (swung on a
  *   tether) needs that: one image per revolution squashes the art.
  *   Auto pitch sets degreesPerColumn so the arc of one column at the
- *   spin radius equals the LED pitch (60 LEDs/m, 16.67 mm). At 60 cm
- *   that is 1.59 degrees. A manual degreesPerColumn overrides it.
+ *   spin radius equals the LED pitch (144 LEDs/m, 6.94 mm). At 60 cm
+ *   that is 0.66 degrees. A manual degreesPerColumn overrides it.
  *   Below the minimum rate, or with no chip, columnPeriodUs() returns 0
  *   and the sketch keeps the existing frameDelay millisecond gate.
  *
@@ -134,7 +134,7 @@ static const uint32_t GYRO_RETRY_PERIOD_MS = 5000;
 static const uint32_t GYRO_WAKE_SETTLE_MS = 100;
 static const uint32_t GYRO_STALE_MS = 250;
 
-// 60 LEDs/m. The number and the auto-pitch formula live in SpinGeometry.h.
+// 144 LEDs/m. The number and the auto-pitch formula live in SpinGeometry.h.
 static const float GYRO_LED_PITCH_MM = kSpinLedPitchMm;
 
 // Runtime defaults. EEPROM (sketch, address 32, magic 0xC6) overrides these.
@@ -226,9 +226,9 @@ private:
   bool m_syncEnabled = GYRO_SYNC_ENABLED_DEFAULT;
   bool m_autoPitch = GYRO_AUTO_PITCH_DEFAULT;
   uint8_t m_radiusCm = GYRO_RADIUS_CM_DEFAULT;
-  // 159 centidegrees is the auto pitch at 60 cm (1.59 deg). Kept equal
-  // so turning auto off starts from the same column angle.
-  uint16_t m_columnCentideg = 159;
+  // Same angle auto pitch computes at GYRO_RADIUS_CM_DEFAULT, so turning
+  // auto off starts from that column angle. 66 centidegrees at 60 cm.
+  uint16_t m_columnCentideg = columnCentidegForRadius(GYRO_RADIUS_CM_DEFAULT);
   uint16_t m_minRateDps = GYRO_MIN_RATE_DPS_DEFAULT;
   uint32_t m_wakeMs = 0;
   uint32_t m_lastSampleMs = 0;

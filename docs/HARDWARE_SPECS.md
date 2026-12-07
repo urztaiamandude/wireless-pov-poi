@@ -59,23 +59,23 @@ The PlatformIO environment is `esp32s3` in `firmware/esp32_firmware`. An origina
 
 ### Specification
 
-**Type:** APA102-C (Dotstar compatible)
-- **Count:** 32 LEDs
-- **Display:** 32 LEDs (LED 0-31)
-- **Level shifter:** two SN74AHCT1G125 single-gate buffers (data on Teensy pin 11, clock on pin 13), VCC 5 V, OE to GND
+**Type:** APA102 (Dotstar compatible), 144 LEDs/m, 5050
+- **Count:** two strips of 32 LEDs, back to back, shared data and clock
+- **Display:** firmware clocks 32 LEDs (LED 0-31). The back strip repeats that frame and reads as a horizontal mirror
+- **Level shifter:** two SN74AHCT1G125 single-gate buffers (data on Teensy pin 11, clock on pin 13), VCC 5 V, OE to GND. Keep the split to the two strips short
 - **Color order in the sketch:** `BGR`. Check a known red on first power-up.
 
 **Electrical:**
 - **Voltage:** 5V DC
 - **Current per LED:** ~60mA @ full white
-- **Total max current:** 32 × 60mA = 1.92A
-- **Typical current:** ~1A (mixed colors, <50% brightness)
+- **Total max current:** 64 × 60mA = 3.84A
+- **Typical current:** ~2A (mixed colors, <50% brightness)
 
 **Protocol:**
 - **Type:** SPI-like (2-wire)
 - **Clock:** Independent of data
-- **Speed:** Up to 20 MHz (we use ~1 MHz)
-- **Timing:** Not critical (unlike WS2812)
+- **Speed:** FastLED APA102 default is 6 MHz. 32 frames are 140 bytes, about 187 µs
+- **Timing:** A 0.66 degree column at 720 deg/s is about 917 µs, so the shift fits in the column
 
 **Advantages over WS2812:**
 - Clock signal = precise timing
@@ -84,8 +84,8 @@ The PlatformIO environment is `esp32s3` in `firmware/esp32_firmware`. An origina
 - Better for POV applications
 
 **Physical:**
-- **Pitch:** 16.7mm per LED (60 LEDs/meter)
-- **Total length:** 32 × 16.7mm = 534mm (~21 inches)
+- **Pitch:** 6.94mm per LED (144 LEDs/meter, 5050)
+- **Total length:** 32 / 144 m ≈ 222 mm per strip. Two strips.
 - **Width:** 10-12mm typical
 - **IP rating:** IP30 (non-weatherproof) to IP67 (silicone coating)
 
@@ -270,7 +270,7 @@ Common Ground        → APA102 GND
 |------|------|-----|-----------|
 | Teensy 4.1 | With headers | 1 | $30 |
 | ESP32-S3 N16R8 | DevKit | 1 | $10-15 |
-| APA102 Strip | 32 LEDs, 60/m | 1 | $15-20 |
+| APA102 Strip | 144/m, 5050, 32 LEDs | 2 | see [HARDWARE_BOM.md](HARDWARE_BOM.md) |
 | Power Supply | 5V 4A bench, or Pololu D24V50F5 for the pack | 1 | see [HARDWARE_BOM.md](HARDWARE_BOM.md) |
 | Wires | 22-24 AWG | Set | $5 |
 

@@ -9,6 +9,12 @@
  * column_seconds = degreesPerColumn / abs(degPerSec)
  * The column index wraps at the bitmap width, so the picture tiles.
  * Auto pitch: degrees = (ledPitchMm / radiusMm) * (180 / pi).
+ *
+ * kSpinLedPitchMm is 1000/144 mm (144 LEDs/m, 5050). At a 60 cm radius
+ * that is 0.663 degrees, stored as 66 centidegrees (0.66 deg), about
+ * 545 columns per revolution. The column index still wraps at the
+ * bitmap width. FastLED's APA102 default is 6 MHz, and 32 frames are
+ * about 187 µs, inside a 0.92 ms column at 720 deg/s.
  */
 
 #ifndef SPIN_GEOMETRY_H
@@ -16,7 +22,8 @@
 
 #include <stdint.h>
 
-static const float kSpinLedPitchMm = 1000.0f / 60.0f;
+// 144 LEDs/m. The only LED pitch. Teensy, ESP32, and the host test use this.
+static const float kSpinLedPitchMm = 1000.0f / 144.0f;
 static const uint16_t kSpinColumnCentidegMin = 20;
 static const uint16_t kSpinColumnCentidegMax = 1000;
 static const uint32_t kSpinColumnMinUs = 500;

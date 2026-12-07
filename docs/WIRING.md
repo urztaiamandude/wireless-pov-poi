@@ -1,6 +1,6 @@
 # Wiring Diagram
 
-Current build: two SN74AHCT1G125 buffers per poi, all 32 LEDs display, sacrificial count defaults to 0. Power and parts: [HARDWARE_BOM.md](HARDWARE_BOM.md). The [repository README](../README.md) wins if this page drifts.
+Current build: two SN74AHCT1G125 buffers per poi, two 32-LED APA102 strips (144/m, 5050) on the same data and clock, sacrificial count defaults to 0. Power and parts: [HARDWARE_BOM.md](HARDWARE_BOM.md). The [repository README](../README.md) wins if this page drifts.
 
 ## ESP32 Variant Compatibility
 
@@ -36,10 +36,10 @@ See [ESP32-S3 Compatibility Guide](ESP32_S3_COMPATIBILITY.md) for the module com
      │                               │
      │                               │
 ┌────▼──────────────┐         ┌─────▼──────────────┐
-│   TEENSY 4.1      │         │  APA102 LED STRIP  │
-│                   │         │     (32 LEDs)      │
-│  Pin 11 (MOSI) ──┼─►[AHCT]►│ DATA (DI)          │
-│  Pin 13 (SCK)  ──┼─►[AHCT]►│ CLOCK (CI)         │
+│   TEENSY 4.1      │         │  TWO APA102 STRIPS │
+│                   │         │  32 LEDs each,     │
+│  Pin 11 (MOSI) ──┼─►[AHCT]►│  DI tied together  │
+│  Pin 13 (SCK)  ──┼─►[AHCT]►│  CI tied together  │
 │  GND ────────────┼────────►│ GND                │
 │  VIN (5V) ───────┤         │ 5V ◄────[from PSU] │
 │                   │         └────────────────────┘
@@ -120,9 +120,9 @@ All variants use the same GPIO pins - **no wiring changes needed between variant
 
 | APA102 Pin | Function | Connects To | Notes |
 |------------|----------|-------------|-------|
-| DI (Data In) | Data Signal | Teensy Pin 11 | LED data input |
-| CI (Clock In) | Clock Signal | Teensy Pin 13 | LED clock input |
-| 5V | Power | 5V Power Supply | Direct from power supply |
+| DI (Data In) | Data Signal | Teensy Pin 11, both strips | Short split after the data buffer. Same 32 frames on both strips |
+| CI (Clock In) | Clock Signal | Teensy Pin 13, both strips | Short split after the clock buffer. Do not run a long stub to the second strip |
+| 5V | Power | 5V Power Supply | Direct from power supply. Both strips. Full white is about 3.84 A |
 | GND | Ground | Common Ground | Shared ground |
 
 ## Detailed Connection Instructions
@@ -132,7 +132,7 @@ All variants use the same GPIO pins - **no wiring changes needed between variant
 1. **Select Appropriate Power Supply**
    - Bring-up: 5 V regulated, 4 A
    - Portable: 3S LiPo into a Pololu D24V50F5 (see [HARDWARE_BOM.md](HARDWARE_BOM.md))
-   - 32 LEDs at full white: ~1.9 A, plus Teensy and ESP32-S3
+   - Two strips, 64 LEDs at full white: ~3.84 A, plus Teensy and ESP32-S3. The 4 A bench supply does not cover that. The D24V50F5 is 5 A. The INA219 reads to about 3.2 A and saturates above that.
    
 2. **Power Distribution**
    - Connect power supply GND to common ground rail
@@ -143,12 +143,13 @@ All variants use the same GPIO pins - **no wiring changes needed between variant
 
 1. **LED Control Pins**
    ```
-   Teensy Pin 11 → SN74AHCT1G125 A (data gate) → Y → APA102 DI
-   Teensy Pin 13 → SN74AHCT1G125 A (clock gate) → Y → APA102 CI
+   Teensy Pin 11 → SN74AHCT1G125 A (data gate) → Y → both strips' DI
+   Teensy Pin 13 → SN74AHCT1G125 A (clock gate) → Y → both strips' CI
    ```
    - Each gate: VCC = 5 V, OE = GND, GND common. SOT-23-5 pinout is in [HARDWARE_BOM.md](HARDWARE_BOM.md). Confirm pin 1 on your datasheet.
    - Keep the 3.3 V side and the 5 V side short
-   - All 32 LEDs display. Sacrificial-LED count defaults to 0 and stays configurable.
+   - Firmware clocks 32 LEDs. Both strips show that frame. Sacrificial-LED count defaults to 0 and stays configurable.
+   - Mount the strips back to back. The back side is a horizontal mirror, so text reads backwards. A separate data pin would be required to send the back strip a different frame.
 
 2. **Serial Communication to ESP32**
    ```
@@ -213,11 +214,12 @@ Common GND         → ESP32-S3 GND
 
 1. **Signal Connections**
    ```
-   APA102 DI ← SN74AHCT1G125 Y ← Teensy Pin 11 (MOSI)
-   APA102 CI ← SN74AHCT1G125 Y ← Teensy Pin 13 (SCK)
+   Both strips' DI ← SN74AHCT1G125 Y ← Teensy Pin 11 (MOSI)
+   Both strips' CI ← SN74AHCT1G125 Y ← Teensy Pin 13 (SCK)
    ```
    - Two single-gate buffers, VCC at 5 V, OE at GND, shift 3.3 V to 5 V
-   - All 32 LEDs (0-31) are display pixels with this buffer
+   - Keep the wires from each Y pin to the two strips short
+   - All 32 indexes (0-31) are display pixels. The second strip repeats them, mirrored when viewed from the back
    - A MOSFET shifter plus a dark sacrificial LED is a fallback only. Set sacrificial count to 1 in the web UI if you build that instead.
 
 2. **Power Connections**
@@ -405,7 +407,7 @@ GY-521 SCL → Teensy pin 19 (same net as INA219 SCL)
 GY-521 AD0 → GND   (address 0x68; AD0 high would be 0x69)
 ```
 
-Leave XDA, XCL, and INT open. The sketch programs the gyro for ±2000 deg/s, a 42 Hz digital low-pass, and a 100 Hz sample rate, then smooths in software. `GET /api/spin` is rev/s and RPM. Image columns follow that rate when speed sync is on and the spin is at least the minimum (default 180 deg/s). Each column keeps a fixed angle and the picture tiles around the circle. Auto pitch uses the spin radius (default 60 cm) and the 60 LEDs/m pitch, which is 1.59 degrees per column. Otherwise the frame-rate delay is unchanged. A missing chip is not a fault: WHO_AM_I must read 0x68, and anything else stays on the fixed delay.
+Leave XDA, XCL, and INT open. The sketch programs the gyro for ±2000 deg/s, a 42 Hz digital low-pass, and a 100 Hz sample rate, then smooths in software. `GET /api/spin` is rev/s and RPM. Image columns follow that rate when speed sync is on and the spin is at least the minimum (default 180 deg/s). Each column keeps a fixed angle and the picture tiles around the circle. Auto pitch uses the spin radius (default 60 cm) and the 144 LEDs/m pitch, which is 0.66 degrees per column. Otherwise the frame-rate delay is unchanged. A missing chip is not a fault: WHO_AM_I must read 0x68, and anything else stays on the fixed delay.
 
 ### D24V50F5 EN (low-voltage cutoff)
 
