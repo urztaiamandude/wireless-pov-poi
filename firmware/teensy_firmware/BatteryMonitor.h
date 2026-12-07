@@ -129,6 +129,9 @@ public:
   bool packPresent() const;
   float voltage() const { return m_haveSample ? m_voltageV : 0.0f; }
   float current() const { return m_haveSample ? m_currentA : 0.0f; }
+  // Shunt register is 10 µV per bit, signed. Millivolts are that value / 100.
+  // False when the chip is absent or a bus/current sample is in progress.
+  bool readShuntMillivolts(int16_t& milliVolts);
   float power() const { return m_haveSample ? (m_voltageV * m_currentA) : 0.0f; }
   float percent() const { return m_haveSample ? m_percent : 0.0f; }
   int runtimeMinutes() const;
@@ -421,6 +424,14 @@ inline bool BatteryMonitor::readRegister(uint8_t reg, uint16_t& value) {
   const uint16_t hi = (uint16_t)Wire.read();
   const uint16_t lo = (uint16_t)Wire.read();
   value = (hi << 8) | lo;
+  return true;
+}
+
+inline bool BatteryMonitor::readShuntMillivolts(int16_t& milliVolts) {
+  if (!m_present || m_step != StepIdle) return false;
+  uint16_t raw = 0;
+  if (!readRegister(INA219_REG_SHUNT_VOLT, raw)) return false;
+  milliVolts = (int16_t)((int16_t)raw / 100);
   return true;
 }
 

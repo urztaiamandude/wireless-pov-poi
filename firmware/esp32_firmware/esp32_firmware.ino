@@ -32,6 +32,7 @@
 #include "src/espnow_sync.h"
 #include "SpinGeometry.h"
 #include "LedPower.h"
+#include "SelfTestLogic.h"
 static_assert(180 <= MAX_BRIGHTNESS, "powersave brightness cap is under the LED budget");
 static_assert(80 <= MAX_BRIGHTNESS, "ultrasave brightness cap is under the LED budget");
 
@@ -47,6 +48,9 @@ void handleSetBatteryConfig();
 void handleSpin();
 void handleGetSpinConfig();
 void handleSetSpinConfig();
+void handleGetSelfTest();
+void handleRunSelfTest();
+void pollSelfTestUsb();
 void handleSetMode();
 void handleSetBrightness();
 void handleSetFrameRate();
@@ -313,6 +317,7 @@ void loop() {
   #endif
   
   server.handleClient();
+  pollSelfTestUsb();
 
   // ESP-NOW sync loop (heartbeats, time sync, peer timeouts)
   espNowSync.loop();
@@ -406,6 +411,8 @@ void setupWebServer() {
   server.on("/api/spin", HTTP_GET, handleSpin);
   server.on("/api/spin/config", HTTP_GET, handleGetSpinConfig);
   server.on("/api/spin/config", HTTP_POST, handleSetSpinConfig);
+  server.on("/api/selftest", HTTP_GET, handleGetSelfTest);
+  server.on("/api/selftest", HTTP_POST, handleRunSelfTest);
   server.on("/api/mode", HTTP_POST, handleSetMode);
   server.on("/api/brightness", HTTP_POST, handleSetBrightness);
   server.on("/api/framerate", HTTP_POST, handleSetFrameRate);
@@ -696,6 +703,13 @@ static const char rootPage[] PROGMEM = R"rawliteral(
                 <p id="spin-axis" style="font-size:11px;color:#64748b;margin-bottom:10px"></p>
                 <button class="btn btn-primary" onclick="saveSpinConfig()">Save spin settings</button>
                 <p id="spin-msg" style="font-size:12px;margin-top:8px;color:#94a3b8"></p>
+            </div>
+
+            <div class="card" id="selftest-card">
+                <div class="card-title"><span class="dot" style="background:#f59e0b"></span> Bring-up self-test</div>
+                <p style="color:#94a3b8;font-size:12px;margin-bottom:10px">Checks the I2C chips, the shunt, the gyro, a dim LED walk, the UART, and the SD card. It does not drive pin 2, and the walk stays at brightness 16.</p>
+                <button class="btn btn-primary" id="selftest-btn" onclick="runSelfTest()">Run self-test</button>
+                <pre id="selftest-out" style="margin-top:10px;white-space:pre-wrap;font-size:11px;color:#e2e8f0;font-family:ui-monospace,monospace">Not run.</pre>
             </div>
 
             <!-- LED Preview -->
@@ -2120,6 +2134,39 @@ static const char rootPage[] PROGMEM = R"rawliteral(
             if(axis) axis.textContent='Gyro axis '+c.axis+' (index '+c.axisIndex+'), full scale ±'+c.fullScaleDps+' deg/s. LED pitch '+pitch+' mm. The image repeats; it is not stretched around the circle.';
         }catch(e){}
     }
+    function showSelfTest(body){
+        const out=document.getElementById('selftest-out');
+        if(!out) return;
+        if(body&&Array.isArray(body.lines)&&body.lines.length){
+            out.textContent=body.lines.join('\n');
+            out.style.color=body.pass?'#4ade80':'#f87171';
+        }else if(body&&body.error){
+            out.textContent=body.error;
+            out.style.color='#f87171';
+        }else{
+            out.textContent='Not run.';
+            out.style.color='#e2e8f0';
+        }
+    }
+    async function loadSelfTest(){
+        try{
+            const res=await fetch('/api/selftest');
+            showSelfTest(await res.json());
+        }catch(e){}
+    }
+    async function runSelfTest(){
+        const btn=document.getElementById('selftest-btn');
+        const out=document.getElementById('selftest-out');
+        if(btn) btn.disabled=true;
+        if(out){out.textContent='Running...';out.style.color='#e2e8f0';}
+        try{
+            const res=await fetch('/api/selftest',{method:'POST'});
+            showSelfTest(await res.json());
+        }catch(e){
+            if(out){out.textContent='No reply from the poi.';out.style.color='#f87171';}
+        }
+        if(btn) btn.disabled=false;
+    }
     async function saveSpinConfig(){
         const radius=Math.round(Number(document.getElementById('spin-radius').value));
         const deg=Number(document.getElementById('spin-deg').value);
@@ -2151,6 +2198,7 @@ static const char rootPage[] PROGMEM = R"rawliteral(
     setInterval(updateBattery,2000);
     updateSpin();
     loadSpinConfig();
+    loadSelfTest();
     setInterval(updateSpin,2000);
     updateSDStatus();refreshSDList();
     setInterval(updateSDStatus,5000);
@@ -3112,6 +3160,127 @@ bool readTeensyResponse(uint8_t expectedMarker, uint8_t* buffer, size_t maxLen, 
     }
   }
   return false;
+}
+
+SelfTestReport g_selfTestReport;
+bool g_selfTestRan = false;
+
+static String selfTestJson(bool ran) {
+  if (!ran) {
+    return "{\"ran\":false,\"running\":false,\"pass\":null,\"buckDriven\":false,\"lines\":[]}";
+  }
+  const SelfTestReport& report = g_selfTestReport;
+  char lines[700];
+  formatSelfTestLines(report, lines, sizeof(lines));
+  String json = "{\"ran\":true,\"running\":";
+  json += report.running ? "true" : "false";
+  json += ",\"pass\":";
+  if (report.running) json += "null";
+  else json += selfTestPassed(report) ? "true" : "false";
+  json += ",\"token\":";
+  json += report.token;
+  json += ",\"buckDriven\":";
+  json += report.buckDriven ? "true" : "false";
+  json += ",\"cutoffVolts\":";
+  json += String(report.cutoffCentiVolts / 100.0f, 2);
+  json += ",\"cutoffEnabled\":";
+  json += report.cutoffEnabled ? "true" : "false";
+  json += ",\"cutoffLatched\":";
+  json += report.cutoffLatched ? "true" : "false";
+  json += ",\"brightness\":";
+  json += report.ledBrightness;
+  json += ",\"whoAmI\":";
+  json += report.whoAmI;
+  json += ",\"busVolts\":";
+  json += String(report.busCentiVolts / 100.0f, 2);
+  json += ",\"currentMa\":";
+  json += report.currentMa;
+  json += ",\"shuntMv\":";
+  json += report.shuntMv;
+  json += ",\"gyroZDps\":";
+  json += String(report.gyroZDps10 / 10.0f, 1);
+  json += ",\"lines\":[";
+  bool first = true;
+  const char* cursor = lines;
+  while (*cursor) {
+    const char* nl = strchr(cursor, '\n');
+    const int count = nl ? (int)(nl - cursor) : (int)strlen(cursor);
+    if (count > 0) {
+      if (!first) json += ",";
+      first = false;
+      json += "\"";
+      for (int i = 0; i < count; i++) json += cursor[i];
+      json += "\"";
+    }
+    if (!nl) break;
+    cursor = nl + 1;
+  }
+  json += "]}";
+  return json;
+}
+
+static bool runSelfTestBlocking(uint8_t token) {
+  sendTeensyCommand(kSelfTestCommand, 1);
+  TEENSY_SERIAL.write(token);
+  TEENSY_SERIAL.write(0xFE);
+  const unsigned long start = millis();
+  while (millis() - start < 8000) {
+    uint8_t buffer[40];
+    size_t bytesRead = 0;
+    if (!readTeensyResponse(kSelfTestMarker, buffer, sizeof(buffer), bytesRead, 400, 1 + kSelfTestPayloadBytes)) {
+      continue;
+    }
+    if (bytesRead < (size_t)(1 + kSelfTestPayloadBytes) || buffer[0] != kSelfTestPayloadBytes) continue;
+    if (!decodeSelfTestReport(buffer + 1, kSelfTestPayloadBytes, g_selfTestReport)) continue;
+    g_selfTestRan = true;
+    if (!g_selfTestReport.running) {
+      if (g_selfTestReport.token != token) g_selfTestReport.uart = kSelfTestFail;
+      return true;
+    }
+  }
+  return false;
+}
+
+void handleGetSelfTest() {
+  server.send(200, "application/json", selfTestJson(g_selfTestRan));
+}
+
+void handleRunSelfTest() {
+  uint8_t token = (uint8_t)(millis() & 0xFF);
+  if (token == 0) token = 1;
+  if (!runSelfTestBlocking(token)) {
+    server.send(504, "application/json", "{\"ran\":false,\"running\":false,\"pass\":false,\"error\":\"no self-test result from the Teensy\",\"lines\":[]}");
+    return;
+  }
+  char lines[700];
+  formatSelfTestLines(g_selfTestReport, lines, sizeof(lines));
+  Serial.print(lines);
+  server.send(200, "application/json", selfTestJson(true));
+}
+
+void pollSelfTestUsb() {
+  static char line[16];
+  static uint8_t length = 0;
+  while (Serial.available() > 0) {
+    const char c = (char)Serial.read();
+    if (c == '\n' || c == '\r') {
+      line[length] = 0;
+      if (strcmp(line, "selftest") == 0) {
+        uint8_t token = (uint8_t)(millis() & 0xFF);
+        if (token == 0) token = 1;
+        if (!runSelfTestBlocking(token)) {
+          Serial.println("SELFTEST FAIL no reply from the Teensy");
+        } else {
+          char lines[700];
+          formatSelfTestLines(g_selfTestReport, lines, sizeof(lines));
+          Serial.print(lines);
+        }
+      }
+      length = 0;
+    } else if (length + 1 < sizeof(line)) {
+      line[length++] = c;
+    }
+  }
 }
 
 void handleSDList() {

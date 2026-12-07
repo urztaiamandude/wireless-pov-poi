@@ -58,6 +58,8 @@ The Teensy is the only chip wired to the LEDs. `POST /api/brightness` clamps to 
 
 The Teensy↔ESP32 link is a **binary** frame: `0xFF`, command, length, payload, `0xFE`. It is not newline-terminated text. Command bytes and the HTTP API are in [docs/PROTOCOLS.md](docs/PROTOCOLS.md) and [docs/API.md](docs/API.md).
 
+`POST /api/selftest` runs the bring-up checks. `GET /api/selftest` returns the last result. A USB serial line `selftest` on either board starts the same run. The firmware defines no button pin, so the test does not start from a held button. The run never drives Teensy pin 2 and the LED walk stays at brightness 16, under the cap of 199.
+
 ## Two control UIs, one API
 
 Keep both. They call the same ESP32 REST API.

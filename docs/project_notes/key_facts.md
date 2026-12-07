@@ -60,6 +60,7 @@ Leash poi. The rotation center is the performer's hand, not LED 0 and not the mi
 | Frame rate | `POST /api/framerate` stores a `uint16` and does not clamp to 10–1000. Power modes set 1000, 60, 30, or 15. A 2-byte FPS of 0 is ignored by the Teensy |
 | Pack monitor | 1300 mAh 3S. Shunt assumption 0.1 Ω, cal 4096, 100 µA/bit. Warn 10.5 V (brightness cap 80). Critical 9.6 V (cap 32, 120 ms blink / 2 s). Cutoff 9.0 V for 3 s, then pin 2 holds EN low. A bus voltage under 6 V is not treated as a pack. UART `0x11`/`0xBE`, limits `0x12`/`0xB1` and `0x13`. EEPROM magic `0xB1` at address 16. `GET /api/battery` and `GET`/`POST /api/battery/config` |
 | Spin sensor | GY-521 MPU-6050, address 0x68, AD0 low, VCC 3.3 V. Gyro ±2000 deg/s (16.4 LSB/deg/s), DLPF 42 Hz, sample 100 Hz, smoother alpha 0.2. Axis Z (`GYRO_SPIN_AXIS` 2) when the PCB is parallel to the spin plane. Speed sync default on. Images tile at degrees per column (auto from radius, default 60 cm → 0.66 deg). LED pitch `GYRO_LED_PITCH_MM` is 1000/144 mm. Minimum 180 deg/s. Column period clamped 500–50000 µs. UART `0x14`/`0xBF`, settings `0x15`/`0xB2` and `0x16`. EEPROM magic `0xC6` at address 32. `GET /api/spin` and `GET`/`POST /api/spin/config` |
+| Self-test | USB line `selftest`, or `POST /api/selftest` (UART `0x17`, reply `0xB4`). `GET /api/selftest` is the last result. LED walk brightness is 16. The run does not drive pin 2. No button pin is defined. |
 | Image slots | Teensy array `MAX_IMAGES` 200. ESP32 upload, SD load slot, and sequence image indexes are 0–127. Web uploads use 5–127 |
 
 ---
