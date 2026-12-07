@@ -132,6 +132,9 @@ const Dashboard: React.FC<DashboardProps> = ({ previewUrl }) => {
   const [packCutoffEnabled, setPackCutoffEnabled] = useState(true);
   const [packConfigMessage, setPackConfigMessage] = useState('');
   const [packConfigError, setPackConfigError] = useState(false);
+  const [selfTestLines, setSelfTestLines] = useState<string[]>([]);
+  const [selfTestPass, setSelfTestPass] = useState<boolean | null>(null);
+  const [selfTestBusy, setSelfTestBusy] = useState(false);
   const [spin, setSpin] = useState<{
     present: boolean;
     sample: boolean;
@@ -419,6 +422,45 @@ const Dashboard: React.FC<DashboardProps> = ({ previewUrl }) => {
       setSpinConfigMessage('No reply from the poi.');
     }
   };
+
+  const runSelfTest = async () => {
+    setSelfTestBusy(true);
+    try {
+      const res = await fetch(`${getDeviceBase()}/api/selftest`, {
+        method: 'POST',
+        signal: AbortSignal.timeout(12000),
+      });
+      const body = await res.json().catch(() => ({}));
+      const lines = Array.isArray(body.lines)
+        ? body.lines.filter((line: unknown): line is string => typeof line === 'string')
+        : [];
+      if (lines.length === 0 && typeof body.error === 'string') lines.push(body.error);
+      setSelfTestLines(lines);
+      setSelfTestPass(typeof body.pass === 'boolean' ? body.pass : false);
+    } catch {
+      setSelfTestLines(['No reply from the poi.']);
+      setSelfTestPass(false);
+    }
+    setSelfTestBusy(false);
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch(`${getDeviceBase()}/api/selftest`, { signal: AbortSignal.timeout(2000) });
+        const body = await res.json();
+        if (cancelled || !body || !Array.isArray(body.lines) || body.lines.length === 0) return;
+        setSelfTestLines(body.lines.filter((line: unknown): line is string => typeof line === 'string'));
+        setSelfTestPass(typeof body.pass === 'boolean' ? body.pass : null);
+      } catch {
+        // The card stays on "Not run" when the poi is offline.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // SD Card polling
   const refreshSdFiles = useCallback(async () => {
@@ -1103,6 +1145,27 @@ const Dashboard: React.FC<DashboardProps> = ({ previewUrl }) => {
             {spinConfigMessage && (
               <p className={`text-xs ${spinConfigError ? 'text-rose-300' : 'text-emerald-300'}`}>{spinConfigMessage}</p>
             )}
+          </div>
+
+          <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-4 space-y-2">
+            <div className="text-[9px] font-black text-slate-500 uppercase tracking-widest flex items-center gap-2">
+              <Activity size={12} className="text-amber-400" />
+              Bring-up self-test
+            </div>
+            <p className="text-[10px] text-slate-500">
+              Checks the I2C chips, the shunt, the gyro, a dim LED walk, the UART, and the SD card. It does not drive pin 2, and the walk stays at brightness 16.
+            </p>
+            <button
+              type="button"
+              onClick={runSelfTest}
+              disabled={selfTestBusy}
+              className="w-full py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-white disabled:opacity-60"
+            >
+              {selfTestBusy ? 'Running self-test' : 'Run self-test'}
+            </button>
+            <pre className={`text-[11px] font-mono whitespace-pre-wrap ${selfTestPass === true ? 'text-emerald-300' : selfTestPass === false ? 'text-rose-300' : 'text-slate-300'}`}>
+              {selfTestLines.length ? selfTestLines.join('\n') : 'Not run.'}
+            </pre>
           </div>
 
           {/* Power Mode Card */}

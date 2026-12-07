@@ -77,6 +77,8 @@ Image slots the ESP32 will assign, load, or put in a sequence are **0–127**. T
 | GET | `/api/spin` |
 | GET | `/api/spin/config` |
 | POST | `/api/spin/config` |
+| GET | `/api/selftest` |
+| POST | `/api/selftest` |
 | POST | `/api/mode` |
 | POST | `/api/brightness` |
 | POST | `/api/framerate` |
@@ -259,6 +261,40 @@ No body. The ESP32 sends UART `0x15`. If the Teensy does not answer, the body is
 All five fields are required. `radiusCm` is 10 to 150. `degreesPerColumn` is 0.2 to 10. `minRateDegPerSec` is 30 to 1500. `syncEnabled` and `autoPitch` are booleans. A bad body is **400** with `error`. The ESP32 checks first, then the Teensy checks again on UART `0x16`. Success is **200** and the same shape as GET. Degrees are rounded to 0.01. When `autoPitch` is true the returned `degreesPerColumn` is the radius-derived pitch, and the posted manual pitch is stored for when auto is turned off. The Teensy writes them to EEPROM at address 32 (magic `0xC6`, version 2). A magic `0xC5` record is ignored. The axis is not in the body.
 
 Column time, while `tracking` is true, is `degreesPerColumn / abs(degPerSec)` seconds, clamped to 500–50000 µs. Image width is not part of that time. The column index wraps, so the bitmap repeats. Patterns, live frames, and the retro strobe do not use it.
+
+## GET `/api/selftest`
+
+No body. Returns the last bring-up result, or `ran: false` and `pass: null` before the first run. HTTP status is **200**.
+
+```json
+{
+  "ran": true,
+  "running": false,
+  "pass": true,
+  "token": 42,
+  "buckDriven": false,
+  "cutoffVolts": 9.0,
+  "cutoffEnabled": true,
+  "cutoffLatched": false,
+  "brightness": 16,
+  "whoAmI": 104,
+  "busVolts": 11.82,
+  "currentMa": 460,
+  "shuntMv": 46,
+  "gyroZDps": 1.2,
+  "lines": ["SELFTEST DONE PASS"]
+}
+```
+
+`lines` is the same PASS/FAIL text the Teensy prints on its USB serial. `buckDriven` is true only if the self-test itself drove Teensy pin 2, which fails the run. The cutoff fields are the live config. A latched cutoff is reported and is not cleared.
+
+There is no button pin in the firmware, so a held button does not start this test.
+
+## POST `/api/selftest`
+
+No body. The ESP32 sends UART `0x17` with a one-byte token and waits for the Teensy reply `0xB4`. The LED walk takes about two seconds. The HTTP call waits up to 8 seconds. The body is the same shape as GET. **504** means the Teensy sent no finished report. The walk uses brightness 16 and does not raise `MAX_BRIGHTNESS`. The handler does not drive pin 2.
+
+USB serial on either board accepts a line `selftest`. On the ESP32 that line sends the same UART command. On the Teensy it runs the steps locally, and the UART step fails until an ESP32 ping arrives.
 
 ## POST `/api/mode`
 

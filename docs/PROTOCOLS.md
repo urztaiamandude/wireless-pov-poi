@@ -37,7 +37,7 @@ Image upload layout, from `receiveImage()`:
 | `0x03` | Upload pattern | pattern body |
 | `0x04` | Upload sequence | sequence body |
 | `0x05` | Live frame | RGB for the current display height |
-| `0x06` | Brightness | 0–255 |
+| `0x06` | Brightness | One byte. Both sides clamp it to `MAX_BRIGHTNESS` (199). |
 | `0x07` | Frame rate | uint16 FPS, big-endian. A 1-byte payload is a legacy delay in milliseconds. |
 | `0x08` | Sync time offset | int32 milliseconds, big-endian |
 | `0x09` | LED config | physical LED count, sacrificial count |
@@ -50,6 +50,7 @@ Image upload layout, from `receiveImage()`:
 | `0x14` | Spin rate | none. Reply is `0xFF 0xBF` then 8 bytes then `0xFE` |
 | `0x15` | Spin settings | none. Reply is `0xFF 0xB2` then 8 bytes then `0xFE` |
 | `0x16` | Set spin settings | 7 bytes: sync enabled (0 or 1), auto pitch (0 or 1), radius cm, column pitch uint16 centidegrees big-endian, minimum rate in deg/s uint16 big-endian. Ack `0xAA` on success, `0xFF 0xAB 0x16 0xFE` on reject |
+| `0x17` | Bring-up self-test | One token byte. The token may be `0xFE`, so the frame is sized by `LEN`, same as `0x16`. No `0xAA` ack. The Teensy answers with `0xB4` reports while the run is going and one more when it finishes. |
 | `0x20` | Save image to SD | filename length, filename, image slot |
 | `0x21` | List SD images | none |
 | `0x22` | Delete SD image | filename |
@@ -58,6 +59,32 @@ Image upload layout, from `receiveImage()`:
 | `0x30` | Pattern preset | subcommand, then a name for save, load, and delete |
 
 `0x20`–`0x30` are compiled in because `SD_SUPPORT` is defined. SD paths are `/poi_images/*.pov` and `/poi_patterns/*.pat`.
+
+`0x17` does not send `0xAA`. The reply is `0xFF 0xB4 24` then 24 bytes then `0xFE`. The length byte is required because the token and the signed readings can be `0xFE`.
+
+| Offset | Field |
+|---|---|
+| 0 | `1` while the run is still going, `0` when it is finished |
+| 1 | `0` still running, `1` pass, `2` fail |
+| 2 | INA219 `0x40`: `0` not run, `1` found, `2` missing |
+| 3 | GY-521 `0x68`, same codes |
+| 4 | INA219 reading: `0` not run, `1` pass, `2` fail |
+| 5–6 | Bus voltage, int16 centivolts, big-endian |
+| 7–8 | Current, int16 milliamps, big-endian |
+| 9–10 | Shunt, int16 millivolts, big-endian |
+| 11 | WHO_AM_I byte, or `0` if the read failed |
+| 12 | Gyro step: `0` not run, `1` pass, `2` fail |
+| 13–14 | Gyro Z, int16 tenths of a degree per second, big-endian |
+| 15 | LED step, same codes. Pass means the 32-LED walk and the red/green/blue hold finished |
+| 16 | Brightness used for that walk. The sketch uses 16 |
+| 17 | UART step. Pass means this report is the echo of an `0x17` token |
+| 18 | SD step. Pass means the root directory opened |
+| 19–20 | Cutoff voltage, uint16 centivolts, big-endian |
+| 21 | Bit 0 cutoff enabled, bit 1 cutoff latched |
+| 22 | `1` if the self-test drove pin 2. The runner writes `0`. A `1` fails the run |
+| 23 | Token from the `0x17` payload |
+
+A pass needs every step code to be `1`, `buckDriven` at byte 22 to be `0`, and the brightness byte to be at or under 199. The INA219 step passes when the bus is from 0.50 V to 26.00 V, the current is within ±3200 mA, and the shunt is within ±320 mV. WHO_AM_I must be `0x68`. A gyro Z of 0 still passes. The self-test does not call `pinMode` or `digitalWrite` on pin 2.
 
 `0x11` does not send the `0xAA` ack. The Teensy answers with one framed report:
 
@@ -147,6 +174,8 @@ HTTP is the API both UIs use. The endpoint list in the firmware is the authority
 `GET /api/battery` asks the Teensy for command `0x11` and returns JSON (`present`, `pack`, `voltage`, `current`, `power`, `percent`, `runtimeMinutes`, `low`, `critical`, `cutoffPending`, `cutoffLatched`, `shuntOhms`, `buckEnPin`). `GET /api/battery/config` returns the stored warn, critical, and cutoff voltages, `cutoffEnabled`, and `capacityMah`. `POST /api/battery/config` writes them. The shunt stays 0.1 Ω in firmware. The cutoff can switch the buck off.
 
 `GET /api/spin` asks for command `0x14` and returns `present`, `sample`, `syncEnabled`, `tracking`, `axis`, `axisIndex`, `degPerSec`, `rpm`, `revPerSec`, and `fullScaleDps`. `GET` and `POST /api/spin/config` carry `syncEnabled`, `autoPitch`, `radiusCm`, `degreesPerColumn`, and `minRateDegPerSec`. The axis and the LED pitch stay compile-time constants.
+
+`POST /api/selftest` sends `0x17` and waits for a finished `0xB4` report. `GET /api/selftest` returns the last one. The walk brightness is 16. The run does not drive Teensy pin 2.
 
 ## BLE
 

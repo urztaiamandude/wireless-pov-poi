@@ -17,6 +17,14 @@ let state = {
   sdCardPresent: false
 };
 
+let selfTest = {
+  ran: false,
+  running: false,
+  pass: null,
+  buckDriven: false,
+  lines: []
+};
+
 let batteryConfig = {
   warnVoltage: 10.5,
   criticalVoltage: 9.6,
@@ -127,6 +135,38 @@ const routes = {
       fromTeensy: true
     };
     jsonResponse(res, 200, batteryConfig);
+  },
+  'GET /api/selftest': (req, res) => {
+    jsonResponse(res, 200, selfTest);
+  },
+  'POST /api/selftest': (req, res) => {
+    selfTest = {
+      ran: true,
+      running: false,
+      pass: true,
+      token: 42,
+      buckDriven: false,
+      cutoffVolts: 9.0,
+      cutoffEnabled: true,
+      cutoffLatched: false,
+      brightness: 16,
+      whoAmI: 104,
+      busVolts: 11.82,
+      currentMa: 460,
+      shuntMv: 46,
+      gyroZDps: 1.2,
+      lines: [
+        'SELFTEST i2c PASS 0x40 found, 0x68 found',
+        'SELFTEST ina PASS 11.82 V, 460 mA, shunt 46 mV',
+        'SELFTEST gyro PASS WHO_AM_I 0x68, Z 1.2 deg/s',
+        'SELFTEST led PASS walk 32 then RGB at brightness 16',
+        'SELFTEST uart PASS echoed token 42',
+        'SELFTEST sd PASS directory read',
+        'SELFTEST buck PASS self-test did not drive pin 2, cutoff 9.00 V, cutoff enabled, not latched',
+        'SELFTEST DONE PASS'
+      ]
+    };
+    jsonResponse(res, 200, selfTest);
   },
   'GET /api/spin': (req, res) => {
     jsonResponse(res, 200, {

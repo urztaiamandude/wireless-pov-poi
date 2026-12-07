@@ -296,6 +296,8 @@ void applyBatteryBrightness() {
   FastLED.setBrightness(applied);
 }
 
+#include "SelfTestRunner.h"
+
 bool batteryBlinkDark() {
   if (!g_battery.isCritical()) return false;
   return (millis() % kCriticalBlinkPeriodMs) < kCriticalBlinkDarkMs;
@@ -672,12 +674,22 @@ void setup() {
 void loop() {
   // Process serial commands from ESP32
   processSerialCommands();
+  g_selfTest.pollUsb();
 
   // One INA219 register per call, about once a second. Skipped work is a
   // couple of microseconds. A missing chip retries every 5 s.
   g_battery.poll(millis());
+  // The self-test ticks before the cutoff return so a latched pack can
+  // still finish the report. The runner never drives BUCK_EN_PIN.
+  if (g_selfTest.running()) {
+    g_selfTest.tick(millis());
+  }
   if (g_battery.cutoffLatched()) {
     holdBuckCutoff();
+    return;
+  }
+  if (g_selfTest.running()) {
+    g_spin.poll(millis(), g_battery.i2cBusy());
     return;
   }
   applyBatteryBrightness();
@@ -1002,9 +1014,10 @@ void processSerialCommands() {
     }
 
     // 0x16 carries centidegrees and a rate. Either low byte can be 0xFE
-    // (2.54 deg, or 254 deg/s). The length byte sizes the frame, and 0xFE
-    // is only the trailer after that many payload bytes.
-    if (cmdBufferIndex >= 3 && cmdBuffer[1] == 0x16) {
+    // (2.54 deg, or 254 deg/s). 0x17's token can be 0xFE too. The length
+    // byte sizes those frames, and 0xFE is only the trailer after that
+    // many payload bytes.
+    if (cmdBufferIndex >= 3 && (cmdBuffer[1] == 0x16 || cmdBuffer[1] == 0x17)) {
       const uint16_t frameLen = (uint16_t)cmdBuffer[2] + 4;
       if (frameLen < 4 || frameLen > CMD_BUFFER_SIZE) {
         cmdBufferIndex = 0;
@@ -1209,6 +1222,10 @@ void parseCommand() {
 
     case 0x15:  // Spin settings
       sendSpinConfig();
+      break;
+
+    case 0x17:  // Bring-up self-test. Payload is one token byte. No 0xAA ack.
+      g_selfTest.start(dataLen >= 1 ? cmdBuffer[3] : 0, true);
       break;
 
     case 0x16:  // Set spin settings: enabled, auto, radius, centideg BE, min rate BE

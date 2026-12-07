@@ -292,3 +292,18 @@ The axis, bus, filter, minimum rate, and fixed-timing fallback below still stand
 **Consequences**: A request for 255 is stored and shown as 199. The limiter can still dim a bright frame further. The 4 A bench supply covers one poi at the cap.
 
 ---
+
+### ADR-020: Bring-up self-test does not touch the buck enable pin
+
+**Date**: 2026-12-07
+**Status**: Active
+
+**Context**: The breadboard build needs a repeatable check of the I2C chips, the INA219, the GY-521, the 32-LED walk, the UART, and the SD socket. `BUCK_EN_PIN` is Teensy pin 2. The only legal drive is the latched cutoff, which pulls that pin low. No sketch pin is a button.
+
+**Decision**: USB serial `selftest` on the Teensy or the ESP32 starts the run. `POST /api/selftest` sends UART `0x17` with a one-byte token. The Teensy replies with marker `0xB4` and 24 payload bytes, sized by the length byte because the token can be `0xFE`. `GET /api/selftest` returns the last report. The LED walk and the red/green/blue hold use brightness 16, and the existing FastLED power limit stays in place. The self-test code never calls `pinMode` or `digitalWrite` on pin 2. A report with `buckDriven` set fails. There is no held-button trigger.
+
+**Alternatives**: Pick an unused Teensy pin and call it a boot button. Rejected: that would be a new hardware assignment, and the pins the sketch already names are in use. Drive pin 2 high to "prove" the regulator is on. Rejected: EN sits at pack voltage through the module's 100 kΩ pull-up.
+
+**Consequences**: A cutoff that latches during the run still uses the existing cutoff path, which is not the self-test. The UART step passes only when the ESP32's token comes back. A Teensy-only USB start reports the UART step as no ping.
+
+---
