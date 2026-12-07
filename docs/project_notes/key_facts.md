@@ -20,7 +20,7 @@ Leash poi. The rotation center is the performer's hand, not LED 0 and not the mi
 | Level shift | 2× SN74AHCT1G125, VCC 5 V, OE to GND |
 | PSRAM | Required, 2× 8 MB. Firmware halts without it |
 | Color order | `COLOR_ORDER BGR` in the Teensy sketch. Verify on first power-up |
-| Bring-up power | 5 V 4 A bench. Full white is about 3.84 A of LEDs, so the bench supply is not for both strips at full white. The INA219 0.1 Ω shunt reads to about 3.2 A and saturates above that. |
+| Bring-up power | 5 V 4 A bench. Uncapped full white is 3.84 A. The brightness cap keeps that case at 2996 mA, under the supply and under the INA219 0.1 Ω full scale of about 3.2 A. |
 | Portable power | 3S 1300 mAh XT60, no BMS, Pololu D24V50F5, INA219 in the handle, 10 A switch |
 | Storage | microSD in the Teensy 4.1 SDIO slot. Optional male-to-female flex ribbon, 15 cm or shorter |
 
@@ -56,7 +56,7 @@ Leash poi. The rotation center is the performer's hand, not LED 0 and not the mi
 | AP SSID | `POV-POI-WiFi` |
 | AP IP | `192.168.4.1` (mDNS is `povpoi-<id>.local`, not `povpoi.local`) |
 | Baud rate (Teensy ↔ ESP32) | 115200 |
-| Brightness | Raw byte on `POST /api/brightness` (no 0–255 clamp; values wrap). `powersave` can cap at 180 and `ultrasave` at 80 |
+| Brightness | `MAX_BRIGHTNESS` 199 (`LedPower.h`). Full white at 199 is 2996 mA for 64 LEDs. `POST /api/brightness` clamps to that. `powersave` can cap at 180 and `ultrasave` at 80. FastLED budget is 1500 mA because it counts 32 frames and two strips draw them |
 | Frame rate | `POST /api/framerate` stores a `uint16` and does not clamp to 10–1000. Power modes set 1000, 60, 30, or 15. A 2-byte FPS of 0 is ignored by the Teensy |
 | Pack monitor | 1300 mAh 3S. Shunt assumption 0.1 Ω, cal 4096, 100 µA/bit. Warn 10.5 V (brightness cap 80). Critical 9.6 V (cap 32, 120 ms blink / 2 s). Cutoff 9.0 V for 3 s, then pin 2 holds EN low. A bus voltage under 6 V is not treated as a pack. UART `0x11`/`0xBE`, limits `0x12`/`0xB1` and `0x13`. EEPROM magic `0xB1` at address 16. `GET /api/battery` and `GET`/`POST /api/battery/config` |
 | Spin sensor | GY-521 MPU-6050, address 0x68, AD0 low, VCC 3.3 V. Gyro ±2000 deg/s (16.4 LSB/deg/s), DLPF 42 Hz, sample 100 Hz, smoother alpha 0.2. Axis Z (`GYRO_SPIN_AXIS` 2) when the PCB is parallel to the spin plane. Speed sync default on. Images tile at degrees per column (auto from radius, default 60 cm → 0.66 deg). LED pitch `GYRO_LED_PITCH_MM` is 1000/144 mm. Minimum 180 deg/s. Column period clamped 500–50000 µs. UART `0x14`/`0xBF`, settings `0x15`/`0xB2` and `0x16`. EEPROM magic `0xC6` at address 32. `GET /api/spin` and `GET`/`POST /api/spin/config` |

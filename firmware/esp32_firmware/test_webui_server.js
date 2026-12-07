@@ -184,7 +184,8 @@ const routes = {
   },
   'POST /api/brightness': (req, res, body) => {
     const d = parseJsonBody(body);
-    if (d.brightness !== undefined) state.brightness = Math.min(255, Math.max(0, d.brightness));
+    // Matches MAX_BRIGHTNESS in LedPower.h.
+    if (d.brightness !== undefined) state.brightness = Math.min(199, Math.max(0, d.brightness));
     jsonResponse(res, 200, { status: 'ok' });
   },
   'POST /api/framerate': (req, res, body) => {

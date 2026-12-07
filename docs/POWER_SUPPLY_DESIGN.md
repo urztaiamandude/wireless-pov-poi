@@ -2,7 +2,7 @@
 
 ## Current plan (this is the build)
 
-Bring-up: a **5 V, 4 A** bench supply on the 5 V rail (Teensy VIN, ESP32-S3 5 V, APA102 5 V, common ground). Two 32-LED strips at full white are 64 × 60 mA = 3.84 A before the boards, so the 4 A bench supply is not enough for full white. The Pololu D24V50F5 is 5 A and covers the LEDs plus the boards. The INA219 0.1 Ω shunt reads to about 3.2 A, so a full-white current reading saturates. On a 1300 mAh pack, full white is on the order of half an hour to an hour, not the multi-hour figures in the older tables below.
+Bring-up: a **5 V, 4 A** bench supply on the 5 V rail (Teensy VIN, ESP32-S3 5 V, APA102 5 V, common ground). Two 32-LED strips at brightness 255, all white, are 64 × 60 mA = 3.84 A before the boards. The firmware does not allow that. `MAX_BRIGHTNESS` is 199, and 3840 × 199 / 255 = 2996 mA. `LED_MAX_CURRENT_MA` is 3000. FastLED's limiter is called as `setMaxPowerInVoltsAndMilliamps(5, 1500)`: it only sees the 32 frames it clocks, and both strips draw that frame, so the budget it is given is half of 3000 mA. Its APA102 model is 20 mA per channel (100 mW at 5 V) plus 1 mA dark, not the library default of 16/11/15 mA. The Teensy baseline FastLED holds back is about 100 mA, so the LED share lands a little under 3000 mA. That stays under the 4 A bench supply and under the INA219 0.1 Ω full scale of about 3.2 A. The Pololu D24V50F5 is 5 A. On a 1300 mAh pack, the older tables below are not the current estimate.
 
 Portable, per poi:
 

@@ -38,6 +38,7 @@ Current issue tracker aligned to the present repository structure.
 - 2026-12-06: DOCS — Lock the leash-poi spin geometry into the agent rules. The hand is the center, not LED 0. ADR-017.
 - 2026-12-06: FEATURE — microSD male-to-female flex ribbon, 15 cm or shorter, so the card can be swapped without opening the handle. ADR-015.
 - 2026-12-06: HARDWARE — APA102 strips are 144 LEDs/m, two 32-LED segments back to back on one data/clock pair. Auto pitch at 60 cm is 0.66 deg. Full white is about 3.84 A. ADR-018.
+- 2026-12-07: FIRMWARE — Brightness cap 199 and FastLED budget 1500 mA so 64 LEDs at full white stay at 2996 mA. ADR-019.
 
 ---
 

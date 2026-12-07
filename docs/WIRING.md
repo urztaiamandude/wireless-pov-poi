@@ -132,7 +132,7 @@ All variants use the same GPIO pins - **no wiring changes needed between variant
 1. **Select Appropriate Power Supply**
    - Bring-up: 5 V regulated, 4 A
    - Portable: 3S LiPo into a Pololu D24V50F5 (see [HARDWARE_BOM.md](HARDWARE_BOM.md))
-   - Two strips, 64 LEDs at full white: ~3.84 A, plus Teensy and ESP32-S3. The 4 A bench supply does not cover that. The D24V50F5 is 5 A. The INA219 reads to about 3.2 A and saturates above that.
+   - Two strips, 64 LEDs at brightness 255, full white: ~3.84 A, plus Teensy and ESP32-S3. The firmware stops at brightness 199, about 3.0 A of LEDs. The 4 A bench supply covers that. The D24V50F5 is 5 A. The INA219 reads to about 3.2 A.
    
 2. **Power Distribution**
    - Connect power supply GND to common ground rail

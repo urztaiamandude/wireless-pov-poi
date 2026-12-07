@@ -21,7 +21,7 @@ Open work: [TODO.md](TODO.md).
 | Level shift | **2× SN74AHCT1G125** per poi (one gate each for data and clock). VCC = 5 V, OE tied to GND, Teensy 3.3 V in, 5 V out to the strip. |
 | Sacrificial LEDs | **Default 0.** Still configurable at runtime (web UI → Advanced Settings → LED hardware, stored on the Teensy in EEPROM). A sacrificial LED plus a MOSFET shifter is only a fallback if the buffer is not fitted. |
 | Color order | Firmware `COLOR_ORDER` is **BGR**. On first power-up, light a known red. If red and blue are swapped, change it to `BRG` in `firmware/teensy_firmware/teensy_firmware.ino` and reflash. Many APA102 strips are BRG. |
-| Bring-up power | 5 V, 4 A bench supply. Full white on both strips is about 3.84 A before the boards, so the bench supply is for bring-up, not both strips at full white. |
+| Bring-up power | 5 V, 4 A bench supply. Uncapped full white is about 3.84 A. Brightness stops at 199, which is 2996 mA for both strips at full white. |
 | Portable power | 3S 1300 mAh drone LiPo, XT60, quick-swap pod on the spin axis. **No BMS.** Balance-charge the pack off the poi. Pololu **D24V50F5** (5 V, 5 A) buck. INA219 on the **handle side** of the XT60. 10 A switch in the battery positive. |
 | Microphone | Optional MAX9814, powered from 3.3 V, output to Teensy **A0**. |
 | Spin sensor | GY-521 breakout (MPU-6050), I2C address `0x68` (AD0 low), on the same Teensy I2C0 bus as the INA219 (SDA 18, SCL 19). VCC from **3.3 V**. Gyro full scale ±2000 deg/s. |
@@ -53,7 +53,7 @@ Teensy 4.1  (POV, FastLED, SD, PSRAM)
 APA102 × 2 strips of 32, same data and clock
 ```
 
-The Teensy is the only chip wired to the LEDs. `POST /api/brightness` forwards a raw byte and does not clamp it. `POST /api/power/mode` can lower that brightness (`powersave` 180, `ultrasave` 80). `POST /api/pattern` clamps pattern index and type to 0–18. `POST /api/hardware/leds` accepts `numLeds` from 2 to 32 only when the sacrificial count is lower than that.
+The Teensy is the only chip wired to the LEDs. `POST /api/brightness` clamps to 199. `POST /api/power/mode` can lower that brightness (`powersave` 180, `ultrasave` 80). `POST /api/pattern` clamps pattern index and type to 0–18. `POST /api/hardware/leds` accepts `numLeds` from 2 to 32 only when the sacrificial count is lower than that.
 
 The Teensy↔ESP32 link is a **binary** frame: `0xFF`, command, length, payload, `0xFE`. It is not newline-terminated text. Command bytes and the HTTP API are in [docs/PROTOCOLS.md](docs/PROTOCOLS.md) and [docs/API.md](docs/API.md).
 

@@ -20,6 +20,17 @@ export const RETRO_STROBE_PATTERN_ID = 18;
 export const FRAME_RATE_MIN_FPS = 10;
 export const FRAME_RATE_MAX_FPS = 1000;
 
+/**
+ * Matches MAX_BRIGHTNESS in firmware/teensy_firmware/LedPower.h.
+ * 64 LEDs * 60 mA * 199 / 255 = 2996 mA. The next step is 3011 mA.
+ */
+export const MAX_BRIGHTNESS = 199;
+
+export function clampBrightness(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(0, Math.min(MAX_BRIGHTNESS, Math.round(value)));
+}
+
 /** Pattern speed byte is 1–255. Retro Strobe keeps bit 7 for the RGB flag. */
 export const PATTERN_SPEED_MIN = 1;
 export const PATTERN_SPEED_MAX = 255;
