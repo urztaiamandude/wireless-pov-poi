@@ -1,6 +1,6 @@
 # Open work
 
-Checklist for the rebuild on `main` after PRs #206, #207, #208, and #209. Hardware has not been validated end to end. Firmware items are separate pull requests, one area at a time. This file is the working list. Bug detail stays in [docs/project_notes/issues.md](docs/project_notes/issues.md). The battery plan stays in [docs/BATTERY_IMPLEMENTATION_ROADMAP.md](docs/BATTERY_IMPLEMENTATION_ROADMAP.md).
+Checklist for the rebuild on `main` through the bring-up self-test (PR #218). Hardware has not been validated end to end. Firmware items are separate pull requests, one area at a time. This file is the working list. Bug detail stays in [docs/project_notes/issues.md](docs/project_notes/issues.md). The battery plan stays in [docs/BATTERY_IMPLEMENTATION_ROADMAP.md](docs/BATTERY_IMPLEMENTATION_ROADMAP.md).
 
 ## Recently completed
 
@@ -8,6 +8,10 @@ Checklist for the rebuild on `main` after PRs #206, #207, #208, and #209. Hardwa
 - [x] Capacitor app uses the saved poi address (`192.168.4.1` by default) instead of the phone's own host (#206). Display Config can edit it and **Test connection** hits that address.
 - [x] Web UI placeholder controls removed. Live draw on the dashboard posts frames to `POST /api/live` (#208).
 - [x] GitHub Actions **Android debug APK** workflow builds `pov-poi-debug-apk` (`app-debug.apk` inside the zip) on pushes to `main` (#209).
+- [x] LED pitch set to 144 LEDs/m (#216, `773d46d`). `kSpinLedPitchMm` in `SpinGeometry.h` is 1000/144 mm (about 6.94 mm). Auto pitch at a 60 cm radius is 0.66 deg per column. Two 32-LED APA102 strips (144/m, 5050) sit back to back on the same clock and data pins. The back side shows a mirrored image, which is accepted.
+- [x] LED current cap for both strips (#217, `5e586d6`). `PHYSICAL_STRIP_COUNT` is 2 and `LED_MAX_CURRENT_MA` is 3000 in `LedPower.h`. `MAX_BRIGHTNESS` is 199, so full white on both strips is 2996 mA (`3840 × 199 / 255`). FastLED uses `setPowerModel(PowerModelRGB(100, 100, 100, 5))` and `setMaxPowerInVoltsAndMilliamps(5, 1500)`, half the budget because it only sees the 32 frames it clocks. `POST /api/brightness`, the UART `0x06` handler, and a peer brightness clamp to 199. Power-mode caps are 199, 180, and 80.
+- [x] Breadboard wiring guide, [docs/BREADBOARD_WIRING.md](docs/BREADBOARD_WIRING.md) (`ad5dee2`). Pin-by-pin table, diagram, power path, pre-power checklist, and a section on what the code does not decide.
+- [x] Bring-up self-test (#218, `6a00847`, ADR-020). Start it with `selftest` on the Teensy or ESP32 USB serial, or `POST /api/selftest`, which sends UART `0x17` with a one-byte token and gets reply marker `0xB4`. `GET /api/selftest` returns the last report. Both the embedded page and the React dashboard have a self-test card. The steps are an I2C scan, INA219 readings, GY-521 WHO_AM_I and gyro Z, a 32-LED walk then red, green, and blue at brightness 16, a UART echo, the SD root, and the cutoff config. It never drives pin 2.
 
 Checked and not left open: `docs/API.md` does not claim pattern speed is 1–100. It also does not state the range. Firmware stores a `uint8_t` (`patterns[].speed`, comment 1–255). The embedded page slider is 1–255. The React app clamps to 1–255, and to 1–127 for Retro Strobe (pattern 18), because bit 7 is the RGB-mode flag.
 
@@ -15,8 +19,11 @@ Checked and not left open: `docs/API.md` does not claim pattern speed is 1–100
 
 Next, once the parts are here. Bench supply first. The pack has no BMS.
 
+- [ ] Wire one poi from [docs/BREADBOARD_WIRING.md](docs/BREADBOARD_WIRING.md) and go through its pre-power checklist.
 - [ ] Bench bring-up on a 5 V 4 A supply. Flash the Teensy 4.1 (`pio run -e teensy41` from the repo root) and the ESP32-S3 DevKitC-1 N16R8 (`pio run -e esp32s3` from `firmware/esp32_firmware`). Both PSRAM chips have to be soldered on the Teensy; the sketch halts without them.
-- [ ] On first light, confirm `COLOR_ORDER` `BGR` against a known red. Many APA102 strips are `BRG`.
+- [ ] After flashing, run `selftest` on the bench supply before any other check: USB serial on the Teensy or the ESP32, or the self-test card in either UI.
+- [ ] On first light, confirm `COLOR_ORDER` `BGR` with the self-test's red, green, and blue step. Many APA102 strips are `BRG`. The back strip shows a horizontal mirror. That is expected.
+- [ ] Set brightness to 199 with both strips full white and confirm the bench supply reads under 3 A. `MAX_BRIGHTNESS` 199 is 2996 mA (`3840 × 199 / 255`).
 - [ ] Download `pov-poi-debug-apk` from a green **Android debug APK** run on `main`, install it, join `POV-POI-WiFi` / `povpoi123`, confirm `192.168.4.1` in Display Config, tap **Test connection**, then try brightness, patterns, image upload, Image Lab, and Live draw.
 - [ ] If the APK is not installed, the same address in the phone browser serves the React app when SPIFFS has `/index.html`, and the embedded page when it does not.
 - [ ] On the 3S 1300 mAh LiPo, confirm `GET /api/battery` against a meter. The warning caps brightness at 10.5 V and blinks at 9.6 V. A pack that stays under 9.0 V for about 3 seconds should blank the LEDs and hold the buck off until a power cycle. There is no BMS. A bench 5 V supply should show "no pack" and leave the buck on. Confirm the EN wire is Teensy pin 2 with no added pull-down.
