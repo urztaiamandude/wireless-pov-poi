@@ -30,7 +30,7 @@ GPIO 43 and GPIO 44 are the ESP32-S3 UART0 pins (often tied to the USB-serial co
 - BLE Nordic UART Service. See [BLE_PROTOCOL.md](BLE_PROTOCOL.md).
 - ESP-NOW pairing. Peers are not saved across reboot. See [POI_PAIRING.md](POI_PAIRING.md).
 
-Images and patterns are forwarded to the Teensy. The ESP32 does not keep an image gallery in PSRAM. The upload handler uses a static RGB buffer of `MAX_IMAGE_WIDTH * MAX_IMAGE_HEIGHT * 3` (400 × 64 × 3). There is no `imageBuffer[31 * 64 * 3]` in the current sketch.
+Images and patterns are forwarded to the Teensy. The ESP32 does not keep an image gallery in PSRAM. The upload handler uses a static RGB buffer of `MAX_IMAGE_WIDTH * MAX_IMAGE_HEIGHT * 3` (400 × 64 × 3). A picture in that buffer is scaled to 32 rows, width proportional and at most 400, before the UART image command. There is no `imageBuffer[31 * 64 * 3]` in the current sketch.
 
 ## Build
 

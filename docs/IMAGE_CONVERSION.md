@@ -206,8 +206,8 @@ Output: `image_pov.png` (32 pixels tall)
 ## Troubleshooting
 
 ### "Image too large" Error
-- **Cause:** Image exceeds 64 pixels in height after conversion
-- **Solution:** Already handled - height is automatically limited to 64px
+- **Cause:** The strip is 32 pixels tall. A raw upload taller than that used to be forwarded as-is.
+- **Solution:** `POST /api/image` scales the RGB to height 32 (width proportional, at most 400) before the Teensy sees it. The on-device page and the React image lab already export at that height.
 
 ### "Upload failed" Error
 - **Check:** WiFi connection to POV-POI-WiFi
