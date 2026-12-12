@@ -22,6 +22,7 @@ If a document below conflicts with the README or the code, the README and the co
 | [PROTOCOLS.md](PROTOCOLS.md) | Binary Teensy↔ESP32 frames. |
 | [BLE_PROTOCOL.md](BLE_PROTOCOL.md) | BLE bridge. It translates to the same binary frames. |
 | [POI_PAIRING.md](POI_PAIRING.md) | ESP-NOW pairing (not persisted, mirror mode partial) and the legacy HTTP sync stub. Unproven on hardware. |
+| [AUDIT_settings_pairing_sound.md](AUDIT_settings_pairing_sound.md) | Settings coverage, pairing and dual-control design, bug list, and sound-reactive notes (source audit, Dec 12, 2026). |
 | [POWER_SUPPLY_DESIGN.md](POWER_SUPPLY_DESIGN.md) | Current power plan, then older explorations that are not the build. |
 | [CIRCUIT_DIAGRAMS.md](CIRCUIT_DIAGRAMS.md) | Extra wiring drawings. Level-shift part is the one in the BOM. |
 | [ESP32_S3_COMPATIBILITY.md](ESP32_S3_COMPATIBILITY.md) | Current ESP32-S3 DevKitC-1 N16R8 and the GPIO 16/17 Teensy UART. |
