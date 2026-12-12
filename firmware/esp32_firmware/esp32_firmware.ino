@@ -31,6 +31,7 @@
 // ESP-NOW multi-poi sync
 #include "src/espnow_sync.h"
 #include "SpinGeometry.h"
+#include "PovImageScale.h"
 #include "LedPower.h"
 #include "SelfTestLogic.h"
 static_assert(180 <= MAX_BRIGHTNESS, "powersave brightness cap is under the LED budget");
@@ -153,9 +154,11 @@ static const char* spinAxisName(uint8_t axis) {
   return "Z";
 }
 
-// Image dimension limits
-// Updated to match Teensy PSRAM capabilities: 400px width, 64px height (2x32 LEDs)
+// Raw upload buffer. 400×64 RGB is 76,800 bytes. handleUploadImage scales
+// whatever fits in that buffer down to the 32-pixel strip (PovImageScale.h)
+// before the UART frame. The Teensy array is 400×32.
 #define MAX_IMAGE_WIDTH 400
+static_assert(MAX_IMAGE_WIDTH == kPovImageMaxWidth, "upload width cap matches the strip");
 #define MAX_IMAGE_HEIGHT 64
 #define MAX_SD_FILENAME_LEN 32  // Must match Teensy MAX_FILENAME_LEN
 
@@ -1489,10 +1492,10 @@ static const char rootPage[] PROGMEM = R"rawliteral(
         const cv=document.getElementById('gen-canvas');const cx=cv.getContext('2d');
         const ledCount=DISPLAY_LEDS;
         const complexity=parseInt(document.getElementById('gen-complexity').value)||8;
-        const tH=Math.min(Math.max(ledCount,1),64);
+        const tH=Math.min(Math.max(ledCount,1),32);
         let tW=Math.min(tH*4,400);
-        // Ensure payload does not exceed firmware buffer (400*64*3 = 76800 bytes)
-        while(tW>1&&tW*tH*3>76800)tW--;
+        // Strip is 32 tall and at most 400 wide (400*32*3 = 38400 bytes).
+        while(tW>1&&tW*tH*3>38400)tW--;
         cv.width=tW;cv.height=tH;cv.style.display='block';
         cx.fillStyle='#000';cx.fillRect(0,0,tW,tH);
         const hueStart=colorSeed*360;
@@ -1536,9 +1539,9 @@ static const char rootPage[] PROGMEM = R"rawliteral(
         if(!cv.width)return;
         const tW=cv.width,tH=cv.height;
         const payloadSize=tW*tH*3;
-        // Firmware max buffer: MAX_IMAGE_WIDTH(400) * MAX_IMAGE_HEIGHT(64) * 3 = 76800 bytes
-        if(tW<1||tH<1||tW>400||tH>64||payloadSize>76800){
-            showToast('Image too large to upload (max 400x64)');return;
+        // Strip height is 32. Width stays proportional and is capped at 400.
+        if(tW<1||tH<1||tW>400||tH>32||payloadSize>400*32*3){
+            showToast('Image too large to upload (max 400x32)');return;
         }
         const cx=cv.getContext('2d');
         const iD=cx.getImageData(0,0,tW,tH);const px=iD.data;
@@ -2264,7 +2267,7 @@ void handleBattery() {
   doc["shuntOhms"] = kBatteryShuntOhms;
   doc["buckEnPin"] = kTeensyBuckEnPin;
 
-  if (readTeensyResponse(0xBE, buffer, sizeof(buffer), bytesRead, 300) && bytesRead >= 8) {
+  if (readTeensyResponse(0xBE, buffer, sizeof(buffer), bytesRead, 300, 8) && bytesRead >= 8) {
     const uint8_t flags = buffer[0];
     const uint16_t centiVolts = ((uint16_t)buffer[1] << 8) | buffer[2];
     const int16_t milliAmps = (int16_t)(((uint16_t)buffer[3] << 8) | buffer[4]);
@@ -2346,7 +2349,7 @@ void handleGetBatteryConfig() {
   bool enabled = true;
   int capacity = kBatteryCapacityMah;
   bool fromTeensy = false;
-  if (readTeensyResponse(0xB1, buffer, sizeof(buffer), bytesRead, 300) && bytesRead >= 9) {
+  if (readTeensyResponse(0xB1, buffer, sizeof(buffer), bytesRead, 300, 9) && bytesRead >= 9) {
     warn = (((uint16_t)buffer[0] << 8) | buffer[1]) / 100.0f;
     critical = (((uint16_t)buffer[2] << 8) | buffer[3]) / 100.0f;
     cutoff = (((uint16_t)buffer[4] << 8) | buffer[5]) / 100.0f;
@@ -2915,24 +2918,25 @@ void handleUploadImage() {
     int xIdx = fname.indexOf('x', underscoreIdx);
     int dotIdx = fname.indexOf('.', xIdx);
     if (underscoreIdx != -1 && xIdx != -1) {
-      imageWidth = fname.substring(underscoreIdx + 1, xIdx).toInt();
-      if (dotIdx != -1) {
-        imageHeight = fname.substring(xIdx + 1, dotIdx).toInt();
-      } else {
-        imageHeight = fname.substring(xIdx + 1).toInt();
-      }
-      // Reject uploads that declare dimensions exceeding firmware limits
-      if (imageWidth < 1 || imageWidth > MAX_IMAGE_WIDTH ||
-          imageHeight < 1 || imageHeight > MAX_IMAGE_HEIGHT) {
-        Serial.printf("Upload rejected: declared dimensions %dx%d exceed limits %dx%d\n",
-                      imageWidth, imageHeight, (int)MAX_IMAGE_WIDTH, (int)MAX_IMAGE_HEIGHT);
+      long parsedW = fname.substring(underscoreIdx + 1, xIdx).toInt();
+      long parsedH = (dotIdx != -1)
+          ? fname.substring(xIdx + 1, dotIdx).toInt()
+          : fname.substring(xIdx + 1).toInt();
+      // The raw buffer is the limit. Height above 32 is scaled later, not rejected.
+      const uint32_t maxPixels = MAX_UPLOAD_BYTES / 3;
+      if (parsedW < 1 || parsedH < 1 || parsedW > 65535 || parsedH > 65535 ||
+          (uint32_t)parsedW > maxPixels / (uint32_t)parsedH) {
+        Serial.printf("Upload rejected: declared dimensions %ldx%ld do not fit the %u-byte buffer\n",
+                      parsedW, parsedH, (unsigned)MAX_UPLOAD_BYTES);
         uploadRejected = true;
         return;
       }
+      imageWidth = (uint16_t)parsedW;
+      imageHeight = (uint16_t)parsedH;
     }
     // Reject if declared payload would overflow buffer
-    uint32_t declaredBytes = (uint32_t)imageWidth * imageHeight * 3;
-    if (declaredBytes > MAX_UPLOAD_BYTES) {
+    uint32_t declaredBytes = (uint32_t)imageWidth * (uint32_t)imageHeight * 3u;
+    if (imageWidth < 1 || declaredBytes > MAX_UPLOAD_BYTES) {
       Serial.printf("Upload rejected: declared payload %u bytes exceeds buffer %u bytes\n",
                     declaredBytes, (unsigned)MAX_UPLOAD_BYTES);
       uploadRejected = true;
@@ -2962,19 +2966,29 @@ void handleUploadImage() {
     }
     Serial.printf("Upload End: %u bytes\n", (unsigned)bufferIndex);
     
-    // Use dimensions parsed from filename
-    // Verify against actual data size
-    uint32_t expectedSize = (uint32_t)imageWidth * imageHeight * 3;
-    if (bufferIndex < expectedSize) {
-      // Adjust height to match actual data if needed
-      imageHeight = bufferIndex / (imageWidth * 3);
-      if (imageHeight < 1) imageHeight = 1;
+    // Use dimensions parsed from filename. Drop a partial trailing row.
+    if (imageWidth < 1) {
+      server.send(400, "application/json", "{\"error\":\"Image width is missing\"}");
+      return;
     }
-    
-    uint32_t actualSize = (uint32_t)imageWidth * imageHeight * 3;
-    if (actualSize > bufferIndex) actualSize = bufferIndex;
-    
-    Serial.printf("Detected image: %dx%d (%u bytes)\n", imageWidth, imageHeight, (unsigned)actualSize);
+    uint32_t rowBytes = (uint32_t)imageWidth * 3u;
+    uint32_t rows = bufferIndex / rowBytes;
+    if (rows < imageHeight) imageHeight = (uint16_t)rows;
+    if (imageHeight < 1) {
+      server.send(400, "application/json", "{\"error\":\"Image data is shorter than one row\"}");
+      return;
+    }
+
+    // Scale to the 32-pixel strip. Width follows the aspect ratio and
+    // stays within 400. The Teensy only stores 32 rows.
+    const PovImageSize fitted = fitPovImageSize(imageWidth, imageHeight);
+    if (!povImageFitsStrip(fitted.width, fitted.height)) {
+      server.send(400, "application/json", "{\"error\":\"Image could not be scaled to the strip\"}");
+      return;
+    }
+    const uint32_t pixelBytes = (uint32_t)fitted.width * fitted.height * 3u;
+    Serial.printf("Detected image: %ux%u, scaled to %ux%u (%u bytes)\n",
+                  imageWidth, imageHeight, fitted.width, fitted.height, (unsigned)pixelBytes);
     
     // Assign an image slot and tell Teensy which slot to store this image in.
     // Slots 0-4 are reserved for preloaded demo images; user uploads start at 5.
@@ -2989,23 +3003,26 @@ void handleUploadImage() {
     TEENSY_SERIAL.write(assignedSlot);
     TEENSY_SERIAL.write(0xFE);
     
-    // Send image data to Teensy for processing
-    // Protocol: 0xFF 0x02 dataLen_high dataLen_low width_low width_high height_low height_high [RGB data...] 0xFE
-    // Updated to support 16-bit dimensions for PSRAM support
-    TEENSY_SERIAL.write(0xFF);  // Start marker
-    TEENSY_SERIAL.write(0x02);  // Upload Image command
-    TEENSY_SERIAL.write((actualSize >> 8) & 0xFF);  // Data length high byte
-    TEENSY_SERIAL.write(actualSize & 0xFF);  // Data length low byte
-    TEENSY_SERIAL.write(imageWidth & 0xFF);  // Image width low byte
-    TEENSY_SERIAL.write((imageWidth >> 8) & 0xFF);  // Image width high byte
-    TEENSY_SERIAL.write(imageHeight & 0xFF);  // Image height low byte
-    TEENSY_SERIAL.write((imageHeight >> 8) & 0xFF);  // Image height high byte
-    
-    // Send pixel data
-    for (size_t i = 0; i < actualSize && i < bufferIndex; i++) {
-      TEENSY_SERIAL.write(imageBuffer[i]);
+    // Send image data to Teensy for processing.
+    // 0xFF 0x02 len_hi len_lo width_lo width_hi height_lo height_hi RGB 0xFE
+    // len is the RGB byte count only. The length sizes the frame, so a
+    // pixel value of 0xFE is data, not the trailer.
+    TEENSY_SERIAL.write(0xFF);
+    TEENSY_SERIAL.write(0x02);
+    TEENSY_SERIAL.write((uint8_t)((pixelBytes >> 8) & 0xFF));
+    TEENSY_SERIAL.write((uint8_t)(pixelBytes & 0xFF));
+    TEENSY_SERIAL.write((uint8_t)(fitted.width & 0xFF));
+    TEENSY_SERIAL.write((uint8_t)((fitted.width >> 8) & 0xFF));
+    TEENSY_SERIAL.write((uint8_t)(fitted.height & 0xFF));
+    TEENSY_SERIAL.write((uint8_t)((fitted.height >> 8) & 0xFF));
+
+    static uint8_t scaledRow[kPovImageMaxWidth * 3];
+    for (uint16_t y = 0; y < fitted.height; y++) {
+      scalePovImageRow(imageBuffer, imageWidth, imageHeight,
+                       scaledRow, fitted.width, fitted.height, y);
+      TEENSY_SERIAL.write(scaledRow, (size_t)fitted.width * 3u);
     }
-    TEENSY_SERIAL.write(0xFE);  // End marker
+    TEENSY_SERIAL.write(0xFE);
     
     Serial.printf("Image forwarded to Teensy (slot %u)\n", assignedSlot);
     
@@ -3055,6 +3072,8 @@ void handleUploadImage() {
     JsonDocument resp;
     resp["status"] = "ok";
     resp["slot"] = (int)assignedSlot;
+    resp["width"] = (int)fitted.width;
+    resp["height"] = (int)fitted.height;
     String respStr;
     serializeJson(resp, respStr);
     server.send(200, "application/json", respStr);

@@ -27,6 +27,8 @@
 
 #include <FastLED.h>
 #include <EEPROM.h>
+#include "UartFrame.h"
+#include "PovImageScale.h"
 
 // Teensy 4.1 PSRAM support - declare external_psram_size if not already declared
 #ifdef ARDUINO_TEENSY41
@@ -122,6 +124,10 @@ static_assert(TEENSY_UART_TX_PIN == 1, "TEENSY_UART_TX_PIN must remain 1 for ESP
   #define IMAGE_MAX_WIDTH 200
 #endif
 #define IMAGE_HEIGHT 32  // Compile-time array dimension (max = NUM_LEDS)
+#ifdef ARDUINO_TEENSY41
+static_assert(IMAGE_MAX_WIDTH == kPovImageMaxWidth, "image width cap");
+#endif
+static_assert(IMAGE_HEIGHT == kPovImageHeight, "image height is the 32-pixel strip");
 #define MAX_PATTERNS 19
 #define MAX_SEQUENCES 5
 const uint8_t kPatternSpeedDivisor = 20;
@@ -236,10 +242,9 @@ CRGB liveBuffer[NUM_LEDS];  // Sized at NUM_LEDS (max); g_displayLeds entries ar
 uint16_t strobeMicros = 300;
 
 // Serial command buffer
-// Buffer size calculation for larger images:
-//   Max image: IMAGE_MAX_WIDTH (400) × IMAGE_HEIGHT*2 (64, max accepted) × 3 (RGB) = 76,800 bytes
-//   Plus protocol overhead (~100 bytes): 0xFF start, cmd, len, 0xFE end markers
-//   Rounded up to 80,000 for safety margin
+// A full strip image is IMAGE_MAX_WIDTH (400) × IMAGE_HEIGHT (32) × 3 = 38,400 bytes.
+// The frame around it is 9 bytes. 80,000 leaves room for that frame. Height above
+// 32 is rejected in receiveImage() and is not written into pixels[][].
 // With PSRAM (16MB installed): buffer placed in EXTMEM; without PSRAM: reduced buffer
 #ifdef ARDUINO_TEENSY41
   #define CMD_BUFFER_SIZE 80000
@@ -997,15 +1002,12 @@ void startupAnimation() {
 void processSerialCommands() {
   while (ESP32_SERIAL.available()) {
     uint8_t byte = ESP32_SERIAL.read();
-    
-    // Start of command marker
-    if (byte == 0xFF && cmdBufferIndex == 0) {
-      cmdBuffer[cmdBufferIndex++] = byte;
+
+    // Start of command marker. 0xFF inside a payload is data, not a new frame.
+    if (cmdBufferIndex == 0) {
+      if (byte == kUartFrameStart) cmdBuffer[cmdBufferIndex++] = byte;
       continue;
     }
-    if (cmdBufferIndex == 0) continue;
-
-    cmdBuffer[cmdBufferIndex++] = byte;
 
     if (cmdBufferIndex >= CMD_BUFFER_SIZE) {
       Serial.println("WARNING: Command buffer overflow, resetting");
@@ -1013,26 +1015,21 @@ void processSerialCommands() {
       continue;
     }
 
-    // 0x16 carries centidegrees and a rate. Either low byte can be 0xFE
-    // (2.54 deg, or 254 deg/s). 0x17's token can be 0xFE too. The length
-    // byte sizes those frames, and 0xFE is only the trailer after that
-    // many payload bytes.
-    if (cmdBufferIndex >= 3 && (cmdBuffer[1] == 0x16 || cmdBuffer[1] == 0x17)) {
-      const uint16_t frameLen = (uint16_t)cmdBuffer[2] + 4;
-      if (frameLen < 4 || frameLen > CMD_BUFFER_SIZE) {
-        cmdBufferIndex = 0;
-        continue;
-      }
-      if (cmdBufferIndex < frameLen) continue;
-      if (cmdBuffer[frameLen - 1] == 0xFE) parseCommand();
+    cmdBuffer[cmdBufferIndex++] = byte;
+
+    // Every command is sized by its length field, including image pixels
+    // and pattern colors. 0xFE is the trailer only after those bytes.
+    const UartFrameStatus status = uartCommandFrameStatus(cmdBuffer, cmdBufferIndex, CMD_BUFFER_SIZE);
+    if (status == kUartNeedMore) continue;
+    if (status == kUartTooBig) {
+      Serial.println("WARNING: Command frame exceeds buffer, resetting");
       cmdBufferIndex = 0;
       continue;
     }
 
-    if (byte == 0xFE && cmdBufferIndex >= 4) {
-      parseCommand();
-      cmdBufferIndex = 0;
-    }
+    const uint32_t frameLen = uartCommandFrameLength(cmdBuffer, cmdBufferIndex);
+    if (frameLen > 0 && cmdBuffer[frameLen - 1] == kUartFrameEnd) parseCommand();
+    cmdBufferIndex = 0;
   }
 }
 
@@ -1298,9 +1295,8 @@ void receiveImage() {
   uint8_t imgIndex = g_nextImageSlot;
   g_nextImageSlot = 0;  // Reset so a forgotten 0x0B defaults back to slot 0
   
-  // Calculate expected data size
-  // Cast to uint32_t to prevent overflow: max is 400*64*3 = 76,800 bytes
-  uint32_t expectedBytes = 8 + ((uint32_t)srcWidth * (uint32_t)srcHeight * 3) + 1; // header + pixels + end marker
+  // Header is 8 bytes, then RGB, then the trailer. Max stored image is 400*32*3.
+  uint32_t expectedBytes = 8 + ((uint32_t)srcWidth * (uint32_t)srcHeight * 3) + 1;
   
   if (imgIndex >= MAX_IMAGES) {
     Serial.println("Error: Invalid image index");
@@ -1322,65 +1318,48 @@ void receiveImage() {
   Serial.print(" (buffer has ");
   Serial.print(cmdBufferIndex);
   Serial.println(" bytes)");
-  
-  // Check if image fits within limits
-  if (srcWidth > IMAGE_MAX_WIDTH || srcHeight > IMAGE_HEIGHT * 2) {
-    Serial.print("Image too large. Max: ");
+
+  // The array is [IMAGE_MAX_WIDTH][IMAGE_HEIGHT]. The ESP32 scales uploads
+  // to 400×32. A frame that is still too tall or too wide is dropped
+  // here so the write below cannot walk into the next column.
+  if (srcWidth == 0 || srcHeight == 0 ||
+      srcWidth > IMAGE_MAX_WIDTH || srcHeight > IMAGE_HEIGHT) {
+    Serial.print("Image rejected: ");
+    Serial.print(srcWidth);
+    Serial.print("x");
+    Serial.print(srcHeight);
+    Serial.print(" does not fit ");
     Serial.print(IMAGE_MAX_WIDTH);
     Serial.print("x");
-    Serial.println(IMAGE_HEIGHT * 2);
-    Serial.println("Resizing to fit...");
-    
-    // Resize to fit within limits
-    uint16_t targetWidth = srcWidth;
-    uint16_t targetHeight = srcHeight;
-    
-    if (srcWidth > IMAGE_MAX_WIDTH) {
-      targetWidth = IMAGE_MAX_WIDTH;
-      targetHeight = (uint32_t)srcHeight * IMAGE_MAX_WIDTH / srcWidth;
-    }
-    if (targetHeight > IMAGE_HEIGHT * 2) {
-      targetHeight = IMAGE_HEIGHT * 2;
-      targetWidth = (uint32_t)srcWidth * (IMAGE_HEIGHT * 2) / srcHeight;
-      if (targetWidth > IMAGE_MAX_WIDTH) targetWidth = IMAGE_MAX_WIDTH;
-    }
-    
-    srcWidth = targetWidth;
-    srcHeight = targetHeight;
+    Serial.println(IMAGE_HEIGHT);
+    return;
   }
-  
-  // Store image with original dimensions (no forced resize to IMAGE_WIDTH)
+
   Serial.print("Storing image at: ");
   Serial.print(srcWidth);
   Serial.print("x");
   Serial.println(srcHeight);
-  
+
   images[imgIndex].width = srcWidth;
   images[imgIndex].height = srcHeight;
   images[imgIndex].active = true;
-  
+
   // Read pixel data directly
   uint32_t pixelCount = (uint32_t)srcWidth * srcHeight;
   for (uint32_t i = 0; i < pixelCount; i++) {
     uint32_t bufferPos = 8 + i * 3;  // 8-byte header
+    uint16_t x = i % srcWidth;
+    uint16_t y = i / srcWidth;
+    if (x >= IMAGE_MAX_WIDTH || y >= IMAGE_HEIGHT) continue;
     // Ensure we have all 3 bytes for this pixel
     if (bufferPos + 2 < (uint32_t)(cmdBufferIndex - 1)) { // -1 for end marker
-      uint16_t x = i % srcWidth;
-      uint16_t y = i / srcWidth;
-      if (x < IMAGE_MAX_WIDTH && y < IMAGE_HEIGHT * 2) {  // Safety bounds check
-        images[imgIndex].pixels[x][y] = CRGB(
-          cmdBuffer[bufferPos],
-          cmdBuffer[bufferPos + 1],
-          cmdBuffer[bufferPos + 2]
-        );
-      }
+      images[imgIndex].pixels[x][y] = CRGB(
+        cmdBuffer[bufferPos],
+        cmdBuffer[bufferPos + 1],
+        cmdBuffer[bufferPos + 2]
+      );
     } else {
-      // Fill remaining with black if data is incomplete
-      uint16_t x = i % srcWidth;
-      uint16_t y = i / srcWidth;
-      if (x < IMAGE_MAX_WIDTH && y < IMAGE_HEIGHT * 2) {
-        images[imgIndex].pixels[x][y] = CRGB::Black;
-      }
+      images[imgIndex].pixels[x][y] = CRGB::Black;
     }
   }
   

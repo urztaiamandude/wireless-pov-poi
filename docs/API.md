@@ -398,19 +398,21 @@ Success: **200** `{"status":"ok","seqIndex":1,"itemCount":2}`. UART `0x04`. This
 
 ## POST `/api/image`
 
-Multipart upload, not JSON. The filename is parsed as `image_<width>x<height>.rgb`. If that parse fails, width and height stay **32×32**. Declared width must be 1–400 and height 1–64, and the declared byte count must fit in the 76,800-byte buffer. Otherwise the upload ends with **413** `{"error":"Image dimensions exceed firmware limits"}`. An aborted upload is **500** `{"error":"Upload aborted"}`.
+Multipart upload, not JSON. The filename is parsed as `image_<width>x<height>.rgb`. If that parse fails, width and height stay at the previous values, or **32×32** on the first upload. The raw RGB must fit in the 76,800-byte buffer (400×64×3). A larger declared size, or a body that grows past that buffer, ends with **413** `{"error":"Image dimensions exceed firmware limits"}`. A body shorter than one row is **400**. An aborted upload is **500** `{"error":"Upload aborted"}`.
 
-The pixel bytes are raw RGB888, `width * height * 3`. If fewer bytes arrive, height is reduced to match the buffer.
+The pixel bytes are raw RGB888, `width * height * 3`. If fewer complete rows arrive, height is reduced to the rows that did. Before the UART frame, the handler scales the picture to the 32-pixel strip: height becomes 32 and width scales by the same factor, capped at 400. When the width cap binds, height shrinks so the aspect ratio holds. The JSON reports the scaled size.
 
 Slot assignment: `nextImageSlot` starts at **5** each boot (0–4 are the demo slots). It increments through **127**, then wraps to 5. The response includes the slot that was used:
 
 ```json
-{"status":"ok","slot":5}
+{"status":"ok","slot":5,"width":64,"height":32}
 ```
+
+`width` and `height` are the scaled size sent to the Teensy, not the file that was posted. A 128×64 upload is stored as 64×32.
 
 The handler then tells the Teensy to show that image (UART `0x01`, mode 1). If `sdCardPresent` is true it also sends a save (`0x20`) under a generated `up#####` stem. The Teensy adds `.pov`. Image upload is not broadcast to paired poi.
 
-The Teensy pixel array is 400 columns by **32** rows (`IMAGE_HEIGHT`). The ESP32's height check allows up to 64. A height above 32 passes this route and does not fit that array. Treat 32 as the display height.
+The Teensy pixel array is 400 columns by **32** rows (`IMAGE_HEIGHT`). `receiveImage()` drops a frame whose width or height is outside that array, so a bad UART frame cannot write past row 31.
 
 ## POST `/api/live`
 

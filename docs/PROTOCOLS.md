@@ -18,9 +18,9 @@ How the pieces talk. The bytes below are what `firmware/teensy_firmware/teensy_f
 0xFF  CMD  LEN  DATA…  0xFE
 ```
 
-- `0xFF` starts a frame. `0xFE` ends it. The parser accepts the end marker once at least 4 bytes are in the buffer.
-- For every command except image upload (`0x02`), `LEN` is one byte and is the payload length.
-- For `0x02`, the two bytes after the command are a 16-bit length (high byte first). The image header then carries width and height as little-endian uint16.
+- `0xFF` starts a frame. The length field sizes the frame. `0xFE` is the trailer and is accepted only after that many payload bytes. A pixel, a color channel, or any other payload byte of `0xFE` does not end the frame. The same rule is how the ESP32 reads a reply whose size it knows (`0xBE` is 8 bytes, `0xB1` is 9, `0xBF` and `0xB2` are 8, `0xB4` is its length byte plus 24).
+- For every command except image upload (`0x02`), `LEN` is one byte and is the payload length. The frame is `4 + LEN` bytes, trailer included.
+- For `0x02`, the two bytes after the command are a 16-bit pixel-byte count (high byte first). That count does not include the four dimension bytes. The frame is `9 + count` bytes: start, command, two length bytes, width and height as little-endian uint16, the RGB bytes, then `0xFE`.
 
 Image upload layout, from `receiveImage()`:
 
@@ -134,7 +134,7 @@ No chip is flags `0x00` and zeros. A sample older than 250 ms clears bit1 and bi
 0xFF  0xB2  enabled  auto  radius  centi_hi  centi_lo  min_hi  min_lo  axis  0xFE
 ```
 
-`enabled` and `auto` are 0 or 1. `radius` is centimeters. Column pitch is uint16 centidegrees, big-endian (66 means 0.66 degrees). The minimum rate is uint16 deg/s, big-endian. A payload byte may be `0xFE` (2.54 degrees, or 254 deg/s). The Teensy sizes a `0x16` frame from the length byte and treats `0xFE` as the trailer only after those payload bytes. The ESP32 does the same when it reads the 8-byte `0xB2` and `0xBF` reports.
+`enabled` and `auto` are 0 or 1. `radius` is centimeters. Column pitch is uint16 centidegrees, big-endian (66 means 0.66 degrees). The minimum rate is uint16 deg/s, big-endian. A payload byte may be `0xFE` (2.54 degrees, or 254 deg/s). That byte is inside the length-sized frame, same as every other command. The ESP32 reads the 8-byte `0xB2` and `0xBF` reports by count, then checks the trailer.
 
 The Teensy rejects `0x16` unless the radius is 10–150 cm, the column pitch is 20–1000 centidegrees (0.2–10 degrees), and the minimum rate is 30–1500 deg/s. Auto pitch still stores the manual pitch, and timing ignores it until auto is off. A rejected set does not change EEPROM. The store is address 32, magic `0xC6`, version 2. A magic `0xC5` record (the old degrees-per-image layout) is ignored and the compile-time defaults load. The axis byte is read-only.
 

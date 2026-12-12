@@ -4,6 +4,30 @@ Entries are reverse-chronological. Search this file before debugging any recurri
 
 ---
 
+### 2026-12-12 — BUG-012: Image upload taller than 32 rows wrote past the pixel array
+
+**Issue**: A raw RGB upload with height above 32 was stored in `pixels[x][y]`. The array is 400 columns by 32 rows. Height 33–64 passed the Teensy check (`IMAGE_HEIGHT * 2`) and the ESP32 check (`MAX_IMAGE_HEIGHT` 64) and wrote into the next column.
+
+**Root Cause**: The bounds test used twice the strip height. The "resize" path only rewrote the width and height numbers; it did not resample, and the write still allowed `y < 64`.
+
+**Solution**: `POST /api/image` scales the buffered RGB to height 32 with proportional width, capped at 400. When the width cap binds, height shrinks so the aspect ratio holds. `receiveImage()` drops a frame whose width or height is outside the array, and the pixel write requires `y < IMAGE_HEIGHT`.
+
+**Prevention**: Keep `IMAGE_HEIGHT` and `kPovImageHeight` the same (the sketch static-asserts it). Scale before the UART frame. Do not index `pixels[][]` with a limit other than the array size.
+
+---
+
+### 2026-12-12 — BUG-011: UART payload byte 0xFE ended the frame early
+
+**Issue**: Image pixels, pattern colors, and live-frame bytes of 254 (`0xFE`) truncated the command. The Teensy then parsed the leftover bytes as a new frame whenever the next `0xFF` showed up.
+
+**Root Cause**: `processSerialCommands()` treated the first `0xFE` after 4 bytes as the trailer for every command except `0x16` and `0x17`. Those two were already sized by their length byte. The ESP32 already wrote a length, and the Teensy ignored it. The same early-trailer read applied to battery replies (`0xBE`, `0xB1`), whose voltage bytes can be `0xFE`.
+
+**Solution**: Every command frame is sized from its length field. `0x02` uses the 16-bit pixel count: the frame is 9 bytes plus that count. `0xFE` is the trailer only after those bytes. Battery and battery-config replies are read by count (8 and 9), the same way spin and self-test replies already were.
+
+**Prevention**: When a new command's payload can hold any byte, size the frame from `LEN` on both the sender and the receiver. Do not scan the payload for `0xFE`.
+
+---
+
 ### 2025-xx-xx — BUG-001: EXTMEM / ps_malloc() allocation silently returns NULL
 
 **Issue**: Large frame buffer (e.g. `CRGB imageBuffer[MAX_FRAMES][32]`) declared in normal RAM causes hard-fault or garbage display on Teensy 4.1 / ESP32-S3.

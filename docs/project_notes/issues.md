@@ -40,6 +40,8 @@ Current issue tracker aligned to the present repository structure.
 - 2026-12-06: HARDWARE — APA102 strips are 144 LEDs/m, two 32-LED segments back to back on one data/clock pair. Auto pitch at 60 cm is 0.66 deg. Full white is about 3.84 A. ADR-018.
 - 2026-12-07: FIRMWARE — Brightness cap 199 and FastLED budget 1500 mA so 64 LEDs at full white stay at 2996 mA. ADR-019.
 - 2026-12-07: FIRMWARE — Bring-up self-test over USB serial, UART `0x17`, and `/api/selftest`. The run does not drive pin 2. No button pin, so there is no held-button start. ADR-020.
+- 2026-12-12: FIX-011 — UART frames are sized by their length. A payload byte of 0xFE no longer ends the frame. BUG-011.
+- 2026-12-12: FIX-012 — Image uploads scale to 32 rows before the Teensy, and receiveImage() refuses a frame that does not fit the 400×32 array. BUG-012.
 
 ---
 

@@ -53,7 +53,7 @@ Wired in. Same Teensy I2C0 bus as the INA219, address `0x68`, AD0 low, VCC 3.3 V
 
 ### Memory safety and bounds
 
-- [ ] `receiveImage()` accepts height up to `IMAGE_HEIGHT * 2` (64) and indexes `pixels[x][y]` with that same limit. The array is `CRGB pixels[IMAGE_MAX_WIDTH][IMAGE_HEIGHT]` (32 rows). Reject or clamp to 32 before the write.
+- [x] `receiveImage()` used to accept height up to `IMAGE_HEIGHT * 2` (64) and index `pixels[x][y]` with that limit. The array is 400×32. `POST /api/image` now scales to height 32 (width proportional, cap 400) before the UART frame, and the Teensy drops a frame that is still outside the array.
 - [ ] `handleSetFrameRate()` stores any `uint16_t` and sets `cachedFrameDelay` with `(uint8_t)(1000 / frameRate)`. Below 10 FPS that byte overflows. Clamp the route to 10–1000 FPS. The Teensy already treats 1000 as the fastest delay it will run (1 ms).
 
 ### UART framing and reliability
@@ -62,7 +62,7 @@ The Teensy sends an ack from `parseCommand()`. Most ESP32 routes still answer HT
 
 - [ ] One writer for the Teensy UART.
 - [ ] Wait for the Teensy ack (or a real error) before returning success.
-- [ ] Harden baud and framing so a dropped `0xFF` / `0xFE` cannot desync the parser.
+- [ ] Harden baud and framing so a dropped `0xFF` / `0xFE` cannot desync the parser. Payload `0xFE` no longer ends a command early: every command is sized by its length field, and the ESP32 counts the fixed battery and spin replies. A dropped byte can still desync the next frame.
 
 ### SD persistence and PSRAM slots
 
