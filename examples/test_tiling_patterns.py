@@ -28,6 +28,7 @@ from generate_tiling_patterns import (
     SHIFT_METHODS,
     generate_all,
     generate_pattern,
+    gen_color_strobe,
     complementary,
     triadic,
     split_complementary,
@@ -461,6 +462,47 @@ def test_color_strobe_triadic_cycles_three_colours():
     assert set(flashes) == set(colours)
     for k, px in enumerate(flashes):
         assert px == colours[k % 3]
+
+
+@pytest.mark.parametrize(
+    "colours",
+    [complementary(0), triadic(0), split_complementary(0), analogous(120)],
+    ids=["complementary", "triadic", "split_complementary", "analogous"],
+)
+@pytest.mark.parametrize("width", [64, 48, 100, 7])
+def test_color_strobe_flash_count_is_multiple_of_palette(colours, width):
+    """A tile holds a whole number of palette cycles.
+
+    The flash after the last one, when the image repeats, is a different
+    colour from the last flash. Height stays 32.
+    """
+    img = gen_color_strobe(colours, 32, width=width)
+    assert img.height == 32
+    flashes = _flash_colours(img)
+    assert len(flashes) % len(colours) == 0
+    assert flashes[0] == colours[0]
+    assert flashes[-1] == colours[-1]
+    assert flashes[0] != flashes[-1]
+
+
+def test_shipped_color_strobe_images_continue_palette_across_the_tile():
+    """The complementary and triadic colour-strobe PNGs keep their palettes
+    and tile on a whole number of those colours."""
+    root = os.path.join(os.path.dirname(__file__), "..", "pattern_images")
+    cases = {
+        "color_strobe_complementary_h0.png": complementary(0),
+        "color_strobe_triadic_h0.png": triadic(0),
+    }
+    for filename, colours in cases.items():
+        img = Image.open(os.path.join(root, filename)).convert("RGB")
+        assert img.height == 32
+        flashes = _flash_colours(img)
+        assert len(flashes) % len(colours) == 0, filename
+        assert flashes[0] == colours[0], filename
+        assert flashes[1] == colours[1], filename
+        assert flashes[-1] == colours[-1], filename
+        assert flashes[0] != flashes[-1], filename
+        assert set(flashes) == set(colours), filename
 
 
 def test_triadic_smooth_blends_use_only_triadic_hues():

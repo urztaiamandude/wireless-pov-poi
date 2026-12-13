@@ -4,6 +4,18 @@ Entries are reverse-chronological. Search this file before debugging any recurri
 
 ---
 
+### 2026-12-13 — BUG-014: Colour strobe repeated a flash colour at the tile wrap
+
+**Issue**: `color_strobe_complementary_h0.png` and `color_strobe_triadic_h0.png` restarted on the same colour when the bitmap wrapped. Complementary alternation and the triadic cycle both broke at the seam.
+
+**Root Cause**: `gen_color_strobe` numbered flashes from the start of a fixed 64-column tile. Duty 2 and gap 3 make a 5-column flash, and 64 columns hold 13 flashes. 13 mod 2 and 13 mod 3 are both 1, so the last flash used the same palette colour as the first.
+
+**Solution**: The generator snaps the tile width to a whole number of palette cycles (flash period times palette length), nearest the requested width and at least one cycle. The default 2- and 3-colour images are 60×32 with 12 flashes. The complementary pair and the triadic triple are unchanged. Only those two PNGs were regenerated.
+
+**Prevention**: `test_color_strobe_flash_count_is_multiple_of_palette` checks that the flash count divides the palette length and that the first and last flashes differ. `test_shipped_color_strobe_images_continue_palette_across_the_tile` checks the two PNGs in `pattern_images/`.
+
+---
+
 ### 2026-12-13 — BUG-013: Uploaded images showed the top row on LED 0
 
 **Issue**: A picture uploaded from the React app, the on-device page, or a sequence had its top row on LED 0 and its bottom row on LED 31. The ESP32 sequence builder also forced every image to the Width box (default 32) instead of that image's aspect ratio. Python converters defaulted to 31 rows and, when the width cap bound, clamped width only. `.pov` files written by those tools (POV1, row-major, top first) did not match the 4-byte column-major files the Teensy read.
