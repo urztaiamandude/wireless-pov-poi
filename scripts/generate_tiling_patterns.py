@@ -294,9 +294,21 @@ def gen_color_strobe(colors: list[tuple[int, int, int]], height: int,
     Every ``duty`` columns a flash appears; the remaining ``gap`` columns are
     black.  Flash *k* uses ``colors[k % len(colors)]``, so a complementary
     palette alternates its two colours and a triadic palette cycles its
-    three.  The hues stay fixed in the stored image; cycling them over time
-    is left to playback.
+    three.  The tile width is snapped from *width* to a whole number of
+    palette cycles (one flash plus its gap, times the palette length), so
+    the repeat continues the cycle.  At the default width a 2- or 3-colour
+    palette is 60 columns.  Height stays *height*.  The hues stay fixed in
+    the stored image; cycling them over time is left to playback.
     """
+    period = duty + gap
+    palette_len = len(colors)
+    if duty >= 1 and period > 0 and palette_len >= 1:
+        # A 64-column tile at duty 2 / gap 3 holds 13 flashes. 13 mod 2 and
+        # 13 mod 3 are both 1, so the wrapped image restarts on the same
+        # colour. Keep a whole number of palette cycles near the request.
+        cycle = period * palette_len
+        repeats = max(1, round(width / cycle))
+        width = repeats * cycle
     img = Image.new("RGB", (width, height))
     flash = -1
     in_flash = False

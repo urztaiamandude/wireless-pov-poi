@@ -43,6 +43,7 @@ Current issue tracker aligned to the present repository structure.
 - 2026-12-12: FIX-011 — UART frames are sized by their length. A payload byte of 0xFE no longer ends the frame. BUG-011.
 - 2026-12-12: FIX-012 — Image uploads scale to 32 rows before the Teensy, and receiveImage() refuses a frame that does not fit the 400×32 array. BUG-012.
 - 2026-12-13: FIX-013 — Uploads and POV1 files place the bottom row on LED 0. Height stays 32 unless the width cap shrinks it. Teensy auto-saves still load. ADR-021. BUG-013.
+- 2026-12-13: FIX-014 — Colour strobe tiles hold a whole number of palette cycles (60×32, 12 flashes, for the complementary and triadic images). BUG-014.
 
 ---
 
