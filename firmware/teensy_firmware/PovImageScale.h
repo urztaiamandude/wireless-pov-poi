@@ -54,6 +54,14 @@ inline PovImageSize fitPovImageSize(uint16_t srcWidth, uint16_t srcHeight) {
 }
 
 // One output row, nearest neighbor. dstRow must hold dstWidth * 3 bytes.
+//
+// src is top-first, the order a canvas or PNG uses. dstY 0 is the bottom
+// of the picture: the Teensy stores that row at pixels[column][0] and
+// displayImage() copies it to LED 0. Sampling
+// sy = srcHeight-1-(srcHeight*dstY/dstHeight) is the one vertical flip
+// for every POST /api/image. Callers leave the buffer top-first. The
+// on-device page's Flip Vertical checkbox flips before this, so checking
+// it turns the picture upside down relative to a correct upload.
 inline void scalePovImageRow(
     const uint8_t* src, uint16_t srcWidth, uint16_t srcHeight,
     uint8_t* dstRow, uint16_t dstWidth, uint16_t dstHeight, uint16_t dstY) {
@@ -61,8 +69,9 @@ inline void scalePovImageRow(
   if (srcWidth == 0 || srcHeight == 0 || dstWidth == 0 || dstHeight == 0) return;
   if (dstY >= dstHeight) return;
 
-  uint16_t sy = (uint16_t)(((uint32_t)dstY * srcHeight) / dstHeight);
-  if (sy >= srcHeight) sy = (uint16_t)(srcHeight - 1);
+  uint32_t srcRow = ((uint32_t)srcHeight * dstY) / dstHeight;
+  if (srcRow >= srcHeight) srcRow = (uint32_t)srcHeight - 1u;
+  uint16_t sy = (uint16_t)((srcHeight - 1u) - srcRow);
 
   for (uint16_t x = 0; x < dstWidth; x++) {
     uint16_t sx = (uint16_t)(((uint32_t)x * srcWidth) / dstWidth);

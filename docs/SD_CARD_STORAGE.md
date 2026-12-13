@@ -54,22 +54,38 @@ The running sketch is `firmware/teensy_firmware/teensy_firmware.ino`. It creates
 
 ## File Format
 
-### POV Image File Structure
+The sketch in `firmware/teensy_firmware/teensy_firmware.ino` reads two layouts. Both end in the same memory order: column-major, row 0 = bottom of the picture = LED 0. Paths are `/poi_images/*.pov`. An older note called the POV1 header 24 bytes; the fields below add to 20, which is what `struct.pack('<IIHHII', ...)` writes.
 
-Images are stored in a custom binary format with `.pov` extension:
+### POV1 (Python tools → SD card)
+
+`examples/image_converter.py` and `pov_sd_converter.py` write this. `loadPovImageFile` reverses rows on load, so an upright file (top row first) shows its top on LED 31.
 
 ```
-[Header: 24 bytes]
-  - Magic:    4 bytes (0x504F5631 = "POV1")
-  - Version:  4 bytes (currently 1)
-  - Width:    2 bytes (image width in pixels)
-  - Height:   2 bytes (image height in pixels)
+[Header: 20 bytes, little-endian]
+  - Magic:    4 bytes (0x504F5631, on disk as 31 56 4F 50)
+  - Version:  4 bytes (1)
+  - Width:    2 bytes
+  - Height:   2 bytes
   - DataSize: 4 bytes (width * height * 3)
-  - Reserved: 4 bytes (for future use)
+  - Reserved: 4 bytes
 
 [Image Data: width * height * 3 bytes]
-  - RGB pixel data in row-major order
-  - Each pixel: [R][G][B] (1 byte per channel)
+  - RGB, row-major, top row of the picture first
+  - Each pixel: [R][G][B]
+```
+
+### Native (Teensy auto-save)
+
+`saveImageToSD()` writes this. Load stores the pixels unchanged, so a file saved after a correct upload still shows the same way.
+
+```
+[Header: 4 bytes, little-endian]
+  - Width:  2 bytes
+  - Height: 2 bytes
+
+[Image Data: width * height * 3 bytes]
+  - RGB, column-major (x, then y)
+  - Row 0 is already the bottom LED
 ```
 
 ### Pattern Preset File Structure

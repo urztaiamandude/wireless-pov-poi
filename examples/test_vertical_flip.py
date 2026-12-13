@@ -2,11 +2,8 @@
 """
 Test script to verify image conversion maintains correct orientation.
 
-NOTE: No vertical flip is needed because the LED arrangement maps directly:
-- LED 1 (bottom of strip) displays bottom of image
-- LED 31 (top of strip) displays top of image
-
-This test verifies that images maintain their original top-to-bottom orientation.
+The PNG stays upright (top row first). POST /api/image flips once, so the
+bottom row of this file is LED 0 and the top row is LED 31.
 """
 
 import os
@@ -39,8 +36,8 @@ def test_vertical_flip():
     """Test that image orientation is maintained (no flip needed)"""
     print("Testing image orientation...")
     print("=" * 60)
-    print("NOTE: No vertical flip is applied - LEDs map directly to image pixels")
-    print("  LED 1 (bottom) = image bottom, LED 31 (top) = image top")
+    print("NOTE: The PNG is not flipped. Firmware places the bottom row on LED 0.")
+    print("  LED 0 (bottom) = image bottom, LED 31 (top) = image top")
     print()
     
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -87,7 +84,7 @@ def test_vertical_flip():
             print("✓ PASSED: Image orientation correctly preserved!")
             print("  - Top of image (y=0) is dark (as in original)")
             print("  - Bottom of image is bright (as in original)")
-            print("  - LED 1 (bottom) will show bright, LED 31 (top) will show dark")
+            print("  - LED 0 (bottom) will show bright, LED 31 (top) will show dark")
             return True
         else:
             print("❌ FAILED: Image orientation may not be correct")

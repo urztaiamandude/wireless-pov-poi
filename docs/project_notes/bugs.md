@@ -4,6 +4,18 @@ Entries are reverse-chronological. Search this file before debugging any recurri
 
 ---
 
+### 2026-12-13 — BUG-013: Uploaded images showed the top row on LED 0
+
+**Issue**: A picture uploaded from the React app, the on-device page, or a sequence had its top row on LED 0 and its bottom row on LED 31. The ESP32 sequence builder also forced every image to the Width box (default 32) instead of that image's aspect ratio. Python converters defaulted to 31 rows and, when the width cap bound, clamped width only. `.pov` files written by those tools (POV1, row-major, top first) did not match the 4-byte column-major files the Teensy read.
+
+**Root Cause**: Every web path stored RGB top-first, and `displayImage()` copies `pixels[column][i]` to LED `i`. Nothing reversed the rows. The sequence page ignored each file's dimensions. The Teensy SD reader never looked for the POV1 header.
+
+**Solution**: `scalePovImageRow` samples the bottom source row into output row 0. That is the only flip for `POST /api/image`. The page's Flip Vertical box flips before that, so it is an extra flip and defaults off. Sequence deploy sizes each image with the same fit as `fitPovImageSize`. Python defaults are height 32 and shrink height when the width cap binds; their files stay top-first. The Teensy reads POV1 (and reverses those rows) and still reads its own 4-byte column-major saves without a second flip. Built-in demos are drawn in display order and are not flipped at draw time.
+
+**Prevention**: Do not flip in the browser and in the scaler. Row 0 in the LED buffer is the bottom of the picture. ADR-021.
+
+---
+
 ### 2026-12-12 — BUG-012: Image upload taller than 32 rows wrote past the pixel array
 
 **Issue**: A raw RGB upload with height above 32 was stored in `pixels[x][y]`. The array is 400 columns by 32 rows. Height 33–64 passed the Teensy check (`IMAGE_HEIGHT * 2`) and the ESP32 check (`MAX_IMAGE_HEIGHT` 64) and wrote into the next column.

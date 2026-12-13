@@ -150,6 +150,11 @@ def test_generate_pattern_api():
     assert img.height == 31
 
 
+def test_default_pattern_height_is_32():
+    img = generate_pattern("stripes", complementary(0))
+    assert img.height == 32
+
+
 def test_generate_pattern_unknown_raises():
     with pytest.raises(ValueError):
         generate_pattern("nonexistent_pattern", complementary(0))

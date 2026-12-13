@@ -1,5 +1,6 @@
 #include <unity.h>
 
+#include "PovImageFile.h"
 #include "PovImageScale.h"
 
 void testSquareScalesToTheStrip() {
@@ -65,15 +66,91 @@ void testNearestNeighborKeepsFeByte() {
 }
 
 void testNearestNeighborSamplesSourceRows() {
-  // Two rows. Scaling to one row reads the first source row.
+  // Two rows, top then bottom. One output row is the bottom source row,
+  // because output row 0 is the bottom LED.
   const uint8_t src[] = {
       1, 2, 3,
       9, 9, 9};
   uint8_t row[3];
   scalePovImageRow(src, 1, 2, row, 1, 1, 0);
-  TEST_ASSERT_EQUAL_UINT8(1, row[0]);
-  TEST_ASSERT_EQUAL_UINT8(2, row[1]);
-  TEST_ASSERT_EQUAL_UINT8(3, row[2]);
+  TEST_ASSERT_EQUAL_UINT8(9, row[0]);
+  TEST_ASSERT_EQUAL_UINT8(9, row[1]);
+  TEST_ASSERT_EQUAL_UINT8(9, row[2]);
+}
+
+void testScalePutsTheTopSourceRowOnTheLastOutputRow() {
+  // Column of two pixels: red on top, blue on the bottom.
+  const uint8_t src[] = {
+      255, 0, 0,
+      0, 0, 255};
+  uint8_t bottom[3];
+  uint8_t top[3];
+  scalePovImageRow(src, 1, 2, bottom, 1, 2, 0);
+  scalePovImageRow(src, 1, 2, top, 1, 2, 1);
+  TEST_ASSERT_EQUAL_UINT8(0, bottom[0]);
+  TEST_ASSERT_EQUAL_UINT8(0, bottom[1]);
+  TEST_ASSERT_EQUAL_UINT8(255, bottom[2]);
+  TEST_ASSERT_EQUAL_UINT8(255, top[0]);
+  TEST_ASSERT_EQUAL_UINT8(0, top[1]);
+  TEST_ASSERT_EQUAL_UINT8(0, top[2]);
+}
+
+void testPov1HeaderAndBottomRow() {
+  // 2x2 POV1. File row 0 is red (the top). File row 1 is blue (the bottom).
+  const uint8_t header[20] = {
+      0x31, 0x56, 0x4F, 0x50,
+      1, 0, 0, 0,
+      2, 0,
+      2, 0,
+      12, 0, 0, 0,
+      0, 0, 0, 0};
+  PovFileLayout layout;
+  TEST_ASSERT_EQUAL(kPovFilePov1Header,
+                    povFileIdentify(header, 4, 400, 32, &layout));
+  TEST_ASSERT_EQUAL(kPovFilePov1,
+                    povFileIdentify(header, 20, 400, 32, &layout));
+  TEST_ASSERT_EQUAL_UINT16(2, layout.width);
+  TEST_ASSERT_EQUAL_UINT16(2, layout.height);
+
+  uint16_t x = 9;
+  uint16_t y = 9;
+  // pixel 0 is the top-left of the file → memory row 1 (the top LED).
+  TEST_ASSERT_TRUE(povFilePixelCoord(layout, 0, &x, &y));
+  TEST_ASSERT_EQUAL_UINT16(0, x);
+  TEST_ASSERT_EQUAL_UINT16(1, y);
+  // pixel 2 is the bottom-left of the file → memory row 0 (LED 0).
+  TEST_ASSERT_TRUE(povFilePixelCoord(layout, 2, &x, &y));
+  TEST_ASSERT_EQUAL_UINT16(0, x);
+  TEST_ASSERT_EQUAL_UINT16(0, y);
+}
+
+void testNativeFileKeepsColumnOrder() {
+  const uint8_t header[4] = {2, 0, 2, 0};
+  PovFileLayout layout;
+  TEST_ASSERT_EQUAL(kPovFileNative,
+                    povFileIdentify(header, 4, 400, 32, &layout));
+  uint16_t x = 0;
+  uint16_t y = 0;
+  // Column-major: index 0 is (0,0), index 1 is (0,1), index 2 is (1,0).
+  TEST_ASSERT_TRUE(povFilePixelCoord(layout, 1, &x, &y));
+  TEST_ASSERT_EQUAL_UINT16(0, x);
+  TEST_ASSERT_EQUAL_UINT16(1, y);
+  TEST_ASSERT_TRUE(povFilePixelCoord(layout, 2, &x, &y));
+  TEST_ASSERT_EQUAL_UINT16(1, x);
+  TEST_ASSERT_EQUAL_UINT16(0, y);
+}
+
+void testPov1RejectsABadSize() {
+  uint8_t header[20] = {
+      0x31, 0x56, 0x4F, 0x50,
+      1, 0, 0, 0,
+      2, 0,
+      2, 0,
+      0, 0, 0, 0,
+      0, 0, 0, 0};
+  PovFileLayout layout;
+  TEST_ASSERT_EQUAL(kPovFileInvalid,
+                    povFileIdentify(header, 20, 400, 32, &layout));
 }
 
 int main(int argc, char** argv) {
@@ -89,5 +166,9 @@ int main(int argc, char** argv) {
   RUN_TEST(testZeroSizeDoesNotFit);
   RUN_TEST(testNearestNeighborKeepsFeByte);
   RUN_TEST(testNearestNeighborSamplesSourceRows);
+  RUN_TEST(testScalePutsTheTopSourceRowOnTheLastOutputRow);
+  RUN_TEST(testPov1HeaderAndBottomRow);
+  RUN_TEST(testNativeFileKeepsColumnOrder);
+  RUN_TEST(testPov1RejectsABadSize);
   return UNITY_END();
 }

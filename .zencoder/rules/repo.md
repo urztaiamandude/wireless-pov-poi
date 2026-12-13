@@ -137,7 +137,7 @@ npm run dev
 
 **Main Files**:
 
-- `image_converter.py`: CLI tool for converting images to POV-compatible format (31px height).
+- `image_converter.py`: CLI tool for converting images to POV-compatible format (32px height).
 - `image_converter_gui.py`: GUI version of the image converter.
 
 #### Python Tools Usage & Operations

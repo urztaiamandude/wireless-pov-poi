@@ -35,7 +35,7 @@ except ImportError:
 
 # Import the conversion function from the existing module
 try:
-    from image_converter import convert_image_for_pov
+    from image_converter import convert_image_for_pov, fit_pov_size
 except ImportError:
     print("Error: Could not import image_converter module")
     print("Make sure image_converter.py is in the same directory")
@@ -58,8 +58,8 @@ class POVImageConverterGUI:
         self.original_aspect_ratio = 1.0  # Store original aspect ratio
         
         # Settings variables
-        # NOTE: HEIGHT is FIXED at 31 (matching display LEDs 1-31), WIDTH is scaled proportionally
-        self.height_var = tk.IntVar(value=31)  # Fixed: matches 31 display LEDs (LED 1-31)
+        # Height defaults to 32 display LEDs. Width keeps the aspect ratio.
+        self.height_var = tk.IntVar(value=32)
         self.max_width_var = tk.IntVar(value=200)  # Max width limit
         self.contrast_var = tk.BooleanVar(value=True)
         self.aspect_ratio_lock_var = tk.BooleanVar(value=True)
@@ -181,7 +181,7 @@ class POVImageConverterGUI:
         
         self.after_label = tk.Label(
             after_frame,
-            text="POV Format (31px high)",
+            text="POV Format (32px high)",
             font=("Arial", 9),
             fg="#7f8c8d"
         )
@@ -223,7 +223,7 @@ class POVImageConverterGUI:
         
         tk.Label(
             height_frame,
-            text="pixels (FIXED: 31 = display LEDs)",
+            text="pixels (32 display LEDs; shrinks if width caps)",
             font=("Arial", 9),
             fg="#27ae60"
         ).pack(side=tk.LEFT)
@@ -300,7 +300,7 @@ class POVImageConverterGUI:
         # Info label about LED orientation
         tk.Label(
             flip_frame,
-            text="(No vertical flip needed - LEDs map directly to image)",
+            text="(Saved upright. LED 0 shows the bottom row, LED 31 the top.)",
             font=("Arial", 8),
             fg="#7f8c8d"
         ).pack(anchor="w")
@@ -529,26 +529,13 @@ class POVImageConverterGUI:
             enhance_contrast = self.contrast_var.get()
             flip_horizontal = self.flip_horizontal_var.get()
             
-            # Calculate scale factor based on height change
-            # Apply the same scale factor to width to prevent warping
-            scale_factor = height / img.height
-            new_width = int(img.width * scale_factor)
-            
-            # Limit width
-            if new_width > max_width:
-                new_width = max_width
-            if new_width < 1:
-                new_width = 1
-            
-            # Resize with nearest neighbor for crisp pixels
-            img = img.resize((new_width, height), Image.NEAREST)
-            
-            # Apply horizontal flip if requested
+            new_width, new_height = fit_pov_size(img.width, img.height, height, max_width)
+            if new_width < 1 or new_height < 1:
+                raise ValueError("image has no pixels")
+            img = img.resize((new_width, new_height), Image.NEAREST)
+
             if flip_horizontal:
                 img = img.transpose(Image.FLIP_LEFT_RIGHT)
-            
-            # No vertical flip needed - LED 1 (bottom) maps to image bottom,
-            # LED 31 (top of 31 display LEDs) maps to image top
             
             # Enhance contrast if requested
             if enhance_contrast:

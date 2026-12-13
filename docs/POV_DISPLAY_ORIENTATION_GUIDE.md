@@ -56,11 +56,28 @@ Use simple patterns to confirm orientation before loading complex images:
 3. **Single-row marker**: A bright line on row 0 should appear at LED 0 only.
 4. **Spin test**: Display the same pattern while spinning; the image should not flip vertically.
 
+## Where the flip happens
+
+Web uploads and Python files stay **top row first**. One flip on the way into the LED buffer puts the bottom of the picture on row 0.
+
+| Path | What you send | Where it flips |
+|------|----------------|----------------|
+| React app (Dashboard, Image Lab, sequences, generated art) | Raw RGB, top row first, already fitted | `scalePovImageRow` in `POST /api/image` |
+| ESP32 page, single upload and sequence deploy | Same, top row first. Sequence width comes from each image's aspect ratio | Same scaler. **Flip Vertical** flips before that, so the box is an extra flip. Off is upright |
+| ESP32 page, generated art | Canvas, top row first | Same scaler |
+| Python PNG (`image_converter.py`) | Upright PNG | Web upload, then the same scaler |
+| Python `.pov` (POV1) | 20-byte header, row-major, top row first | Teensy `loadPovImageFile` reverses rows |
+| Teensy auto-save | 4-byte header, column-major, row 0 already the bottom | Loaded as stored. No second flip |
+| Built-in demos | Drawn into the display buffer | Not flipped at draw time |
+
+Do not flip a file and also rely on the scaler. That shows the picture upside down.
+
 ## Troubleshooting for Common Orientation Issues
-- **Upside-down image**: Ensure the converter flips vertically (`Image.FLIP_TOP_BOTTOM`) before upload.
+- **Upside-down image**: Leave the converter's vertical flip off, and leave the page's Flip Vertical box unchecked. Both are extra flips on top of the one in firmware.
+- **TOP marker**: Text drawn at the top of the file must light LED 31. Text at the bottom lights LED 0.
 - **Wrong colors**: Verify RGB order and APA102 wiring (data/clock). Confirm FastLED color order.
 - **Level Shift Issues**: Each SN74AHCT1G125 needs VCC at 5 V and OE at GND. A dark LED 0 usually means sacrificial count is still 1 in EEPROM.
-- **Stretched images**: Confirm height is fixed at 32 pixels and aspect ratio is preserved.
+- **Stretched images**: Height is 32 unless the 400-column cap binds, in which case height shrinks with the width. Do not clamp width and leave the height at 32.
 - **Missing rows**: Check image height and ensure LED indices 0-31 are addressed.
 
 ## Technical Specifications Table
@@ -70,7 +87,7 @@ Use simple patterns to confirm orientation before loading complex images:
 | Display LEDs | 32 (LED 0–LED 31) |
 | Level-shift method | 2× SN74AHCT1G125 (external). Sacrificial LED is a fallback, default count 0. |
 | Image height | 32 pixels (rows 0-31) |
-| Brightness range | 0-255 |
+| Brightness range | 0-199 (`MAX_BRIGHTNESS`) |
 | Frame rate range | 10-1000 FPS (Teensy hardware limit; validate on hardware) |
 | LED type | APA102 |
 

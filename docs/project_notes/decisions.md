@@ -307,3 +307,18 @@ The axis, bus, filter, minimum rate, and fixed-timing fallback below still stand
 **Consequences**: A cutoff that latches during the run still uses the existing cutoff path, which is not the self-test. The UART step passes only when the ESP32's token comes back. A Teensy-only USB start reports the UART step as no ping.
 
 ---
+
+### ADR-021: Row 0 is the bottom LED; POV1 flips on load
+
+**Date**: 2026-12-13
+**Status**: Active
+
+**Context**: Uploads stored the top row at index 0, and `displayImage()` copies index 0 to LED 0, so the picture was upside down. Python `.pov` files used a POV1 header the Teensy did not read. The Teensy already saved a different 4-byte layout. `MAX_BRIGHTNESS` stays 199.
+
+**Decision**: Memory row 0 is the bottom of the picture. Web RGB stays top-first and is flipped once in `scalePovImageRow`. POV1 (20-byte header, row-major, top row first, magic `0x504F5631` little-endian) is flipped once in `loadPovImageFile`. Teensy auto-save stays 4-byte little-endian width and height plus column-major pixels already in memory order, and loads without another flip. The on-device Flip Vertical checkbox and the Python `flip_vertical` flag are extra flips and default off. Height is 32 and width keeps the aspect ratio up to 400; a binding cap shrinks height.
+
+**Alternatives**: Flip inside `displayImage()`. Rejected: that would invert the built-in demos, which are drawn straight into the buffer. Flip every converter and leave the scaler alone. Rejected: the React app, the on-device page, sequences, and generated art would each need the same flip, and one of them would be missed or applied twice. Rewrite auto-save as POV1 only. Rejected: files already on cards would stop loading.
+
+**Consequences**: An image with TOP at the top of the file shows TOP on LED 31. A saved upload reloads the same way. A POV1 file written upright does too. Checking Flip Vertical shows it upside down. BUG-013.
+
+---

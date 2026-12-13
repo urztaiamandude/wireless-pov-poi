@@ -4,13 +4,13 @@ POV Image Converter
 Converts regular images to POV-compatible format.
 
 IMPORTANT: The LED strip forms the VERTICAL axis of the display.
-- HEIGHT is FIXED at 31 pixels (matching 31 display LEDs: LED 1-31)
-- WIDTH is scaled proportionally using the same scale factor as height
-- LED 1 (bottom of strip) = bottom of image
-- LED 31 (top of strip) = top of image
-- LEDs display vertical columns from left to right
-- No vertical flip is needed - the LED arrangement maps directly to image pixels
-- LED 0 is a sacrificial LED used for level shifting (not a display pixel)
+- HEIGHT defaults to 32 pixels (one row per LED, sacrificial count 0)
+- WIDTH scales with the same factor. Past max width, height shrinks too
+- Output files stay upright: the top of the picture is the first row
+- Web upload and a POV1 SD load each flip once, so LED 0 shows the bottom
+  row and LED 31 shows the top row
+- Columns play left to right
+- flip_vertical is an extra flip. Leave it off for a correct picture
 """
 
 try:
@@ -24,35 +24,44 @@ import sys
 import os
 import struct
 
-# POV binary file format constants (matches Teensy SD storage)
+# POV1 header the Teensy reads. struct.pack('<IIHHII', ...) is 20 bytes.
+# Magic is little-endian 0x504F5631 (bytes 31 56 4F 50). Pixel bytes are
+# row-major, top row first. The Teensy reverses rows on load.
 POV_MAGIC = 0x504F5631  # "POV1" in hex
 POV_VERSION = 1
-SD_MAX_DIMENSION = 1024  # Max width/height allowed by SD storage validation
+POV1_HEADER_BYTES = 20
+SD_MAX_DIMENSION = 1024  # CLI ceiling. The Teensy array is 400 by 32.
 
-# The number of display LEDs determines the fixed HEIGHT of POV images
-POV_HEIGHT = 31  # LED 0 is sacrificial; LEDs 1-31 are the 31 display pixels
+# One row per display LED. Sacrificial count default is 0, so the strip is 32.
+POV_HEIGHT = 32
+POV_MAX_WIDTH = 400
 
-def convert_image_for_pov(input_path, output_path=None, height=31, max_width=200, 
+def fit_pov_size(src_width, src_height, height=POV_HEIGHT, max_width=POV_MAX_WIDTH):
+    """Match fitPovImageSize: half-up width, and shrink height when the cap binds."""
+    if src_width <= 0 or src_height <= 0 or height <= 0 or max_width <= 0:
+        return 0, 0
+    width = (height * src_width + src_height // 2) // src_height
+    if width < 1:
+        width = 1
+    fitted_height = height
+    if width > max_width:
+        uncapped = width
+        width = max_width
+        fitted_height = (height * max_width + uncapped // 2) // uncapped
+        if fitted_height < 1:
+            fitted_height = 1
+        if fitted_height > height:
+            fitted_height = height
+    return width, fitted_height
+
+def convert_image_for_pov(input_path, output_path=None, height=POV_HEIGHT, max_width=200,
                          enhance_contrast=True, flip_horizontal=False):
     """
-    Convert an image to POV-compatible format
-    
-    The LED strip forms the VERTICAL axis, so:
-    - HEIGHT is FIXED at 31 pixels (one pixel per display LED, LEDs 1-31)
-    - WIDTH is scaled proportionally using the same scale factor as height
-    - LEDs display vertical columns from left to right
-    
-    Args:
-        input_path: Path to input image
-        output_path: Path to save converted image (optional)
-        height: Target height in pixels (default 31, matching display LEDs)
-        max_width: Maximum width in pixels (default 200)
-        enhance_contrast: Whether to enhance contrast (default True)
-        flip_horizontal: Flip image horizontally (default False)
-    
-    Note: No vertical flip is applied because the LED arrangement already
-    maps correctly: LED 1 (bottom) displays bottom of image, LED 31 (top)
-    displays top of image.
+    Convert an image to an upright PNG for web upload.
+
+    Height defaults to 32. Width keeps the aspect ratio. When width would
+    pass max_width, height shrinks by the same factor. The PNG is not
+    flipped: POST /api/image puts the bottom row on LED 0.
     """
     
     if not os.path.exists(input_path):
@@ -70,34 +79,21 @@ def convert_image_for_pov(input_path, output_path=None, height=31, max_width=200
             print(f"Converting from {img.mode} to RGB")
             img = img.convert('RGB')
         
-        # Calculate scale factor based on height change
-        # Apply the same scale factor to width to prevent warping
-        scale_factor = height / img.height
-        new_width = int(img.width * scale_factor)
-        
-        # Limit width
-        if new_width > max_width:
-            new_width = max_width
-            print(f"Width limited to {max_width} pixels")
-        
-        if new_width < 1:
-            new_width = 1
-        
-        print(f"Scale factor: {scale_factor:.4f} ({height}/{img.height})")
-        
-        # Resize with nearest neighbor for crisp pixels
-        print(f"Resizing to {new_width}x{height}")
-        img = img.resize((new_width, height), Image.NEAREST)
-        
-        # Apply horizontal flip if requested
+        new_width, new_height = fit_pov_size(img.width, img.height, height, max_width)
+        if new_width < 1 or new_height < 1:
+            print("Error: image has no pixels")
+            return False
+        if new_width == max_width and new_height != height:
+            print(f"Width capped at {max_width}; height scaled to {new_height}")
+
+        print(f"Resizing to {new_width}x{new_height}")
+        img = img.resize((new_width, new_height), Image.NEAREST)
+
         if flip_horizontal:
             print("Flipping image horizontally")
             img = img.transpose(Image.FLIP_LEFT_RIGHT)
-        
-        # No vertical flip needed: the strip runs bottom→top.
-        # LED g_displayLedStart (physical bottom) → image row 0 (top of pixel array at y=0)
-        # means the image is stored top-to-bottom and displayed bottom-to-top on the strip.
-        # Upload the image without flipping; the firmware maps row 0 → bottom LED.
+
+        # Leave the PNG upright. The upload scaler flips once.
         
         # Enhance contrast if requested
         if enhance_contrast:
@@ -123,11 +119,14 @@ def convert_image_for_pov(input_path, output_path=None, height=31, max_width=200
         return False
 
 
-def convert_image_to_pov_data(input_path, height=31, max_width=400, enhance_contrast=True,
-                              flip_horizontal=False, flip_vertical=False):
+def convert_image_to_pov_data(input_path, height=POV_HEIGHT, max_width=POV_MAX_WIDTH,
+                              enhance_contrast=True, flip_horizontal=False, flip_vertical=False):
     """
-    Convert an image to POV-compatible RGB data (width, height, bytes).
-    Returns (width, height, rgb_bytes) or None on error.
+    Convert an image to POV RGB bytes (width, height, bytes) or None.
+
+    Bytes are row-major, top row first, unless flip_vertical is set.
+    flip_vertical is an extra flip: the Teensy already reverses POV1 rows
+    so an unflipped file shows LED 31 as the top of the picture.
     """
     if not os.path.exists(input_path):
         return None
@@ -135,13 +134,10 @@ def convert_image_to_pov_data(input_path, height=31, max_width=400, enhance_cont
         img = Image.open(input_path)
         if img.mode != 'RGB':
             img = img.convert('RGB')
-        scale_factor = height / img.height
-        new_width = int(img.width * scale_factor)
-        if new_width > max_width:
-            new_width = max_width
-        if new_width < 1:
-            new_width = 1
-        img = img.resize((new_width, height), Image.NEAREST)
+        new_width, new_height = fit_pov_size(img.width, img.height, height, max_width)
+        if new_width < 1 or new_height < 1:
+            return None
+        img = img.resize((new_width, new_height), Image.NEAREST)
         if flip_horizontal:
             img = img.transpose(Image.FLIP_LEFT_RIGHT)
         if flip_vertical:
@@ -154,7 +150,7 @@ def convert_image_to_pov_data(input_path, height=31, max_width=400, enhance_cont
         return None
 
 
-def save_as_pov(input_path, output_path=None, height=31, max_width=400,
+def save_as_pov(input_path, output_path=None, height=POV_HEIGHT, max_width=POV_MAX_WIDTH,
                 enhance_contrast=True, flip_horizontal=False, flip_vertical=False):
     """
     Convert an image to .pov format for direct SD card upload.
@@ -177,10 +173,14 @@ def save_as_pov(input_path, output_path=None, height=31, max_width=400,
         data_size = width * height * 3
         header = struct.pack('<IIHHII',
             POV_MAGIC, POV_VERSION, width, height, data_size, 0)
+        if len(header) != POV1_HEADER_BYTES:
+            print(f"Error: POV1 header is {len(header)} bytes, expected {POV1_HEADER_BYTES}")
+            return False
         with open(output_path, 'wb') as f:
             f.write(header)
             f.write(rgb_data)
         print(f"Saved .pov file: {output_path} ({width}x{height})")
+        print("Row 0 is the top of the picture. Copy it to /poi_images on the SD card.")
         return True
     except Exception as e:
         print(f"Error writing .pov file: {e}")
@@ -200,7 +200,7 @@ def print_usage():
     print("Options:")
     print("  --pov         Output .pov format for SD card (default: PNG for web upload)")
     print("  --batch       Batch convert all images in directory")
-    print("  --height N    Target height in pixels (default: 32)")
+    print("  --height N    Target height in pixels (default: 32, one row per LED)")
     print("  --max-width N Max width in pixels (default: 400, max 1024 for .pov)")
     print()
     print("Examples:")
@@ -209,7 +209,7 @@ def print_usage():
     print("  python image_converter.py --pov photo.jpg images/heart.pov")
     print("  python image_converter.py --pov --batch ./photos ./sd_images")
     print()
-    print("For .pov output: Copy files to SD card /images/ folder, then load via web UI.")
+    print("For .pov output: Copy files to SD card /poi_images/, then load via web UI.")
     print()
     print("GUI: Run pov_sd_converter.py for a visual interface.")
 
@@ -226,7 +226,7 @@ def main():
         if opt in args:
             args.remove(opt)
 
-    height = 31
+    height = POV_HEIGHT
     max_width = 400
     i = 0
     while i < len(args):
@@ -261,7 +261,7 @@ def main():
                 if save_as_pov(inp, out, height=height, max_width=max_width):
                     count += 1
         print(f"\nConverted {count} images to {output_dir}")
-        print("Copy the .pov files to your SD card /images/ folder.")
+        print("Copy the .pov files to your SD card /poi_images/ folder.")
         sys.exit(0 if count > 0 else 1)
 
     input_path = args[0]
@@ -270,7 +270,7 @@ def main():
     if pov_mode:
         success = save_as_pov(input_path, output_path, height=height, max_width=max_width)
         if success:
-            print("\nCopy this .pov file to your SD card /images/ folder.")
+            print("\nCopy this .pov file to your SD card /poi_images/ folder.")
             print("Then load it via the web interface (SD Card Storage section).")
     else:
         success = convert_image_for_pov(input_path, output_path, height=height, max_width=max_width)

@@ -6,12 +6,12 @@ This guide explains how images are automatically converted to POV-compatible for
 
 **IMPORTANT: The LED strip forms the VERTICAL axis of the POV display.**
 
-- **HEIGHT is FIXED at 32 pixels** - This matches the 32 display LEDs (hardware level shifter used)
-- **WIDTH is SCALED PROPORTIONALLY** - Using the same scale factor as height to prevent warping
+- **HEIGHT is 32 pixels** — one row per display LED. When the width cap binds, height shrinks so the aspect ratio holds
+- **WIDTH is SCALED PROPORTIONALLY** — same factor as height, at most 400 columns
 - **LED 0 (bottom)** displays the **bottom** of the image
-- **LED 31 (top of 32-LED strip)** displays the **top** of the image
-- **LEDs display vertical columns** from left to right
-- **No vertical flip is needed** - The LED arrangement maps directly to image pixels
+- **LED 31 (top of the strip)** displays the **top** of the image
+- **Columns play left to right**
+- **Files stay upright** (top row first). `scalePovImageRow` flips a web upload once. A POV1 file is flipped once when the Teensy loads it. Do not also flip in the converter
 
 ## Conversion Flow
 
@@ -76,22 +76,16 @@ This guide explains how images are automatically converted to POV-compatible for
 
 **Code Location:** `examples/image_converter.py`
 
-### 4. Teensy Processing (Final Stage)
+### 4. ESP32 scale, then Teensy store
 
 **Process:**
-1. Teensy receives image data from ESP32
-2. If image is already 32px high: store directly
-3. If image needs conversion: perform nearest-neighbor resize
-4. Store in LED display buffer
-5. Ready for POV display
+1. `POST /api/image` receives raw RGB, top row first
+2. `fitPovImageSize` sets height to 32 and width from the aspect ratio, capped at 400. A binding cap shrinks height
+3. `scalePovImageRow` samples `sy = srcHeight - 1 - (srcHeight * dstY / dstHeight)`, so output row 0 is the bottom of the picture
+4. The Teensy stores that order in `receiveImage()`. It does not flip again
+5. `displayImage()` copies `pixels[column][i]` to LED `i`
 
-**Advantages:**
-- Teensy 4.1 runs at 600 MHz (plenty of power)
-- Handles any edge cases
-- Final validation and storage
-- Supports direct serial upload
-
-**Code Location:** `teensy_firmware/teensy_firmware.ino` - `receiveImage()`
+**Code Location:** `firmware/teensy_firmware/PovImageScale.h`, called from `firmware/esp32_firmware/esp32_firmware.ino`. The Teensy store is `receiveImage()` in `teensy_firmware.ino`.
 
 ## Conversion Specifications
 
@@ -101,16 +95,16 @@ This guide explains how images are automatically converted to POV-compatible for
 - **Proportions:** Maintained from source image to prevent warping
 
 ### LED Orientation
-- **LED 1** (bottom of strip): Displays **bottom** of image
-- **LED 31** (top of 32-LED strip): Displays **top** of image
-- **No flip needed:** The LED arrangement maps directly to image coordinates
-- **When spinning:** Image scrolls naturally in correct orientation
+- **LED 0** (bottom of strip): Displays **bottom** of image (stored row 0)
+- **LED 31** (top of strip): Displays **top** of image (stored row 31)
+- **One flip:** It happens in `scalePovImageRow` for web uploads, and in `loadPovImageFile` for POV1 files. The on-device Flip Vertical checkbox and `flip_vertical` in the Python tools are extra flips
+- **When spinning:** Columns advance left to right and the picture tiles at its own width
 
 ### Algorithm
 - **Method:** Nearest-neighbor interpolation
-- **No flip needed:** LEDs map directly to image pixels
-- **Reason:** Preserves crisp pixels for LED display
-- **Result:** Sharp, clear images on POV display with natural scrolling
+- **Vertical sample:** Output row 0 reads the bottom source row
+- **Width cap:** Height shrinks instead of clamping width alone
+- **Result:** Sharp pixels, upright on the strip
 
 ### Color Space
 - **Format:** RGB (24-bit color)
@@ -118,9 +112,9 @@ This guide explains how images are automatically converted to POV-compatible for
 - **Storage:** 3 bytes per pixel
 
 ### Size Limits
-- **Height:** Always 32 pixels (fixed)
-- **Width:** Variable based on aspect ratio
-- **Minimum:** 1×32 pixels = 96 bytes
+- **Height:** 32 pixels, or less when a picture wider than 400 columns is scaled down
+- **Width:** From the aspect ratio, at most 400
+- **Minimum:** 1×1
 - **Typical:** 64×32 pixels = 6,144 bytes (2:1 aspect ratio)
 
 ## Testing Image Conversion
@@ -277,7 +271,7 @@ async function convertImageToPOVFormat(file) {
     ctx.imageSmoothingEnabled = false; // Nearest neighbor
     ctx.drawImage(img, 0, 0, targetWidth, targetHeight);
     
-    // No flip needed - LEDs map directly to image pixels
+    // Top row first. The ESP32 scaler flips so LED 0 is the bottom.
     const imageData = ctx.getImageData(0, 0, targetWidth, targetHeight);
     
     // Extract RGB data
@@ -288,51 +282,23 @@ async function convertImageToPOVFormat(file) {
 ### Python (Image Converter)
 
 ```python
-def convert_image_for_pov(input_path, output_path=None,
-                         height=32, max_width=200):
-    img = Image.open(input_path)
-    
-    # HEIGHT is fixed (display LEDs), WIDTH is scaled proportionally
-    scale_factor = height / img.height
-    new_width = int(img.width * scale_factor)
-    if new_width > max_width:
-        new_width = max_width
-    
-    # Resize with nearest neighbor
-    img = img.resize((new_width, height), Image.NEAREST)
-    
-    # No flip needed - LEDs map directly to image pixels
-    
-    # Save result
-    img.save(output_path, 'PNG')
-    return True
+new_width, new_height = fit_pov_size(img.width, img.height, height=32, max_width=400)
+img = img.resize((new_width, new_height), Image.NEAREST)
+# Leave the PNG upright. Upload flips once.
+img.save(output_path, 'PNG')
 ```
 
-### C++ (Teensy Processing)
+`fit_pov_size` matches the firmware: half-up width, and a width past 400 shrinks the height.
+
+### C++ (upload scaler)
 
 ```cpp
-void receiveImage() {
-    uint8_t srcWidth = cmdBuffer[4];
-    uint8_t srcHeight = cmdBuffer[5];
-    
-    // HEIGHT is fixed (DISPLAY_LEDS), WIDTH is scaled proportionally
-    uint8_t targetHeight = DISPLAY_LEDS;  // 32
-    float scaleFactor = (float)targetHeight / srcHeight;
-    uint8_t targetWidth = (uint8_t)(srcWidth * scaleFactor);
-    if (targetWidth > MAX_IMAGE_WIDTH) targetWidth = MAX_IMAGE_WIDTH;
-    
-    // Nearest-neighbor resize
-    for (uint8_t ty = 0; ty < targetHeight; ty++) {
-        for (uint8_t tx = 0; tx < targetWidth; tx++) {
-            uint8_t sx = (tx * srcWidth) / targetWidth;
-            uint8_t sy = (ty * srcHeight) / targetHeight;
-            
-            // Copy pixel from source to target
-            images[0].pixels[tx][ty] = getSourcePixel(sx, sy);
-        }
-    }
-}
+// PovImageScale.h — one output row. dstY 0 is the bottom of the picture.
+uint32_t srcRow = ((uint32_t)srcHeight * dstY) / dstHeight;
+uint16_t sy = (uint16_t)((srcHeight - 1u) - srcRow);
 ```
+
+The Teensy stores the rows it is sent. It does not scale and it does not flip a UART image.
 
 ## Performance Metrics
 

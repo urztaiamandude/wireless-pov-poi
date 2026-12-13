@@ -111,7 +111,7 @@ The AP password is `povpoi123`. Routes have no auth.
 Not firmware. These can land without a Teensy or ESP32 change. Firmware and docs-only edits stay in separate pull requests.
 
 - [ ] `firmware/esp32_firmware/webui/components/WiringGuide.tsx` draws UART, power, and pins 11/13 straight to the strip. It does not show the two SN74AHCT1G125 gates (VCC 5 V, OE to GND) on those pins.
-- [ ] `examples/image_converter.py` and `examples/image_converter_gui.py` still default to 31 rows and comments that say LED 0 is sacrificial. The build default is 32 display LEDs (`DEFAULT_SACRIFICIAL_LEDS` 0). The CLI `--height` help text already says 32 while the variable starts at 31.
+- [x] `examples/image_converter.py` and `examples/image_converter_gui.py` default to 32 rows. A width cap shrinks height. Output stays upright; the firmware places the bottom row on LED 0.
 - [ ] Decide whether to delete [docs/SD_IMPLEMENTATION_SUMMARY.md](docs/SD_IMPLEMENTATION_SUMMARY.md). It is marked obsolete and describes `firmware/teensy41/`, which is not in the tree. Running SD code is in `teensy_firmware.ino` (`/poi_images`, `/poi_patterns`).
 - [ ] State pattern `speed` as 1–255 in `docs/API.md` (see the check in Recently completed). Retro Strobe's 1–127 slider limit belongs in that sentence.
 - [ ] Multi-poi controls in the React app after the firmware sync items above work on hardware. The dashboard still seeds one local device card. It does not drive ESP-NOW.

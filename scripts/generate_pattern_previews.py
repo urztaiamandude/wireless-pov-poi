@@ -33,7 +33,7 @@ except ImportError:
 # ── Configuration ────────────────────────────────────────────────────
 # Matches default g_displayLeds (runtime-configurable via web UI Advanced Settings).
 # Adjust if your device uses a different display LED count.
-NUM_LEDS = 31
+NUM_LEDS = 32
 FRAMES_PER_PREVIEW = 120 # Number of animation frames to capture
 LED_PIXEL_W = 2          # Width of each LED in pixels per frame column
 LED_PIXEL_H = 6          # Height of each LED in pixels
@@ -542,7 +542,7 @@ def main():
         f.write("# Pattern Previews\n\n")
         f.write("Static renders of all 18 firmware LED patterns.\n")
         f.write("Each image shows the pattern animating over time (left to right).\n")
-        f.write("Vertical axis = LED position on the strip (31 display LEDs).\n\n")
+        f.write("Vertical axis = LED position on the strip (32 display LEDs).\n\n")
         f.write("**Regenerate:** `python3 scripts/generate_pattern_previews.py`\n\n")
 
         f.write("## Basic Patterns (0-10)\n\n")

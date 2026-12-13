@@ -1,10 +1,10 @@
 # Troubleshooting Flowchart
 
 ## Upside-Down Images
-1. Check device orientation settings.
-2. Ensure the source image is not flipped.
-3. Adjust the output settings for correct orientation.
-4. Run a test image to verify correction.
+1. Leave Flip Vertical unchecked, and leave the Python `flip_vertical` option off. Those are extra flips.
+2. The file itself stays upright (top row first). Firmware puts that top row on LED 31.
+3. Upload an image with TOP at the top. LED 31 should show it.
+4. A second flip in a converter plus the firmware flip is what turns the picture over.
 
 ## Incorrect Colors
 1. Verify color settings in device configuration.

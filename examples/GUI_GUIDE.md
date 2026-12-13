@@ -56,12 +56,12 @@
 - Real-time preview updates when settings change
 
 ### 3. Conversion Settings
-- **Width**: Target width in pixels (1-100, default: 32 for POV system)
-- **Max Height**: Maximum height in pixels (1-200, default: 64)
+- **Height**: Target height in pixels (default 32, one row per LED). Shrinks when the width cap binds
+- **Max Width**: Maximum width in pixels (default 200 in this GUI; the Teensy stores at most 400)
 - **Enhance Contrast**: Toggle contrast enhancement for better visibility
-- **Lock Aspect Ratio**: When checked, changing width automatically updates height (and vice versa) to maintain original proportions
-- **Flip Vertical**: Skip the automatic vertical flip (useful for pre-flipped images)
+- **Lock Aspect Ratio**: When checked, the preview keeps the source proportions
 - **Flip Horizontal**: Mirror the image left-to-right
+- The PNG is saved upright. LED 0 shows the bottom row after upload. There is no vertical-flip checkbox in this GUI. `pov_sd_converter.py` has an extra vertical flip, off by default
 
 ### 4. Action Buttons
 - **Convert & Save**: Convert current image and save to chosen location
@@ -189,10 +189,10 @@ Currently, the application uses standard OS file dialog shortcuts:
 
 ## Tips for Best Results
 
-The GUI still defaults to a height of 31 and the session log below shows that default (`31x23`, `31x40`). The poi strip is 32 APA102 LEDs with sacrificial count defaulting to 0. A 31-row image does not fill the strip. The script has not been changed in this docs pass.
+The GUI defaults to a height of 32. The session log below is an old transcript from when the default was 31.
 
 1. **Use High Contrast Images**: Better visibility on LEDs
-2. **Simple Designs**: Complex details are lost at 32 display rows. The converter default of 31 is narrower than the strip.
+2. **Simple Designs**: Complex details are lost at 32 display rows.
 3. **Portrait Orientation**: Works best for POV display
 4. **Test Settings**: Try with/without contrast enhancement
 5. **Batch Similar Images**: Same settings applied to all
