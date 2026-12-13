@@ -427,22 +427,61 @@ def test_strobe_has_colour_columns():
     assert has_colour, "Strobe should contain coloured flash columns"
 
 
-def test_color_strobe_hue_changes_across_width():
-    """Colour strobe flash columns should shift hue across the image."""
-    img = generate_pattern("color_strobe", complementary(0))
-    first_flash = None
-    last_flash = None
+def _flash_colours(img: Image.Image) -> list:
+    """Colours of successive flashes (runs of non-black columns), in order."""
+    flashes = []
+    in_flash = False
+    mid = img.height // 2
     for x in range(img.width):
-        px = img.getpixel((x, img.height // 2))
+        px = img.getpixel((x, mid))
         if px != (0, 0, 0):
-            if first_flash is None:
-                first_flash = px
-            last_flash = px
-    assert first_flash is not None and last_flash is not None
-    # The first and last flash colours should differ (hue rotated)
-    assert first_flash != last_flash, (
-        "Colour strobe flash colours should change across the image width"
-    )
+            if not in_flash:
+                flashes.append(px)
+                in_flash = True
+        else:
+            in_flash = False
+    return flashes
+
+
+def test_color_strobe_complementary_alternates_two_colours():
+    """Complementary colour strobe flashes alternate its two colours, 180° apart."""
+    colours = complementary(0)
+    flashes = _flash_colours(generate_pattern("color_strobe", colours))
+    assert len(flashes) > 2
+    assert set(flashes) == set(colours)
+    for k, px in enumerate(flashes):
+        assert px == colours[k % 2]
+
+
+def test_color_strobe_triadic_cycles_three_colours():
+    """Triadic colour strobe flashes cycle its three colours, 120° apart."""
+    colours = triadic(0)
+    flashes = _flash_colours(generate_pattern("color_strobe", colours))
+    assert len(flashes) > 3
+    assert set(flashes) == set(colours)
+    for k, px in enumerate(flashes):
+        assert px == colours[k % 3]
+
+
+def test_triadic_smooth_blends_use_only_triadic_hues():
+    """Triadic gradient/wave/zigzag/spiral/plasma blends stay on hues 0, 120, 240."""
+    import colorsys
+    allowed = {0, 120, 240}
+    for name in ["gradient", "wave", "zigzag", "spiral", "plasma"]:
+        img = generate_pattern(name, triadic(0))
+        hues = set()
+        for r, g, b in img.getdata():
+            h, s, _v = colorsys.rgb_to_hsv(r / 255, g / 255, b / 255)
+            if s > 0.15:
+                hues.add(round(h * 360) % 360)
+        assert hues <= allowed, f"{name} triadic uses off-palette hues {sorted(hues - allowed)}"
+
+
+def test_triadic_helix_and_diamonds_show_three_colours():
+    for name in ["helix", "diamonds"]:
+        img = generate_pattern(name, triadic(0))
+        colours = {px for px in img.getdata() if px != (0, 0, 0)}
+        assert set(triadic(0)) <= colours, f"{name} triadic is missing a palette colour"
 
 
 def test_rain_has_non_blank_and_blank_columns():
