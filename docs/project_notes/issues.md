@@ -42,6 +42,7 @@ Current issue tracker aligned to the present repository structure.
 - 2026-12-07: FIRMWARE — Bring-up self-test over USB serial, UART `0x17`, and `/api/selftest`. The run does not drive pin 2. No button pin, so there is no held-button start. ADR-020.
 - 2026-12-12: FIX-011 — UART frames are sized by their length. A payload byte of 0xFE no longer ends the frame. BUG-011.
 - 2026-12-12: FIX-012 — Image uploads scale to 32 rows before the Teensy, and receiveImage() refuses a frame that does not fit the 400×32 array. BUG-012.
+- 2026-12-13: FIX-013 — Uploads and POV1 files place the bottom row on LED 0. Height stays 32 unless the width cap shrinks it. Teensy auto-saves still load. ADR-021. BUG-013.
 
 ---
 

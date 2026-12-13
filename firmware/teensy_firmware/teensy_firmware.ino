@@ -29,6 +29,7 @@
 #include <EEPROM.h>
 #include "UartFrame.h"
 #include "PovImageScale.h"
+#include "PovImageFile.h"
 
 // Teensy 4.1 PSRAM support - declare external_psram_size if not already declared
 #ifdef ARDUINO_TEENSY41
@@ -884,7 +885,9 @@ void createDemoImages() {
     for (int y = 0; y < H; y++) {
       // Parametric heart: map pixel to normalised coordinates
       float nx = (x - cxH) / 14.0;
-      float ny = -(y - cyH + 2) / 14.0;  // flip y, shift centre up
+      // Negate y and shift the centre. The heart is drawn straight into
+      // the display buffer. displayImage() does not flip this bitmap.
+      float ny = -(y - cyH + 2) / 14.0;
       float eq = (nx * nx + ny * ny - 1.0);
       eq = eq * eq * eq - nx * nx * ny * ny * ny;
       if (eq <= 0.0) {
@@ -1320,8 +1323,11 @@ void receiveImage() {
   Serial.println(" bytes)");
 
   // The array is [IMAGE_MAX_WIDTH][IMAGE_HEIGHT]. The ESP32 scales uploads
-  // to 400×32. A frame that is still too tall or too wide is dropped
-  // here so the write below cannot walk into the next column.
+  // to at most 400×32 and writes row 0 as the bottom of the picture
+  // (scalePovImageRow). This function stores that order. A second flip
+  // here would turn every web upload upside down. A frame that is still
+  // too tall or too wide is dropped so the write cannot walk into the
+  // next column.
   if (srcWidth == 0 || srcHeight == 0 ||
       srcWidth > IMAGE_MAX_WIDTH || srcHeight > IMAGE_HEIGHT) {
     Serial.print("Image rejected: ");
@@ -1462,7 +1468,9 @@ void displayImage() {
       leds[i] = CRGB::Black;
     }
   }
-  // Clear rows beyond the image height within the display range
+  // Row 0 of the bitmap is the bottom of the picture (LED 0 when the
+  // sacrificial count is 0). Uploads are flipped once in scalePovImageRow
+  // before they get here. The built-in demos are drawn in this order.
   for (int i = 0; i < g_displayLeds; i++) {
     leds[i + g_displayLedStart] = (i < img.height) ? img.pixels[currentColumn][i] : CRGB::Black;
   }
@@ -2107,6 +2115,64 @@ void sendStatus() {
 
 void autoLoadImagesFromSD();
 void autoLoadPatternPreset();
+bool loadPovImageFile(File& file, uint8_t slot);
+
+// Read one .pov into images[slot]. POV1 is row-major and top-first; rows
+// are reversed so row 0 in memory is the bottom of the picture. A file
+// this sketch saved is column-major and already in that order.
+bool loadPovImageFile(File& file, uint8_t slot) {
+  if (slot >= MAX_IMAGES) return false;
+
+  uint8_t header[kPov1HeaderBytes];
+  for (uint8_t i = 0; i < 4; i++) {
+    int b = file.read();
+    if (b < 0) return false;
+    header[i] = (uint8_t)b;
+  }
+
+  PovFileLayout layout;
+  PovFileKind kind = povFileIdentify(header, 4, IMAGE_MAX_WIDTH, IMAGE_HEIGHT, &layout);
+  if (kind == kPovFilePov1Header) {
+    for (uint8_t i = 4; i < kPov1HeaderBytes; i++) {
+      int b = file.read();
+      if (b < 0) return false;
+      header[i] = (uint8_t)b;
+    }
+    kind = povFileIdentify(header, kPov1HeaderBytes, IMAGE_MAX_WIDTH, IMAGE_HEIGHT, &layout);
+  }
+  if (kind != kPovFilePov1 && kind != kPovFileNative) return false;
+
+  const uint32_t pixelBytes = (uint32_t)layout.width * (uint32_t)layout.height * 3u;
+  const uint32_t headerBytes = (kind == kPovFilePov1) ? (uint32_t)kPov1HeaderBytes : 4u;
+  if ((uint32_t)file.size() < headerBytes + pixelBytes) return false;
+
+  images[slot].active = false;
+  images[slot].width = layout.width;
+  images[slot].height = layout.height;
+
+  const uint32_t count = (uint32_t)layout.width * (uint32_t)layout.height;
+  for (uint32_t i = 0; i < count; i++) {
+    int r = file.read();
+    int g = file.read();
+    int b = file.read();
+    if (r < 0 || g < 0 || b < 0) {
+      images[slot].active = false;
+      return false;
+    }
+    uint16_t x = 0;
+    uint16_t y = 0;
+    if (!povFilePixelCoord(layout, i, &x, &y)) {
+      images[slot].active = false;
+      return false;
+    }
+    images[slot].pixels[x][y].r = (uint8_t)r;
+    images[slot].pixels[x][y].g = (uint8_t)g;
+    images[slot].pixels[x][y].b = (uint8_t)b;
+  }
+
+  images[slot].active = true;
+  return true;
+}
 
 void initSDCard() {
   Serial.print("Initializing SD card...");
@@ -2185,66 +2251,14 @@ void autoLoadImagesFromSD() {
     File file = SD.open(filepath, FILE_READ);
     if (!file) continue;
     
-    // Read 4-byte header: width (2 bytes little-endian) + height (2 bytes little-endian)
-    int b0 = file.read(), b1 = file.read(), b2 = file.read(), b3 = file.read();
-    if (b0 < 0 || b1 < 0 || b2 < 0 || b3 < 0) {
+    if (!loadPovImageFile(file, slot)) {
       file.close();
       Serial.print("autoLoadImages: skipping ");
       Serial.print(filepath);
-      Serial.println(" (truncated header)");
+      Serial.println(" (unreadable .pov)");
       continue;
     }
-    uint16_t width  = (uint16_t)b0 | ((uint16_t)b1 << 8);
-    uint16_t height = (uint16_t)b2 | ((uint16_t)b3 << 8);
-    
-    if (width == 0 || width > IMAGE_MAX_WIDTH || height == 0 || height > IMAGE_HEIGHT) {
-      file.close();
-      Serial.print("autoLoadImages: skipping ");
-      Serial.print(filepath);
-      Serial.println(" (invalid dimensions)");
-      continue;
-    }
-    
-    // Validate that the file contains the full RGB payload: 4-byte header + width*height*3 bytes
-    uint32_t expectedSize = 4UL + (uint32_t)width * (uint32_t)height * 3UL;
-    if ((uint32_t)file.size() < expectedSize) {
-      file.close();
-      Serial.print("autoLoadImages: skipping ");
-      Serial.print(filepath);
-      Serial.println(" (truncated payload)");
-      continue;
-    }
-    
-    images[slot].width  = width;
-    images[slot].height = height;
-    
-    bool readError = false;
-    for (int x = 0; x < width && !readError; x++) {
-      for (int y = 0; y < height; y++) {
-        int r = file.read();
-        int g = file.read();
-        int b = file.read();
-        if (r < 0 || g < 0 || b < 0) {
-          readError = true;
-          break;
-        }
-        images[slot].pixels[x][y].r = (uint8_t)r;
-        images[slot].pixels[x][y].g = (uint8_t)g;
-        images[slot].pixels[x][y].b = (uint8_t)b;
-      }
-    }
-    
     file.close();
-    
-    if (readError) {
-      Serial.print("autoLoadImages: skipping ");
-      Serial.print(filepath);
-      Serial.println(" (short read while loading pixels)");
-      continue;
-    }
-    
-    // Only mark slot active after a complete, successful read
-    images[slot].active = true;
     
     Serial.print("autoLoadImages: loaded ");
     Serial.print(filepath);
@@ -2324,14 +2338,14 @@ void saveImageToSD() {
   
   POVImage& img = images[imgIndex];
   
-  // Write header: width (2 bytes), height (2 bytes) for supporting larger images
-  // Note: This changes the file format. Old files (1 byte width/height) won't be compatible.
+  // Native header: width and height, little-endian. Pixels are column-major
+  // and already in display order (row 0 is the bottom LED). POV1 files
+  // from the Python tools use a 20-byte header; loadPovImageFile reads both.
   file.write((uint8_t)(img.width & 0xFF));        // Low byte
   file.write((uint8_t)((img.width >> 8) & 0xFF)); // High byte
   file.write((uint8_t)(img.height & 0xFF));       // Low byte
   file.write((uint8_t)((img.height >> 8) & 0xFF));// High byte
   
-  // Write pixel data (RGB, row by row)
   for (int x = 0; x < img.width; x++) {
     for (int y = 0; y < img.height; y++) {
       file.write(img.pixels[x][y].r);
@@ -2380,38 +2394,18 @@ void loadImageFromSD() {
     return;
   }
   
-  // Read header: width (2 bytes), height (2 bytes)
-  uint16_t width = file.read();           // Low byte
-  width |= (file.read() << 8);            // High byte
-  uint16_t height = file.read();          // Low byte
-  height |= (file.read() << 8);           // High byte
-  
-  if (width > IMAGE_MAX_WIDTH || height > IMAGE_HEIGHT) {
-    Serial.println("Image dimensions too large");
+  if (!loadPovImageFile(file, imgIndex)) {
+    Serial.println("Image load failed");
     file.close();
     sendAck(0x24);
     return;
   }
   
-  // Set image properties
-  images[imgIndex].width = width;
-  images[imgIndex].height = height;
-  images[imgIndex].active = true;
-  
-  // Read pixel data
-  for (int x = 0; x < width; x++) {
-    for (int y = 0; y < height; y++) {
-      images[imgIndex].pixels[x][y].r = file.read();
-      images[imgIndex].pixels[x][y].g = file.read();
-      images[imgIndex].pixels[x][y].b = file.read();
-    }
-  }
-  
   file.close();
   Serial.print("Image loaded successfully (");
-  Serial.print(width);
+  Serial.print(images[imgIndex].width);
   Serial.print("x");
-  Serial.print(height);
+  Serial.print(images[imgIndex].height);
   Serial.println(")");
   sendAck(0x24);
 }

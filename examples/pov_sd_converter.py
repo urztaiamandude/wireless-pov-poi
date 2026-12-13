@@ -47,11 +47,12 @@ except ImportError:
 
 SD_INSTRUCTIONS = (
     "1. Copy the .pov files to your SD card\n"
-    "2. Create folder: /images/ (if it doesn't exist)\n"
-    "3. Place .pov files in /images/\n"
+    "2. Create folder: /poi_images/ (if it doesn't exist)\n"
+    "3. Place .pov files in /poi_images/\n"
     "4. Insert SD card into Teensy, connect to web UI\n"
     "5. Use 'Refresh List' and 'Load' in SD Card Storage section\n\n"
-    "PlatformIO firmware uses /images/ (Arduino IDE may use /poi_images/)"
+    "Leave Flip vertical off. The file stays upright and the Teensy\n"
+    "puts the bottom row on LED 0. Checking it turns the picture over."
 )
 
 
@@ -139,7 +140,7 @@ class POVSDConverterApp:
                        command=self.on_change).pack(side=tk.LEFT)
         tk.Checkbutton(row2, text="Flip horizontal", variable=self.flip_h_var,
                        command=self.on_change).pack(side=tk.LEFT, padx=(15, 0))
-        tk.Checkbutton(row2, text="Flip vertical", variable=self.flip_v_var,
+        tk.Checkbutton(row2, text="Flip vertical (extra)", variable=self.flip_v_var,
                        command=self.on_change).pack(side=tk.LEFT, padx=(15, 0))
 
         # Actions

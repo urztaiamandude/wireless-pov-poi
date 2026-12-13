@@ -32,7 +32,7 @@ python image_converter_gui.py
 **Steps:**
 1. Click "Select Image" to choose an image
 2. Preview the conversion in real-time
-3. Adjust settings if needed (width: 31px, max height: 64px)
+3. Adjust settings if needed (height: 32px, one row per LED)
 4. Click "Convert & Save" to save the POV-compatible image
 5. Upload to your POV device via web interface
 
@@ -135,10 +135,11 @@ python image_converter.py photo.jpg converted.png
 
 ### Size Requirements
 
-The poi firmware shows **32** APA102 LEDs. `DEFAULT_SACRIFICIAL_LEDS` is 0, so all 32 are display pixels. These Python tools still default to a height of **31** and still describe LED 0 as sacrificial. That default does not match the current strip. Pass a height of 32 until the scripts are updated. Do not treat 31 as the LED count.
+The poi firmware shows **32** APA102 LEDs. `DEFAULT_SACRIFICIAL_LEDS` is 0, so all 32 are display pixels. The Python tools default to height **32**.
 
-- **Height**: one row per display LED. The scripts default to 31; the firmware display height defaults to 32.
+- **Height**: one row per display LED. Default 32. When the width cap binds, height shrinks with it.
 - **Width**: scaled from the source. The Teensy accepts up to 400 columns.
+- **Orientation**: output files stay upright. The firmware puts the bottom row on LED 0 and the top row on LED 31.
 - **Format**: JPG, PNG, GIF (non-animated)
 
 ### Automatic Conversion
@@ -149,7 +150,7 @@ The system automatically converts images to POV-compatible format:
 - **Command-Line Script**: Use `image_converter.py` to pre-convert images
 - **Teensy Processing**: Final image processing and storage handled by Teensy 4.1
 
-The converters resize the **height** to the LED axis (script default 31, firmware display 32) and scale the width. Heights the script is given above its max are cropped. The strip is not 31 pixels wide.
+The converters resize the **height** to the LED axis (default 32) and scale the width. A width past the cap shrinks the height. The strip is not 32 pixels wide.
 
 ### Design Tips
 - Use high contrast colors

@@ -41,7 +41,7 @@ except ImportError:
 
 # ── Defaults ─────────────────────────────────────────────────────────
 # Matches default g_displayLeds (runtime-configurable via web UI).
-DEFAULT_HEIGHT = 31
+DEFAULT_HEIGHT = 32
 DEFAULT_OUTPUT_DIR = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
     "pattern_images",
@@ -549,7 +549,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--height", type=int, default=DEFAULT_HEIGHT,
-        help="Image height in pixels (default: 31, matching display LEDs)",
+        help="Image height in pixels (default: 32, one row per display LED)",
     )
     parser.add_argument(
         "--hues", type=float, nargs="+", default=None,

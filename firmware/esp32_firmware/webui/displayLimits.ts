@@ -48,7 +48,10 @@ export function clampSequenceDuration(ms: number): number {
 
 /**
  * Fit a source image into the POV frame: height follows the LED count (1–32),
- * and width keeps the aspect ratio up to 400 columns.
+ * and width keeps the aspect ratio up to 400 columns. When that cap binds,
+ * height shrinks by the same scale. Integer half-up matches fitPovImageSize
+ * in PovImageScale.h so a client-sized upload is not resampled a second time.
+ * The bytes stay top-first. POST /api/image flips them so LED 0 is the bottom.
  */
 export function fitPovDimensions(
   sourceWidth: number,
@@ -56,14 +59,18 @@ export function fitPovDimensions(
   ledHeight: number,
 ): { width: number; height: number } {
   const height = clampLedHeight(ledHeight);
-  const safeHeight = sourceHeight > 0 ? sourceHeight : 1;
-  const safeWidth = sourceWidth > 0 ? sourceWidth : 1;
-  let width = Math.max(1, Math.round(height * (safeWidth / safeHeight)));
+  if (!(sourceWidth > 0) || !(sourceHeight > 0)) {
+    return { width: 1, height };
+  }
+  let width = Math.floor((height * sourceWidth + Math.floor(sourceHeight / 2)) / sourceHeight);
+  if (width < 1) width = 1;
   let fittedHeight = height;
   if (width > POV_IMAGE_MAX_WIDTH) {
-    const scale = POV_IMAGE_MAX_WIDTH / width;
+    const uncapped = width;
     width = POV_IMAGE_MAX_WIDTH;
-    fittedHeight = Math.max(1, Math.round(height * scale));
+    fittedHeight = Math.floor((height * POV_IMAGE_MAX_WIDTH + Math.floor(uncapped / 2)) / uncapped);
+    if (fittedHeight < 1) fittedHeight = 1;
+    if (fittedHeight > height) fittedHeight = height;
   }
   return { width, height: fittedHeight };
 }

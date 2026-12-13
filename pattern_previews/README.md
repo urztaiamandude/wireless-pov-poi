@@ -2,7 +2,7 @@
 
 Static renders of all 18 firmware LED patterns.
 Each image shows the pattern animating over time (left to right).
-Vertical axis = LED position on the strip (31 display LEDs).
+Vertical axis = LED position on the strip. These checked-in previews are 31 LEDs tall. The generator default is now 32 (`NUM_LEDS`); run `python3 scripts/generate_pattern_previews.py` to refresh the files.
 
 **Regenerate:** `python3 scripts/generate_pattern_previews.py`
 

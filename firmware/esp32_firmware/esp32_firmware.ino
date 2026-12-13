@@ -851,15 +851,15 @@ static const char rootPage[] PROGMEM = R"rawliteral(
                 <div class="grid2">
                     <div class="ctrl">
                         <label>Width (px)</label>
-                        <input type="number" id="image-width" min="1" max="100" value="32" oninput="updateImageDimensions('width')">
+                        <input type="number" id="image-width" min="1" max="400" value="32" oninput="updateImageDimensions('width')">
                     </div>
                     <div class="ctrl">
                         <label>Height (px)</label>
-                        <input type="number" id="image-height" min="32" max="32" value="32" readonly>
+                        <input type="number" id="image-height" min="1" max="32" value="32" readonly>
                     </div>
                 </div>
                 <div class="flex-row" style="margin-bottom:14px">
-                    <label class="chk"><input type="checkbox" id="flip-vertical"> Flip Vertical</label>
+                    <label class="chk" title="Off shows the picture upright: the top of the image is LED 31. On flips that result."><input type="checkbox" id="flip-vertical"> Flip Vertical</label>
                     <label class="chk"><input type="checkbox" id="flip-horizontal"> Flip Horizontal</label>
                 </div>
                 <div class="ctrl" style="margin-bottom:8px">
@@ -1136,7 +1136,31 @@ static const char rootPage[] PROGMEM = R"rawliteral(
     const NUM_LEDS=32;
     const DISPLAY_LEDS=32;
     const DISPLAY_LED_START=0;
+    const POV_MAX_WIDTH=400;
     let currentMode=2,currentPattern=0,brightness=128,originalImageAspectRatio=1.0;
+    let originalImageWidth=0,originalImageHeight=0;
+
+    // Same integer fit as fitPovImageSize: height 32, width keeps the ratio,
+    // and a width over 400 shrinks the height too.
+    function fitPovSize(srcW, srcH) {
+        if (!(srcW > 0) || !(srcH > 0)) return {width: 1, height: DISPLAY_LEDS};
+        let width = Math.floor((DISPLAY_LEDS * srcW + Math.floor(srcH / 2)) / srcH);
+        if (width < 1) width = 1;
+        let height = DISPLAY_LEDS;
+        if (width > POV_MAX_WIDTH) {
+            const uncapped = width;
+            width = POV_MAX_WIDTH;
+            height = Math.floor((DISPLAY_LEDS * POV_MAX_WIDTH + Math.floor(uncapped / 2)) / uncapped);
+            if (height < 1) height = 1;
+            if (height > DISPLAY_LEDS) height = DISPLAY_LEDS;
+        }
+        return {width: width, height: height};
+    }
+
+    function applyImageSizeFields(size) {
+        document.getElementById('image-width').value = size.width;
+        document.getElementById('image-height').value = size.height;
+    }
     let currentSyncMode='mirror',syncPeers=[];
     let genType='organic',colorSeed=Math.random();
     const MODES=['Idle','Image','Pattern','Sequence','Live'];
@@ -1393,13 +1417,13 @@ static const char rootPage[] PROGMEM = R"rawliteral(
             reader.onload=function(event){
                 const img=new Image();
                 img.onload=function(){
+                    originalImageWidth=img.width;
+                    originalImageHeight=img.height;
                     originalImageAspectRatio=img.height/img.width;
-                    const hI=document.getElementById('image-height');
-                    const wI=document.getElementById('image-width');
-                    const tH=DISPLAY_LEDS;
-                    hI.value=tH;
                     if(document.getElementById('aspect-ratio-lock').checked){
-                        wI.value=Math.min(400,Math.max(1,Math.round(tH/originalImageAspectRatio)));
+                        applyImageSizeFields(fitPovSize(img.width, img.height));
+                    } else {
+                        document.getElementById('image-height').value=DISPLAY_LEDS;
                     }
                     // Show preview
                     const box=document.getElementById('img-preview-box');
@@ -1414,12 +1438,54 @@ static const char rootPage[] PROGMEM = R"rawliteral(
 
     function updateImageDimensions(changedField){
         const lock=document.getElementById('aspect-ratio-lock').checked;
-        const wI=document.getElementById('image-width');
         const hI=document.getElementById('image-height');
-        if(lock){
-            const h=DISPLAY_LEDS;hI.value=h;
-            wI.value=Math.min(400,Math.max(1,Math.round(h/originalImageAspectRatio)));
+        if(lock && originalImageWidth > 0 && originalImageHeight > 0){
+            applyImageSizeFields(fitPovSize(originalImageWidth, originalImageHeight));
+        } else if(!lock){
+            hI.value=DISPLAY_LEDS;
         }
+    }
+
+    // Rasterize to raw RGB, top row first. mode 'sequence' sizes each file
+    // from its own aspect ratio. mode 'upload' does that when the lock is
+    // on, and otherwise uses the Width box at the full strip height.
+    // Flip Vertical runs here, before scalePovImageRow flips again, so the
+    // checkbox is an extra flip. Default off is upright.
+    function rasterizeDrawable(src, srcW, srcH, mode){
+        let size;
+        if(mode==='sequence' || document.getElementById('aspect-ratio-lock').checked){
+            size=fitPovSize(srcW, srcH);
+        }else{
+            let tW=parseInt(document.getElementById('image-width').value)||32;
+            tW=Math.min(POV_MAX_WIDTH, Math.max(1, tW));
+            size={width:tW, height:DISPLAY_LEDS};
+        }
+        const tW=size.width, tH=size.height;
+        const fV=document.getElementById('flip-vertical').checked;
+        const fH=document.getElementById('flip-horizontal').checked;
+        const cv=document.createElement('canvas');
+        cv.width=tW; cv.height=tH;
+        const cx=cv.getContext('2d');
+        cx.save();
+        if(fH){cx.translate(tW,0); cx.scale(-1,1);}
+        cx.imageSmoothingEnabled=false;
+        cx.drawImage(src,0,0,tW,tH);
+        cx.restore();
+        let iD=cx.getImageData(0,0,tW,tH);
+        if(fV){
+            const fl=cx.createImageData(tW,tH);
+            for(let y=0;y<tH;y++)for(let x=0;x<tW;x++){
+                const s=(y*tW+x)*4, d=((tH-1-y)*tW+x)*4;
+                fl.data[d]=iD.data[s]; fl.data[d+1]=iD.data[s+1];
+                fl.data[d+2]=iD.data[s+2]; fl.data[d+3]=iD.data[s+3];
+            }
+            iD=fl;
+        }
+        const px=iD.data;
+        const rgb=new Uint8Array(tW*tH*3);
+        let ri=0;
+        for(let i=0;i<px.length;i+=4){rgb[ri++]=px[i]; rgb[ri++]=px[i+1]; rgb[ri++]=px[i+2];}
+        return {width:tW, height:tH, data:rgb};
     }
 
     async function uploadImage(){
@@ -1445,34 +1511,7 @@ static const char rootPage[] PROGMEM = R"rawliteral(
             reader.onload=(e)=>{
                 img.onload=()=>{
                     try{
-                        const cv=document.createElement('canvas');const cx=cv.getContext('2d');
-                        const originalImageAspectRatio=img.width/img.height;
-                        const tH=DISPLAY_LEDS;
-                        let tW=parseInt(document.getElementById('image-width').value)||32;
-                        if (document.getElementById('aspect-ratio-lock').checked) {
-                            const ar = (typeof originalImageAspectRatio === 'number' && originalImageAspectRatio > 0) ? originalImageAspectRatio : 1.0; // width/height
-                            tW = Math.round(tH * ar);
-                        }
-                        tW=Math.min(400,Math.max(1,tW));
-                        const fV=document.getElementById('flip-vertical').checked;
-                        const fH=document.getElementById('flip-horizontal').checked;
-                        if(tW<1||tW>400){reject(new Error('Invalid dimensions'));return}
-                        cv.width=tW;cv.height=tH;cx.save();
-                        if(fH){cx.translate(tW,0);cx.scale(-1,1)}
-                        cx.imageSmoothingEnabled=false;cx.drawImage(img,0,0,tW,tH);cx.restore();
-                        let iD=cx.getImageData(0,0,tW,tH);
-                        if(fV){
-                            const fl=cx.createImageData(tW,tH);
-                            for(let y=0;y<tH;y++)for(let x=0;x<tW;x++){
-                                const s=(y*tW+x)*4,d=((tH-1-y)*tW+x)*4;
-                                fl.data[d]=iD.data[s];fl.data[d+1]=iD.data[s+1];
-                                fl.data[d+2]=iD.data[s+2];fl.data[d+3]=iD.data[s+3];
-                            }
-                            iD=fl;
-                        }
-                        const px=iD.data;const rgb=new Uint8Array(tW*tH*3);let ri=0;
-                        for(let i=0;i<px.length;i+=4){rgb[ri++]=px[i];rgb[ri++]=px[i+1];rgb[ri++]=px[i+2]}
-                        resolve({width:tW,height:tH,data:rgb});
+                        resolve(rasterizeDrawable(img, img.width, img.height, 'upload'));
                     }catch(err){reject(err)}
                 };
                 img.onerror=reject;img.src=e.target.result;
@@ -1626,16 +1665,11 @@ static const char rootPage[] PROGMEM = R"rawliteral(
             // Upload image file
             if(!it.file){errors++;continue;}
             try{
-                const tW=parseInt(document.getElementById('image-width').value)||32;
-                const tH=32;
-                const cv=document.createElement('canvas');cv.width=tW;cv.height=tH;
-                const cx=cv.getContext('2d');
                 const bmp=await createImageBitmap(it.file);
-                cx.drawImage(bmp,0,0,tW,tH);
-                const iD=cx.getImageData(0,0,tW,tH);const px=iD.data;
-                const rgb=new Uint8Array(tW*tH*3);let ri=0;
-                for(let i=0;i<px.length;i+=4){rgb[ri++]=px[i];rgb[ri++]=px[i+1];rgb[ri++]=px[i+2];}
-                const blob=new Blob([rgb],{type:'application/octet-stream'});
+                const raster=rasterizeDrawable(bmp, bmp.width, bmp.height, 'sequence');
+                if(bmp.close)bmp.close();
+                const tW=raster.width, tH=raster.height;
+                const blob=new Blob([raster.data],{type:'application/octet-stream'});
                 const fd=new FormData();fd.append('file',blob,'image_'+tW+'x'+tH+'.rgb');
                 const res=await fetch('/api/image',{method:'POST',body:fd});
                 if(res.ok){
@@ -2980,7 +3014,8 @@ void handleUploadImage() {
     }
 
     // Scale to the 32-pixel strip. Width follows the aspect ratio and
-    // stays within 400. The Teensy only stores 32 rows.
+    // stays within 400. When that cap binds, height shrinks. scalePovImageRow
+    // also puts the bottom of this top-first buffer on row 0 (LED 0).
     const PovImageSize fitted = fitPovImageSize(imageWidth, imageHeight);
     if (!povImageFitsStrip(fitted.width, fitted.height)) {
       server.send(400, "application/json", "{\"error\":\"Image could not be scaled to the strip\"}");

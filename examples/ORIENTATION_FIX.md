@@ -1,59 +1,24 @@
-# Image Orientation Fix - Visual Demonstration
+# Image orientation
 
-The pixel counts in this note (31×62, LED 1–31, LED 0 sacrificial) are what the Python converters still emit. The firmware strip is 32 APA102 LEDs and `DEFAULT_SACRIFICIAL_LEDS` is 0. Row 0 is still the bottom of the image (`g_displayLedStart`). Do not add a sacrificial LED to match this page.
+The strip is 32 APA102 LEDs. `DEFAULT_SACRIFICIAL_LEDS` is 0. LED 0 is the bottom of the picture. LED 31 is the top. Columns play left to right.
 
-## Problem Statement
+## What to send
 
-For image conversion, the number of LEDs should represent the height, with the first LED (closest to the board) being the bottom of the picture and the last LED being the top. This way the picture scrolls naturally when the poi are held vertically and moved horizontally.
+Leave the picture upright. The top of the file is the top of the image.
 
-## Solution
+- A PNG or raw RGB upload is flipped once in `scalePovImageRow` (`POST /api/image`), so the bottom row is stored at index 0 and shown on LED 0.
+- A `.pov` file from `image_converter.py` / `pov_sd_converter.py` is POV1: 20-byte header, row-major, top row first. The Teensy reverses those rows when it loads the file.
+- A file the Teensy saved itself is a 4-byte header and column-major pixels already in display order. Loading it does not flip again.
+- The on-device **Flip Vertical** checkbox, and `flip_vertical` in the Python tools, are extra flips. Leave them off.
 
-All image conversion tools now automatically flip images vertically during conversion.
+Built-in demo images are drawn straight into the display buffer. They are not passed through the upload scaler.
 
-## Visual Demonstration
+## Hardware check
 
-### Before Conversion (Original Image)
-![Original Demo Image](demo_arrow.png)
+Draw the word TOP at the top of an image and upload it with Flip Vertical unchecked.
 
-The original image has:
-- **TOP** text at the top (red)
-- An upward arrow in the middle (green)
-- **BOTTOM** text at the bottom (blue)
-
-### After Conversion (POV Format)
-![Converted POV Image](demo_arrow_pov.png)
-
-The converted image (31x62 pixels) is vertically flipped:
-- What was at the **bottom** is now at y=0 (displayed on LED 1, closest to board)
-- What was at the **top** is now at y=61 (displayed on LED 31, farthest from board)
-
-## LED Mapping
-
-```
-Nebula Poi Physical Layout:
-
-LED 31 (farthest) ─────┐  ← Shows "TOP" (red text)
-LED 30            ─────┤
-LED 29            ─────┤
-    ...           ─────┤  ← Shows arrow pointing up
-LED 3             ─────┤
-LED 2             ─────┤
-LED 1 (closest)   ─────┘  ← Shows "BOTTOM" (blue text)
-                  │
-                Board/Handle
-```
-
-## Result
-
-When the poi are held vertically (handle down, LEDs up) and moved horizontally:
-- The image displays in the correct orientation
-- The arrow points upward as expected
-- Text reads correctly from bottom to top
-- The image "scrolls" naturally across space
-
-## Testing
-
-To test this yourself:
+- LED 31 shows TOP
+- LED 0 shows the bottom of the image
 
 ```bash
 cd examples
@@ -61,13 +26,8 @@ python3 create_demo_image.py my_test.png
 python3 image_converter.py my_test.png my_test_pov.png
 ```
 
-Compare the original and converted images - you'll see the vertical flip has been applied.
+`my_test_pov.png` still has TOP at the top of the file. Upload that file. The poi places TOP on LED 31.
 
-## Implementation
+## Where this used to disagree
 
-The vertical flip is implemented in all conversion tools:
-
-1. **Python**: `img.transpose(Image.FLIP_TOP_BOTTOM)`
-2. **Web**: Manual pixel-by-pixel flip in JavaScript Canvas
-
-See [IMAGE_CONVERSION.md](../docs/IMAGE_CONVERSION.md) for complete technical details.
+An earlier note said every converter should flip vertically and that the strip was 31 display LEDs with LED 0 sacrificial. That flip, applied on top of the firmware flip, turns the picture upside down. The converters no longer do it. See [POV_DISPLAY_ORIENTATION_GUIDE.md](../docs/POV_DISPLAY_ORIENTATION_GUIDE.md) and [IMAGE_CONVERSION.md](../docs/IMAGE_CONVERSION.md).

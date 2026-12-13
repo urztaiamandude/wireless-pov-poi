@@ -1,6 +1,10 @@
 import { fitPovDimensions, POV_IMAGE_MAX_HEIGHT } from './displayLimits';
 
-/** Raw RGB (top to bottom) for POST /api/image. The filename carries the dimensions. */
+/**
+ * Raw RGB for POST /api/image, top row first. The filename carries the dimensions.
+ * The ESP32 scaler flips this once, so the top row is stored for LED 31.
+ * Do not flip here. A second flip would show the picture upside down.
+ */
 export function createRawRGB(canvas: HTMLCanvasElement): { blob: Blob; filename: string } {
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) throw new Error('Canvas unavailable');

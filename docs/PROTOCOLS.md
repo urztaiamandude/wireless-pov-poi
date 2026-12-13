@@ -28,6 +28,8 @@ Image upload layout, from `receiveImage()`:
 0xFF  0x02  len_hi  len_lo  width_lo  width_hi  height_lo  height_hi  RGB…  0xFE
 ```
 
+RGB is row-major. Row 0 is the bottom of the picture and is copied to LED 0. The ESP32's `POST /api/image` body is top-first; `scalePovImageRow` flips it before this frame. The Teensy does not flip a `0x02` payload again.
+
 ### Commands the Teensy handles
 
 | CMD | Meaning | Payload |

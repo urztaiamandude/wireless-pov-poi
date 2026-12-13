@@ -400,7 +400,7 @@ Success: **200** `{"status":"ok","seqIndex":1,"itemCount":2}`. UART `0x04`. This
 
 Multipart upload, not JSON. The filename is parsed as `image_<width>x<height>.rgb`. If that parse fails, width and height stay at the previous values, or **32×32** on the first upload. The raw RGB must fit in the 76,800-byte buffer (400×64×3). A larger declared size, or a body that grows past that buffer, ends with **413** `{"error":"Image dimensions exceed firmware limits"}`. A body shorter than one row is **400**. An aborted upload is **500** `{"error":"Upload aborted"}`.
 
-The pixel bytes are raw RGB888, `width * height * 3`. If fewer complete rows arrive, height is reduced to the rows that did. Before the UART frame, the handler scales the picture to the 32-pixel strip: height becomes 32 and width scales by the same factor, capped at 400. When the width cap binds, height shrinks so the aspect ratio holds. The JSON reports the scaled size.
+The pixel bytes are raw RGB888, `width * height * 3`, top row first. If fewer complete rows arrive, height is reduced to the rows that did. Before the UART frame, the handler scales the picture to the 32-pixel strip: height becomes 32 and width scales by the same factor, capped at 400. When the width cap binds, height shrinks so the aspect ratio holds. The scaler also reverses rows, so UART row 0 is the bottom of the picture (LED 0) and the last row is the top (LED 31). The JSON reports the scaled size.
 
 Slot assignment: `nextImageSlot` starts at **5** each boot (0–4 are the demo slots). It increments through **127**, then wraps to 5. The response includes the slot that was used:
 

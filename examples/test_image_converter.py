@@ -9,6 +9,7 @@ NOTE: The POV display uses LEDs as the VERTICAL axis:
 """
 
 import os
+import struct
 import sys
 from PIL import Image, ImageDraw
 import tempfile
@@ -16,7 +17,7 @@ import shutil
 
 # Import the image converter module from current directory
 try:
-    from image_converter import convert_image_for_pov
+    from image_converter import convert_image_for_pov, fit_pov_size, save_as_pov, POV_HEIGHT
 except ImportError:
     print("Error: Could not import image_converter module")
     print("Make sure image_converter.py is in the same directory")
@@ -145,18 +146,14 @@ def test_width_limiting():
             print("❌ FAILED: Conversion returned False")
             return False
         
-        # Verify width is limited
+        # Width cap shrinks height so the aspect ratio holds.
+        # 1000x32 at max width 100 → 100 x round-half-up(32*100/1000) = 100x3.
         result = Image.open(output_img)
-        if result.width > 100:
-            print(f"❌ FAILED: Width {result.width} exceeds max 100")
+        if result.width != 100 or result.height != 3:
+            print(f"❌ FAILED: Expected 100x3, got {result.width}x{result.height}")
             return False
         
-        # Height should still be 32 (fixed)
-        if result.height != 32:
-            print(f"❌ FAILED: Expected height 32, got {result.height}")
-            return False
-        
-        print(f"✓ PASSED: Width limited to {result.width}, height is {result.height}")
+        print(f"✓ PASSED: Width capped and height scaled to {result.width}x{result.height}")
         return True
 
 def test_rgb_conversion():
@@ -239,6 +236,45 @@ def test_different_formats():
             print("✓ PASSED: All formats converted successfully")
         return all_passed
 
+def test_fit_and_pov1_orientation():
+    """Default height is 32, and a POV1 file keeps the top row first."""
+    print("\n=== Test 9: Fit size and POV1 orientation ===")
+    if POV_HEIGHT != 32:
+        print(f"❌ FAILED: POV_HEIGHT is {POV_HEIGHT}")
+        return False
+    wide = fit_pov_size(1000, 32, 32, 400)
+    if wide != (400, 13):
+        print(f"❌ FAILED: wide image fit {wide}, expected (400, 13)")
+        return False
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        src = os.path.join(tmpdir, "marker.png")
+        img = Image.new('RGB', (4, 8), color=(0, 0, 255))
+        draw = ImageDraw.Draw(img)
+        draw.rectangle([0, 0, 3, 0], fill=(255, 0, 0))
+        img.save(src)
+        out = os.path.join(tmpdir, "marker.pov")
+        if not save_as_pov(src, out, height=32, max_width=400, enhance_contrast=False):
+            print("❌ FAILED: save_as_pov returned False")
+            return False
+        with open(out, 'rb') as f:
+            blob = f.read()
+        if len(blob) < 20 or blob[:4] != bytes([0x31, 0x56, 0x4F, 0x50]):
+            print("❌ FAILED: POV1 magic or header length")
+            return False
+        _magic, _version, width, height, data_size, _reserved = struct.unpack('<IIHHII', blob[:20])
+        if height != 32 or data_size != width * height * 3 or len(blob) != 20 + data_size:
+            print(f"❌ FAILED: header {width}x{height} data {data_size} file {len(blob)}")
+            return False
+        top = blob[20:23]
+        bottom_at = 20 + (height - 1) * width * 3
+        bottom = blob[bottom_at:bottom_at + 3]
+        if top != bytes([255, 0, 0]) or bottom != bytes([0, 0, 255]):
+            print(f"❌ FAILED: top {list(top)} bottom {list(bottom)}")
+            return False
+    print("✓ PASSED: POV1 is 20 bytes, top row first, and the width cap shrinks height")
+    return True
+
 def test_default_output_naming():
     """Test default output filename generation"""
     print("\n=== Test 8: Default Output Naming ===")
@@ -282,6 +318,7 @@ def run_all_tests():
         ("Invalid File", test_invalid_file),
         ("Format Support", test_different_formats),
         ("Default Naming", test_default_output_naming),
+        ("Fit and POV1", test_fit_and_pov1_orientation),
     ]
     
     results = []
