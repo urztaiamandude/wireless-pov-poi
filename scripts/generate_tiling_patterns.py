@@ -108,16 +108,30 @@ def _lerp_color(c1: tuple[int, int, int], c2: tuple[int, int, int],
     )
 
 
+_NEUTRAL_GREY = (128, 128, 128)
+
+
 def _palette_at(colors: list[tuple[int, int, int]],
                 t: float) -> tuple[int, int, int]:
-    """Sample a smooth palette defined by *colors* at position *t* (0-1)."""
+    """Sample a smooth palette defined by *colors* at position *t* (0-1).
+
+    Two-colour (complementary) palettes blend straight in RGB, which passes
+    through neutral grey and so keeps both hues.  Palettes of three or more
+    colours (triadic and the like) instead fade each colour out to neutral
+    grey and the next colour in from grey, so the blend never sweeps through
+    the hues that lie between the palette colours.
+    """
     n = len(colors)
     t = t % 1.0
     idx = t * n
     lo = int(idx) % n
     hi = (lo + 1) % n
     frac = idx - int(idx)
-    return _lerp_color(colors[lo], colors[hi], frac)
+    if n <= 2:
+        return _lerp_color(colors[lo], colors[hi], frac)
+    if frac < 0.5:
+        return _lerp_color(colors[lo], _NEUTRAL_GREY, frac * 2.0)
+    return _lerp_color(_NEUTRAL_GREY, colors[hi], (frac - 0.5) * 2.0)
 
 # ── Pattern generators ───────────────────────────────────────────────
 # Each generator returns a PIL Image of size (width, height).
@@ -214,7 +228,8 @@ def gen_diamonds(colors: list[tuple[int, int, int]], height: int,
             y_in_period = y % period
             cy = y_in_period - cell if period <= height else y_in_period - period // 2
             d = (abs(cx) + abs(cy)) / cell  # normalised 0→~2
-            ci = int(d) % len(colors)
+            # d runs 0..2, so split it into one band per palette colour.
+            ci = int(d * len(colors) / 2.0) % len(colors)
             img.putpixel((x, y), colors[ci])
     return img
 
@@ -274,23 +289,26 @@ def gen_strobe(colors: list[tuple[int, int, int]], height: int,
 def gen_color_strobe(colors: list[tuple[int, int, int]], height: int,
                      width: int = 64, duty: int = 2,
                      gap: int = 3) -> Image.Image:
-    """Colour-shifting strobe — the hue rotates across *width* columns while
-    keeping the complementary relationship intact.
+    """Colour strobe — successive flashes step through the palette colours.
 
     Every ``duty`` columns a flash appears; the remaining ``gap`` columns are
-    black.  The flash colour is derived from the palette hue-rotated
-    proportionally to the x position so the colour *changes dynamically*
-    across the image yet always stays complementary.
+    black.  Flash *k* uses ``colors[k % len(colors)]``, so a complementary
+    palette alternates its two colours and a triadic palette cycles its
+    three.  The hues stay fixed in the stored image; cycling them over time
+    is left to playback.
     """
     img = Image.new("RGB", (width, height))
+    flash = -1
+    in_flash = False
     for x in range(width):
         phase = x % (duty + gap)
         if phase < duty:
-            # Shift the whole palette proportionally along the width
-            t = x / width
-            shifted = shift_hue_rotate(colors, t * 360.0)
-            c = shifted[0]
+            if not in_flash:
+                flash += 1
+                in_flash = True
+            c = colors[flash % len(colors)]
         else:
+            in_flash = False
             c = (0, 0, 0)
         for y in range(height):
             img.putpixel((x, y), c)
@@ -323,12 +341,16 @@ def gen_rain(colors: list[tuple[int, int, int]], height: int,
 
 
 def gen_helix(colors: list[tuple[int, int, int]], height: int,
-              width: int = 64, strands: int = 2) -> Image.Image:
+              width: int = 64, strands: int | None = None) -> Image.Image:
     """Double (or multi-) helix — interleaving sinusoidal strands.
 
     Each strand is offset by ``1/strands`` of the phase, creating a
     DNA-like twist along the poi trail.  Tiles at *width*.
     """
+    # One strand per palette colour (at least two), so a triadic palette
+    # draws three strands and shows all three colours.
+    if strands is None:
+        strands = max(2, len(colors))
     img = Image.new("RGB", (width, height))
     two_pi = 2.0 * math.pi
     for x in range(width):
