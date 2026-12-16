@@ -11,11 +11,15 @@ The firmware clocks 32 APA102 frames. Two 32-LED strips (144 LEDs/m, 5050) sit b
 | Teensy 4.1 | TX1 pin 1 | ESP32-S3 | GPIO16 RX | UART 115200 8N1, 3.3 V, no flow control. `TEENSY_UART_TX_PIN`, `SERIAL_RX_PIN`. |
 | ESP32-S3 | GPIO17 TX | Teensy 4.1 | RX1 pin 0 | Same UART. `SERIAL_TX_PIN`, `TEENSY_UART_RX_PIN`. This is the only link between the two chips, including SD access. |
 | Teensy 4.1 | GND | ESP32-S3 | GND | Common ground with the strips, buffers, sensors, buck, and bench supply. |
-| Teensy 4.1 | pin 11 | SN74AHCT1G125 (data) | A (pin 2) | APA102 data. `DATA_PIN`. |
-| Teensy 4.1 | pin 13 | SN74AHCT1G125 (clock) | A (pin 2) | APA102 clock. `CLOCK_PIN`. Pin 13 is also the Teensy LED pin, so that LED follows the clock. |
-| Each SN74AHCT1G125 | Y (pin 4) | Both APA102 strips | DI or CI | Short split after Y. Data gate Y to both DI. Clock gate Y to both CI. |
-| Each SN74AHCT1G125 | VCC (pin 5) | 5 V rail | 5 V | Buffer supply. |
-| Each SN74AHCT1G125 | OE (pin 1) and GND (pin 3) | Common ground | GND | OE low enables the gate. Confirm pin 1 on the datasheet that came with the part. |
+| Teensy 4.1 | pin 11 | SN74AHCT125 | 1A (pin 2) | APA102 data. `DATA_PIN`. |
+| Teensy 4.1 | pin 13 | SN74AHCT125 | 2A (pin 5) | APA102 clock. `CLOCK_PIN`. Pin 13 is also the Teensy LED pin, so that LED follows the clock. |
+| SN74AHCT125 | 1Y (pin 3) | Both APA102 strips | DI | Short split after Y. 1Y to both DI. |
+| SN74AHCT125 | 2Y (pin 6) | Both APA102 strips | CI | Short split after Y. 2Y to both CI. |
+| SN74AHCT125 | VCC (pin 14) | 5 V rail | 5 V | Buffer supply. 0.1 µF ceramic from pin 14 to pin 7, close to the chip. |
+| SN74AHCT125 | 1OE (pin 1) and 2OE (pin 4) | Common ground | GND | OE low enables the channel. Confirm pin 1 on the datasheet that came with the part. |
+| SN74AHCT125 | GND (pin 7) | Common ground | GND | |
+| SN74AHCT125 | 3A (pin 9) and 4A (pin 12) | Common ground | GND | Unused channels. Keeps the inputs from floating. |
+| SN74AHCT125 | 3OE (pin 10) and 4OE (pin 13) | 5 V rail | 5 V | Unused channels. OE high disables the output. 3Y (pin 8) and 4Y (pin 11) left open. |
 | Both APA102 strips | 5 V and GND | 5 V rail and common ground | 5 V, GND | Strip power comes from the bench supply or the buck, not from the Teensy 5 V pin. |
 | Teensy 4.1 | pin 18 SDA | INA219 and GY-521 | SDA | Shared I2C0. `BATTERY_I2C_SDA_PIN`, `GYRO_I2C_SDA_PIN`. |
 | Teensy 4.1 | pin 19 SCL | INA219 and GY-521 | SCL | Shared I2C0. `BATTERY_I2C_SCL_PIN`, `GYRO_I2C_SCL_PIN`. |
@@ -33,7 +37,21 @@ The firmware clocks 32 APA102 frames. Two 32-LED strips (144 LEDs/m, 5050) sit b
 | Teensy 4.1 | A0 (pin 14) | MAX9814 OUT | OUT | Optional. Module VCC from 3.3 V. `AUDIO_PIN`. |
 | Teensy 4.1 | pin 12 | nothing |  | SPI MISO next to the clock. The sketch says not to use it. |
 
-SOT-23-5 (TI DBV) for each SN74AHCT1G125: pin 1 OE to GND, pin 2 A from the Teensy, pin 3 GND, pin 4 Y to the strips, pin 5 VCC at 5 V.
+SN74AHCT125, 14-pin DIP or SOIC (TI N or D):
+
+```
+        +--U--+
+1OE  1 -|     |- 14  VCC   5 V, 0.1 µF to pin 7
+1A   2 -|     |- 13  4OE   5 V (unused)
+1Y   3 -|     |- 12  4A    GND (unused)
+2OE  4 -|     |- 11  4Y    open (unused)
+2A   5 -|     |- 10  3OE   5 V (unused)
+2Y   6 -|     |-  9  3A    GND (unused)
+GND  7 -|     |-  8  3Y    open (unused)
+        +-----+
+```
+1A = Teensy pin 11 (data), 1Y = both strips DI
+2A = Teensy pin 13 (clock), 2Y = both strips CI
 
 ## Diagram
 
@@ -49,13 +67,13 @@ flowchart LR
   rail --> teensyVin["Teensy VIN"]
   rail --> esp5v["ESP32 5 V"]
   rail --> strip5["both strips 5 V"]
-  rail --> bufVcc["both SN74 VCC"]
+  rail --> bufVcc["SN74AHCT125 VCC"]
   teensy3v["Teensy 3.3 V"] --> inaVcc["INA219 VCC"]
   teensy3v --> gyroVcc["GY-521 VCC"]
   teensyPin1["Teensy pin 1 TX"] --> esp16["ESP32 GPIO16 RX"]
   esp17["ESP32 GPIO17 TX"] --> teensyPin0["Teensy pin 0 RX"]
-  teensy11["Teensy pin 11"] --> dataGate["SN74 data Y"]
-  teensy13["Teensy pin 13"] --> clockGate["SN74 clock Y"]
+  teensy11["Teensy pin 11"] --> dataGate["SN74AHCT125 1Y"]
+  teensy13["Teensy pin 13"] --> clockGate["SN74AHCT125 2Y"]
   dataGate --> strips["two 32-LED strips DI"]
   clockGate --> stripsCi["two 32-LED strips CI"]
   teensy18["Teensy pin 18 SDA"] --> i2c["INA219 0x40 and GY-521 0x68"]
@@ -63,7 +81,7 @@ flowchart LR
   teensy2["Teensy pin 2"] --> buckEn["D24V50F5 EN with 100k pull-up"]
 ```
 
-Every GND pin on that drawing is one net: Teensy, ESP32, both strips, both buffers, INA219, GY-521, buck, and the bench supply negative.
+Every GND pin on that drawing is one net: Teensy, ESP32, both strips, the buffer, INA219, GY-521, buck, and the bench supply negative.
 
 ## Power path
 
@@ -75,7 +93,7 @@ The D24V50F5 EN pin has a 100 kΩ pull-up to VIN on the module. EN left open mea
 
 ## Strips
 
-`NUM_LEDS` is 32. `DATA_PIN` is 11 and `CLOCK_PIN` is 13. Both strips see the same 32 frames. Keep the wires from each buffer Y to the two strip inputs short. `COLOR_ORDER` is `BGR`. On first light, show a known red. Many APA102 strips are `BRG`, and the sketch says to swap the define if red and blue trade places.
+`NUM_LEDS` is 32. `DATA_PIN` is 11 and `CLOCK_PIN` is 13. Both strips see the same 32 frames. Keep the wires from each buffer output to the two strip inputs short. `COLOR_ORDER` is `BGR`. On first light, show a known red. Many APA102 strips are `BRG`, and the sketch says to swap the define if red and blue trade places.
 
 `DEFAULT_SACRIFICIAL_LEDS` is 0. A Teensy with EEPROM magic `0xA5` at address 0 keeps a saved sacrificial count, and those first LEDs stay dark in normal playback. The wires are still the same.
 
@@ -99,9 +117,9 @@ Flash the ESP32-S3 on the DevKit USB-C port. That port is not the 4056.
 
 ## Pre-power checklist
 
-- Common ground is one net: Teensy, ESP32, both strips, both buffers, INA219, GY-521, buck, bench supply.
+- Common ground is one net: Teensy, ESP32, both strips, the buffer, INA219, GY-521, buck, bench supply.
 - Strip 5 V comes from the bench supply or the buck, with its own wires. It does not come from the Teensy 5 V pin.
-- Each SN74AHCT1G125 has VCC at 5 V, OE at GND, and GND at GND. Pin 1 was checked against the datasheet in hand.
+- The SN74AHCT125 has VCC (pin 14) at 5 V with a 0.1 µF cap to GND, 1OE and 2OE at GND, and GND (pin 7) at GND. Unused: 3A and 4A at GND, 3OE and 4OE at 5 V. Pin 1 was checked against the datasheet in hand.
 - The Y split to the two strips is short.
 - INA219 and GY-521 VCC are on 3.3 V. AD0 is grounded. A0 and A1 on the INA219 are open. SDA and SCL are not pulled up to 5 V.
 - INA219 Vin+ faces the pack and Vin- faces the buck. On a bench with no pack, the 5 V supply feeds the 5 V rail and does not go through the shunt.

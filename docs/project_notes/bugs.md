@@ -85,9 +85,9 @@ Entries are reverse-chronological. Search this file before debugging any recurri
 
 **Root Cause**: Teensy 4.1 GPIO outputs 3.3 V logic; APA102 DATA/CLOCK inputs expect 5 V logic. Without level shifting the signal is unreliable, especially at higher clock speeds or cable lengths over about 10 cm.
 
-**Solution**: Use one SN74AHCT1G125 per signal (data on pin 11, clock on pin 13). VCC = 5 V, OE tied to GND. A MOSFET module plus a dark sacrificial LED is only a fallback: set the sacrificial count to 1. The default count is 0, so all 32 LEDs display.
+**Solution**: Use an SN74AHCT125 quad buffer, one channel per signal (data on pin 11, clock on pin 13). VCC = 5 V, the used channels' OE tied to GND. (Originally two SN74AHCT1G125; swapped to the quad part on 2026-12-16 because the single-gate part is unavailable.) A MOSFET module plus a dark sacrificial LED is only a fallback: set the sacrificial count to 1. The default count is 0, so all 32 LEDs display.
 
-**Prevention**: Fit both buffers before blaming the strip. Confirm `COLOR_ORDER` (firmware default BGR) with a known red before chasing wiring.
+**Prevention**: Fit the buffer before blaming the strip. Confirm `COLOR_ORDER` (firmware default BGR) with a known red before chasing wiring.
 
 ---
 

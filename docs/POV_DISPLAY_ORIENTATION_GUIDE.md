@@ -1,7 +1,7 @@
 # POV Display Orientation Guide
 
 ## LED Strip Layout Diagrams
-- **Diagram**: ASCII representation of the 32 LED strip. All 32 LEDs are active display pixels. Two SN74AHCT1G125 buffers shift data and clock to 5 V. LED 0 (bottom) displays row 0, and LED 31 (top) displays row 31, when the sacrificial-LED count is 0 (the default).
+- **Diagram**: ASCII representation of the 32 LED strip. All 32 LEDs are active display pixels. One SN74AHCT125 quad buffer shifts data and clock to 5 V. LED 0 (bottom) displays row 0, and LED 31 (top) displays row 31, when the sacrificial-LED count is 0 (the default).
 
 ```
     LED 31 (Top)
@@ -17,7 +17,7 @@
 ```
 
 ## Image Data Structure Explanation
-Images are converted to **32 pixels tall**, matching the 32 display LEDs (LED 0–LED 31) when sacrificial LEDs are 0. Two SN74AHCT1G125 gates shift 3.3 V data and clock to 5 V. Each image column is streamed as a time slice while the poi spins. For every column:
+Images are converted to **32 pixels tall**, matching the 32 display LEDs (LED 0–LED 31) when sacrificial LEDs are 0. Two channels of one SN74AHCT125 quad buffer shift 3.3 V data and clock to 5 V. Each image column is streamed as a time slice while the poi spins. For every column:
 
 - **Row 0 → LED 0** (bottom display LED)
 - **Row 31 → LED 31** (top display LED)
@@ -76,7 +76,7 @@ Do not flip a file and also rely on the scaler. That shows the picture upside do
 - **Upside-down image**: Leave the converter's vertical flip off, and leave the page's Flip Vertical box unchecked. Both are extra flips on top of the one in firmware.
 - **TOP marker**: Text drawn at the top of the file must light LED 31. Text at the bottom lights LED 0.
 - **Wrong colors**: Verify RGB order and APA102 wiring (data/clock). Confirm FastLED color order.
-- **Level Shift Issues**: Each SN74AHCT1G125 needs VCC at 5 V and OE at GND. A dark LED 0 usually means sacrificial count is still 1 in EEPROM.
+- **Level Shift Issues**: The SN74AHCT125 needs VCC at 5 V, and the OE pins of the data and clock channels at GND. A dark LED 0 usually means sacrificial count is still 1 in EEPROM.
 - **Stretched images**: Height is 32 unless the 400-column cap binds, in which case height shrinks with the width. Do not clamp width and leave the height at 32.
 - **Missing rows**: Check image height and ensure LED indices 0-31 are addressed.
 
@@ -85,7 +85,7 @@ Do not flip a file and also rely on the scaler. That shows the picture upside do
 |------|-------|
 | Total LEDs | 32 |
 | Display LEDs | 32 (LED 0–LED 31) |
-| Level-shift method | 2× SN74AHCT1G125 (external). Sacrificial LED is a fallback, default count 0. |
+| Level-shift method | 1× SN74AHCT125 quad buffer (external), 2 of 4 channels used. Sacrificial LED is a fallback, default count 0. |
 | Image height | 32 pixels (rows 0-31) |
 | Brightness range | 0-199 (`MAX_BRIGHTNESS`) |
 | Frame rate range | 10-1000 FPS (Teensy hardware limit; validate on hardware) |

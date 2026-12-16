@@ -9,8 +9,8 @@ PSRAM is required. The sketch halts when `external_psram_size` is 0, because the
 ## LEDs are dark, random, or flicker
 
 - Bench supply is 5 V and can deliver 4 A. The strip is powered from the supply or the buck, not from the Teensy pin.
-- Common ground between supply, Teensy, ESP32-S3, both SN74AHCT1G125 devices, and the strip.
-- Each buffer: VCC = 5 V, OE = GND, A from Teensy pin 11 (data) or pin 13 (clock), Y to the strip.
+- Common ground between supply, Teensy, ESP32-S3, the SN74AHCT125 buffer, and the strip.
+- SN74AHCT125: VCC (pin 14) = 5 V with a 0.1 µF cap to GND (pin 7), 1OE and 2OE = GND, 1A from Teensy pin 11 (data), 2A from pin 13 (clock), 1Y and 2Y to the strips. Unused channels: 3A and 4A to GND, 3OE and 4OE to 5 V.
 - 1000 µF across 5 V at the strip.
 - `COLOR_ORDER` is BGR. A red test that comes out blue means change it to BRG and reflash. That is a channel-order issue, not a wiring fault.
 

@@ -26,7 +26,7 @@ Check this file before proposing any architectural change. Entries are numbered;
 
 **Context**: The strip has 32 APA102s. Teensy GPIO is 3.3 V and the strip wants 5 V clocks and data. An earlier build darkened LED 0 and hoped the first pixel would level-shift the rest. MOSFET shifter modules were a poor fit.
 
-**Decision**: Fit two SN74AHCT1G125 buffers (data and clock). `DEFAULT_SACRIFICIAL_LEDS` is 0, so LEDs 0–31 all display. The count stays runtime-configurable (command `0x09`, web UI, EEPROM) for a fallback build that still uses a sacrificial pixel. `NUM_LEDS` stays 32.
+**Decision**: Fit AHCT buffers for data and clock (originally two SN74AHCT1G125; since 2026-12-16 one SN74AHCT125 quad buffer, because the single-gate part is unavailable). `DEFAULT_SACRIFICIAL_LEDS` is 0, so LEDs 0–31 all display. The count stays runtime-configurable (command `0x09`, web UI, EEPROM) for a fallback build that still uses a sacrificial pixel. `NUM_LEDS` stays 32.
 
 **Alternatives**: Sacrificial LED 0 as the default. Kept only as the documented fallback.
 

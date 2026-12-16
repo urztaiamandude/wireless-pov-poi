@@ -19,7 +19,7 @@ Open work: [TODO.md](TODO.md).
 | POV engine | Teensy 4.1. **2× 8 MB PSRAM must be soldered on.** The firmware halts if PSRAM is missing. |
 | Co-processor | ESP32-S3 DevKitC-1 (N16R8: 16 MB flash, 8 MB PSRAM) |
 | LEDs | Two APA102 strips, 144 LEDs/m, 5050, 32 LEDs each, back to back on the same data and clock. Firmware still clocks 32 frames. The back side is a horizontal mirror. All 32 indexes are display pixels. |
-| Level shift | **2× SN74AHCT1G125** per poi (one gate each for data and clock). VCC = 5 V, OE tied to GND, Teensy 3.3 V in, 5 V out to the strip. |
+| Level shift | **1× SN74AHCT125** quad buffer per poi (14-pin), using 2 of its 4 channels (one each for data and clock). VCC = 5 V, the used channels' OE pins tied to GND, Teensy 3.3 V in, 5 V out to the strip. Replaces the 2× SN74AHCT1G125, which is unavailable. Wiring: [docs/HARDWARE_BOM.md](docs/HARDWARE_BOM.md). |
 | Sacrificial LEDs | **Default 0.** Still configurable at runtime (web UI → Advanced Settings → LED hardware, stored on the Teensy in EEPROM). A sacrificial LED plus a MOSFET shifter is only a fallback if the buffer is not fitted. |
 | Color order | Firmware `COLOR_ORDER` is **BGR**. On first power-up, light a known red. If red and blue are swapped, change it to `BRG` in `firmware/teensy_firmware/teensy_firmware.ino` and reflash. Many APA102 strips are BRG. |
 | Bring-up power | 5 V, 4 A bench supply. Uncapped full white is about 3.84 A. Brightness stops at 199, which is 2996 mA for both strips at full white. |
@@ -49,7 +49,7 @@ ESP32-S3  (web server, BLE, REST)
     │  Teensy pin 0 RX1 ← ESP32 GPIO 17 TX
     ▼
 Teensy 4.1  (POV, FastLED, SD, PSRAM)
-    │  pin 11 data, pin 13 clock, through SN74AHCT1G125
+    │  pin 11 data, pin 13 clock, through SN74AHCT125
     ▼
 APA102 × 2 strips of 32, same data and clock
 ```

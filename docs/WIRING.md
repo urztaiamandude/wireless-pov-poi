@@ -1,6 +1,6 @@
 # Wiring Diagram
 
-Current build: two SN74AHCT1G125 buffers per poi, two 32-LED APA102 strips (144/m, 5050) on the same data and clock, sacrificial count defaults to 0. Power and parts: [HARDWARE_BOM.md](HARDWARE_BOM.md). The [repository README](../README.md) wins if this page drifts.
+Current build: one SN74AHCT125 quad buffer per poi (2 of 4 channels used, one for data and one for clock), two 32-LED APA102 strips (144/m, 5050) on the same data and clock, sacrificial count defaults to 0. Power and parts: [HARDWARE_BOM.md](HARDWARE_BOM.md). The [repository README](../README.md) wins if this page drifts.
 
 ## ESP32 Variant Compatibility
 
@@ -87,8 +87,8 @@ See [ESP32-S3 Compatibility Guide](ESP32_S3_COMPATIBILITY.md) for detailed varia
 | Teensy Pin | Function | Connects To | Notes |
 |------------|----------|-------------|-------|
 | Pin 2 | D24V50F5 EN | Buck EN | High-Z at boot (`INPUT_DISABLE`). Driven low only to latch the regulator off. See the EN note below |
-| Pin 11 | SPI MOSI (Data) | SN74AHCT1G125 input A | That gate's Y goes to APA102 DI |
-| Pin 13 | SPI SCK (Clock) | SN74AHCT1G125 input A | That gate's Y goes to APA102 CI |
+| Pin 11 | SPI MOSI (Data) | SN74AHCT125 1A (pin 2) | 1Y (pin 3) goes to both strips' DI |
+| Pin 13 | SPI SCK (Clock) | SN74AHCT125 2A (pin 5) | 2Y (pin 6) goes to both strips' CI |
 | Pin 0 | UART RX1 | ESP32 GPIO17 (TX2) | Serial receive from ESP32 |
 | Pin 1 | UART TX1 | ESP32 GPIO16 (RX2) | Serial transmit to ESP32 |
 | Pin A0 (pin 14) | Analog Input | MAX9814 OUT (optional) | Audio input for music-reactive patterns |
@@ -143,10 +143,10 @@ All variants use the same GPIO pins - **no wiring changes needed between variant
 
 1. **LED Control Pins**
    ```
-   Teensy Pin 11 → SN74AHCT1G125 A (data gate) → Y → both strips' DI
-   Teensy Pin 13 → SN74AHCT1G125 A (clock gate) → Y → both strips' CI
+   Teensy Pin 11 → SN74AHCT125 1A (pin 2) → 1Y (pin 3) → both strips' DI
+   Teensy Pin 13 → SN74AHCT125 2A (pin 5) → 2Y (pin 6) → both strips' CI
    ```
-   - Each gate: VCC = 5 V, OE = GND, GND common. SOT-23-5 pinout is in [HARDWARE_BOM.md](HARDWARE_BOM.md). Confirm pin 1 on your datasheet.
+   - One quad buffer: VCC (pin 14) = 5 V with a 0.1 µF cap to GND (pin 7), 1OE and 2OE = GND, GND common. Unused channels: 3A and 4A to GND, 3OE and 4OE to 5 V. Full 14-pin pinout is in [HARDWARE_BOM.md](HARDWARE_BOM.md). Confirm pin 1 on your datasheet.
    - Keep the 3.3 V side and the 5 V side short
    - Firmware clocks 32 LEDs. Both strips show that frame. Sacrificial-LED count defaults to 0 and stays configurable.
    - Mount the strips back to back. The back side is a horizontal mirror, so text reads backwards. A separate data pin would be required to send the back strip a different frame.
@@ -214,10 +214,10 @@ Common GND         → ESP32-S3 GND
 
 1. **Signal Connections**
    ```
-   Both strips' DI ← SN74AHCT1G125 Y ← Teensy Pin 11 (MOSI)
-   Both strips' CI ← SN74AHCT1G125 Y ← Teensy Pin 13 (SCK)
+   Both strips' DI ← SN74AHCT125 1Y ← Teensy Pin 11 (MOSI)
+   Both strips' CI ← SN74AHCT125 2Y ← Teensy Pin 13 (SCK)
    ```
-   - Two single-gate buffers, VCC at 5 V, OE at GND, shift 3.3 V to 5 V
+   - One quad buffer, two channels used, VCC at 5 V, those channels' OE at GND, shifts 3.3 V to 5 V
    - Keep the wires from each Y pin to the two strips short
    - All 32 indexes (0-31) are display pixels. The second strip repeats them, mirrored when viewed from the back
    - A MOSFET shifter plus a dark sacrificial LED is a fallback only. Set sacrificial count to 1 in the web UI if you build that instead.

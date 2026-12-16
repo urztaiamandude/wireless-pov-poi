@@ -1,6 +1,6 @@
 # Circuit Diagrams and Wiring Guide
 
-Level shift on the current build is two SN74AHCT1G125 buffers, not a MOSFET module. Bench power is 5 V 4 A. The pair parts list is [HARDWARE_BOM.md](HARDWARE_BOM.md), and the pin-by-pin page is [WIRING.md](WIRING.md). Drawings below that still say "2-3 A" are older margins; use the 4 A supply.
+Level shift on the current build is one SN74AHCT125 quad buffer (2 of 4 channels used), not a MOSFET module. Bench power is 5 V 4 A. The pair parts list is [HARDWARE_BOM.md](HARDWARE_BOM.md), and the pin-by-pin page is [WIRING.md](WIRING.md). Drawings below that still say "2-3 A" are older margins; use the 4 A supply.
 
 A visual guide for wiring the Nebula Poi with Teensy 4.1, ESP32-S3, and an APA102 strip.
 
