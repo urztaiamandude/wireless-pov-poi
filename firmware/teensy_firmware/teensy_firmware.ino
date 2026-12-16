@@ -98,6 +98,7 @@ static const uint32_t kCriticalBlinkPeriodMs = 2000;
 static const uint32_t kCriticalBlinkDarkMs = 120;
 
 #include "BatteryMonitor.h"
+#include "BuckBoardMode.h"
 #include "LedPower.h"
 #include "SpinSensor.h"
 static_assert(kLowBatteryBrightnessCap <= MAX_BRIGHTNESS, "low-pack cap is under the LED budget");
@@ -563,18 +564,31 @@ void holdBuckCutoff() {
   sendCutoffNotice();
   ESP32_SERIAL.flush();
   delay(30);
-  // Drive only low. The regulator's 100k pull-up to VIN keeps EN on
-  // while this pin is high-Z. Driving high would fight that 12 V node.
+  // Breadboard (default): drive only low. The regulator's 100k pull-up to
+  // VIN keeps EN on while this pin is high-Z. Driving high would fight
+  // that 12 V node.
+  // Carrier v1 (POI_BOARD_CARRIER_V1): drive high. Pin 2 reaches the EN
+  // latch through 47k, and HIGH turns the latch on, which pulls EN low.
   pinMode(BUCK_EN_PIN, OUTPUT);
-  digitalWrite(BUCK_EN_PIN, LOW);
+  digitalWrite(BUCK_EN_PIN, buckCutoffDrive() == kBuckPinHigh ? HIGH : LOW);
   g_buckHeldOff = true;
-  Serial.println("D24V50F5 EN low on pin 2; cutoff latched until power cycle");
+  if (kBuckCarrierLatch) {
+    Serial.println("Carrier v1 EN latch: pin 2 high; buck off until the pack is switched off for about 5 s");
+  } else {
+    Serial.println("D24V50F5 EN low on pin 2; cutoff latched until power cycle");
+  }
 }
 
 void setup() {
-  // INPUT_DISABLE leaves the pad high-Z with the keeper off, so the
-  // D24V50F5's 100 kΩ pull-up to VIN holds EN on through reset.
-  pinMode(BUCK_EN_PIN, INPUT_DISABLE);
+  if (buckBootDrive() == kBuckPinLow) {
+    // Carrier v1: drive the latch input LOW so the latch stays off.
+    pinMode(BUCK_EN_PIN, OUTPUT);
+    digitalWrite(BUCK_EN_PIN, LOW);
+  } else {
+    // Breadboard: INPUT_DISABLE leaves the pad high-Z with the keeper off, so the
+    // D24V50F5's 100 kΩ pull-up to VIN holds EN on through reset.
+    pinMode(BUCK_EN_PIN, INPUT_DISABLE);
+  }
 
   // Initialize Serial for debugging
   Serial.begin(115200);

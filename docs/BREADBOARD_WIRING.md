@@ -31,7 +31,7 @@ The firmware clocks 32 APA102 frames. Two 32-LED strips (144 LEDs/m, 5050) sit b
 | INA219 | GND, GY-521 GND | Common ground | GND | |
 | INA219 | Vin+ | Pack side of the shunt |  | Header comment: Vin+ on the battery side, Vin- toward the D24V50F5, so positive current is current leaving the pack. |
 | INA219 | Vin- | D24V50F5 VIN |  | High-side shunt, on the handle side of the XT60, after the 10 A switch. The sketch does not name the XT60 or the switch. |
-| Teensy 4.1 | pin 2 | D24V50F5 | EN | `BUCK_EN_PIN`. Leave the module's 100 kΩ pull-up to VIN. Do not add a pull-down. Do not drive the pin high. The sketch starts it as `INPUT_DISABLE`. |
+| Teensy 4.1 | pin 2 | D24V50F5 | EN | `BUCK_EN_PIN`. Leave the module's 100 kΩ pull-up to VIN. Do not add a pull-down. Do not drive the pin high. The sketch starts it as `INPUT_DISABLE`. This is the default breadboard build (`pio run -e teensy41`); do not flash the `teensy41_carrier` build on the breadboard. |
 | Teensy 4.1 | onboard microSD | short extension | microSD | `SD.begin(BUILTIN_SDCARD)`. The ribbon extends that socket. It is not a rewire onto other GPIO. |
 | Teensy 4.1 | USB micro-B | Adafruit 4056 | micro-USB male | Panel-mount USB-C female on the other end. Host cable is USB-A to USB-C. |
 | Teensy 4.1 | VIN | 5 V rail | 5 V | Board power. |

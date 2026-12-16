@@ -136,7 +136,7 @@ Do not power the LED strip from the Teensy 5 V pin. Take strip 5 V from the buck
     1000 µF at the buck output and at the strip
 ```
 
-No 3S BMS in this build. The pack is balance-charged, then unplugged and flown. The firmware warns (brightness cap at 10.5 V, blink at 9.6 V). If the pack stays under 9.0 V for about 3 seconds it drives Teensy pin 2 low into the D24V50F5 EN pin and latches the regulator off until a power cycle. Wire EN as described in [WIRING.md](WIRING.md). Do not add a pull-down on EN. On the carrier v1, pin 2 goes to the on-board EN latch instead, which needs pin 2 HIGH to turn the buck off; the current firmware does not do that yet. See [WIRING.md](WIRING.md#carrier-v1-en-latch). The operator still owns charging and the 10 A switch.
+No 3S BMS in this build. The pack is balance-charged, then unplugged and flown. The firmware warns (brightness cap at 10.5 V, blink at 9.6 V). If the pack stays under 9.0 V for about 3 seconds it drives Teensy pin 2 low into the D24V50F5 EN pin and latches the regulator off until a power cycle. Wire EN as described in [WIRING.md](WIRING.md). Do not add a pull-down on EN. On the carrier v1, pin 2 goes to the on-board EN latch instead, which needs pin 2 HIGH to turn the buck off. Build the carrier with `pio run -e teensy41_carrier` (`POI_BOARD_CARRIER_V1`); the default build is breadboard mode. See [WIRING.md](WIRING.md#carrier-v1-en-latch). The operator still owns charging and the 10 A switch.
 
 ## Fallback only
 

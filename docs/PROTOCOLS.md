@@ -112,7 +112,7 @@ No sample (chip missing, or it has not been read yet) is flags `0x00` and zeros,
 
 Voltages are uint16 centivolts, big-endian. `enabled` is 0 or 1. Capacity is uint16 mAh, big-endian. The Teensy rejects `0x13` unless cutoff < critical < warn, each voltage is above 6.00 V and at most 12.60 V, and capacity is 100–20000 mAh. A rejected set does not change EEPROM. A latched cutoff is RAM only: a power cycle clears it, and a pack that is still under the cutoff starts the 3 second debounce again.
 
-When the debounce expires the Teensy sends one unsolicited `0xFF 0xBC 0x01 0xFE`, flushes the UART, then drives pin 2 low. The ESP32 drains an unexpected `0xBC` while waiting for another reply so the next `0xBE` stays aligned. Both boards lose 5 V when EN falls, so the useful notice is bit4 during the debounce.
+When the debounce expires the Teensy sends one unsolicited `0xFF 0xBC 0x01 0xFE`, flushes the UART, then drives pin 2 low in the default breadboard mode (high in carrier mode, `teensy41_carrier`, where the carrier's EN latch turns the buck off). The ESP32 drains an unexpected `0xBC` while waiting for another reply so the next `0xBE` stays aligned. Both boards lose 5 V when EN falls, so the useful notice is bit4 during the debounce.
 
 `0x14` does not send the `0xAA` ack. The report is:
 

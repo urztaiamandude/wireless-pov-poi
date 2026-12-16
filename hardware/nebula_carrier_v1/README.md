@@ -2,7 +2,7 @@
 
 **Status:** planned first prototype after breadboard debugging (Jordan, Dec 16, 2026). The breadboard build in [docs/BREADBOARD_WIRING.md](../../docs/BREADBOARD_WIRING.md) stays the wiring for the breadboard stage. Pair-level parts and the carrier notes are in [docs/HARDWARE_BOM.md](../../docs/HARDWARE_BOM.md) and [docs/WIRING.md](../../docs/WIRING.md).
 
-> **Firmware note (checked Dec 16, 2026):** the firmware does not yet drive this board's EN latch. It leaves Teensy pin 2 high-Z at boot and drives it **LOW** at cutoff, which is right for the breadboard's direct pin 2 to EN wire. This board's latch turns the buck off only when pin 2 goes **HIGH** (see below and [render/latch_schematic.png](render/latch_schematic.png)). On this board the current firmware would never cut the buck off. Do not change the firmware polarity without also deciding what happens on a breadboard wired pin 2 straight to EN, where driving pin 2 HIGH would put 3.3 V on a node pulled up to pack voltage.
+> **Firmware note:** the Teensy firmware has a compile-time board mode for the cutoff on pin 2. Build this board with `pio run -e teensy41_carrier` (`POI_BOARD_CARRIER_V1`): pin 2 is an output driven LOW at boot, and at cutoff it goes HIGH to latch the buck off. The default build, `pio run -e teensy41`, is breadboard mode: pin 2 starts high-Z and is driven LOW at cutoff. A default breadboard build on this board never cuts the buck off, because the latch needs pin 2 HIGH. Do not flash the carrier build on a breadboard wired pin 2 straight to EN, where driving pin 2 HIGH would put 3.3 V on a node pulled up to pack voltage.
 
 A 50 x 90 mm two-layer board that holds one poi's electronics: the Teensy 4.1 and ESP32-S3-DevKitC-1 plug into female headers, and the buffer, INA219 battery monitor, I2C pull-ups, EN latch and GY-521 gyro are soldered to it. The buck regulator, XT60, switch and LED strips connect by wire.
 
@@ -39,7 +39,7 @@ Strip power: 18 AWG from the buck VOUT/GND terminals to each strip, with a 1000 
 
 ## Firmware change for the on-board latch
 
-Same as latch board v1. Pin 2 starts as an output driven LOW and goes HIGH to latch the buck off. Never drive it HIGH in the self-test. After a cutoff, switch the pack off for about 5 s to reset.
+Same as latch board v1, and what the `teensy41_carrier` build does. Pin 2 starts as an output driven LOW and goes HIGH to latch the buck off. Never drive it HIGH in the self-test. After a cutoff, switch the pack off for about 5 s to reset.
 
 ## Build order
 

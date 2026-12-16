@@ -86,7 +86,7 @@ See [ESP32-S3 Compatibility Guide](ESP32_S3_COMPATIBILITY.md) for detailed varia
 
 | Teensy Pin | Function | Connects To | Notes |
 |------------|----------|-------------|-------|
-| Pin 2 | D24V50F5 EN | Buck EN (breadboard). Carrier v1: on-board EN latch input | High-Z at boot (`INPUT_DISABLE`). Driven low only to latch the regulator off. See the EN note below. On the [carrier v1](#carrier-v1-en-latch) the latch turns off when pin 2 goes high |
+| Pin 2 | D24V50F5 EN | Buck EN (breadboard). Carrier v1: on-board EN latch input | Breadboard mode (default): high-Z at boot (`INPUT_DISABLE`), driven low to latch the regulator off. See the EN note below. Carrier mode (`teensy41_carrier`): output low at boot, driven high at cutoff. On the [carrier v1](#carrier-v1-en-latch) the latch turns off when pin 2 goes high |
 | Pin 11 | SPI MOSI (Data) | SN74AHCT125 1A (pin 2) | Breadboard: 1Y (pin 3) goes to both strips' DI. Carrier v1: also 3A (pin 9); 1Y to strip A DI, 3Y to strip B DI |
 | Pin 13 | SPI SCK (Clock) | SN74AHCT125 2A (pin 5) | Breadboard: 2Y (pin 6) goes to both strips' CI. Carrier v1: also 4A (pin 12); 2Y to strip A CI, 4Y to strip B CI |
 | Pin 0 | UART RX1 | ESP32 GPIO17 (TX2) | Serial receive from ESP32 |
@@ -453,7 +453,7 @@ The carrier puts a two-transistor latch between Teensy pin 2 and the D24V50F5 EN
 - After a cutoff, switch the pack off for about **5 s** to reset the latch.
 - Keep the D24V50F5's own pull-up on EN. Do not add a pull-down.
 
-**Firmware mismatch (checked Dec 16, 2026):** the current firmware leaves pin 2 high-Z at boot and drives it **LOW** at cutoff. That suits the breadboard's direct wire to EN, but on the carrier it never turns the buck off, so the low-voltage cutoff does not work on the carrier until the firmware drives pin 2 HIGH. The firmware was not changed here. A firmware change has to keep the breadboard safe too, because driving pin 2 HIGH on a breadboard wired straight to EN puts 3.3 V on a node pulled up to pack voltage.
+**Firmware board mode:** the Teensy sketch selects the pin 2 behavior at compile time in `firmware/teensy_firmware/BuckBoardMode.h`. The default, `POI_BOARD_BREADBOARD` (`pio run -e teensy41`), leaves pin 2 high-Z at boot and drives it **LOW** at cutoff. Carrier mode, `POI_BOARD_CARRIER_V1` (`pio run -e teensy41_carrier`), drives pin 2 LOW at boot and **HIGH** at cutoff. A default breadboard build on the carrier never turns the buck off. Do not flash the carrier build on a breadboard wired pin 2 straight to EN, because driving pin 2 HIGH there puts 3.3 V on a node pulled up to pack voltage. Defining both modes fails the build. The self-test never drives pin 2 in either mode.
 
 ### Build and safety notes
 
