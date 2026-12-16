@@ -191,7 +191,7 @@ struct DeviceConfig {
 // Hardware LED configuration (persisted in Preferences under namespace "povpoi")
 struct LEDHardwareConfig {
   uint8_t numLeds;         // Total physical LEDs on strip (default: 32)
-  uint8_t sacrificialLeds; // LEDs kept dark for a fallback shifter. Default 0 (SN74AHCT1G125).
+  uint8_t sacrificialLeds; // LEDs kept dark for a fallback shifter. Default 0 (SN74AHCT125 quad buffer).
   // Derived:
   uint8_t displayLeds()    const { return numLeds - sacrificialLeds; }
   uint8_t displayLedStart() const { return sacrificialLeds; }

@@ -4,7 +4,7 @@
  * This firmware clocks 32 APA102 frames. Two 144 LEDs/m strips share
  * data and clock, so both show that same frame. The back strip is a
  * horizontal mirror. See AGENTS.md.
- * Level shift is two SN74AHCT1G125 buffers (data and clock), so the default
+ * Level shift is one SN74AHCT125 quad buffer (two channels, data and clock), so the default
  * sacrificial-LED count is 0 and all 32 LEDs display. The count stays
  * runtime-configurable (web UI / command 0x09 / EEPROM) for a fallback build
  * that still darkens the first LEDs and uses a MOSFET shifter instead.
@@ -48,7 +48,7 @@
 
 // LED Configuration
 // Physical strip length is 32. Sacrificial count defaults to 0 because data and
-// clock go through SN74AHCT1G125 buffers (VCC=5V, OE to GND). A saved EEPROM
+// clock go through two channels of one SN74AHCT125 quad buffer (VCC=5V, those OEs to GND). A saved EEPROM
 // config (magic 0xA5) overrides this default. POST /api/hardware/leds on the
 // ESP32 sends command 0x09 and stores the new count.
 // Frames clocked on the shared data/clock pair. Two strips of 32 see
