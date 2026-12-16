@@ -17,7 +17,8 @@ Leash poi. The rotation center is the performer's hand, not LED 0 and not the mi
 | Co-processor | ESP32-S3 DevKitC-1 N16R8 (16 MB flash, 8 MB PSRAM). WiFi, BLE, and the web UI only |
 | LED strips | Two APA102, 144 LEDs/m, 5050, 32 LEDs each, back to back, shared data and clock. Firmware clocks 32 frames. The back strip is a horizontal mirror. |
 | Default display LEDs | 32 (sacrificial count defaults to 0; still configurable) |
-| Level shift | 1× SN74AHCT125 quad buffer (14-pin), 2 of 4 channels used, VCC 5 V, used OE to GND |
+| Level shift | 1× SN74AHCT125 quad buffer (14-pin), VCC 5 V, used OE to GND. Breadboard: 2 of 4 channels, outputs split to both strips. Carrier v1: all 4 channels, one data and one clock driver per strip |
+| Carrier board | Nebula POI carrier board v1 in hardware/nebula_carrier_v1/, planned first prototype after breadboard debugging. GY-521 (MPU-6050), INA219 0x40 with 0.1 Ω shunt. EN latch: pin 2 HIGH turns the buck off; firmware currently drives pin 2 LOW |
 | PSRAM | Required, 2× 8 MB. Firmware halts without it |
 | Color order | `COLOR_ORDER BGR` in the Teensy sketch. Verify on first power-up |
 | Bring-up power | 5 V 4 A bench. Uncapped full white is 3.84 A. The brightness cap keeps that case at 2996 mA, under the supply and under the INA219 0.1 Ω full scale of about 3.2 A. |

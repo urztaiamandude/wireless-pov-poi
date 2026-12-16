@@ -1,0 +1,26 @@
+Ref,Qty,Value,Package / footprint,Suggested part,Notes
+U1,1,Teensy 4.1,Plugs into 2x 1x24 female headers,PJRC Teensy 4.1 with both PSRAM chips fitted,Needs male pins on both edge rows. Cut the VIN-VUSB pads on its underside (see README).
+U2,1,ESP32-S3-DevKitC-1 N16R8,Plugs into 2x 1x22 female headers,Espressif ESP32-S3-DevKitC-1-N16R8,Comes with male headers. Antenna end points to the top of the carrier.
+-,2,Female header 1x24 2.54 mm,Through-hole,Standard 8.5 mm tall female header (or cut from longer strips),For U1
+-,2,Female header 1x22 2.54 mm,Through-hole,Standard 8.5 mm tall female header (or cut from longer strips),For U2
+U3,1,SN74AHCT125,SOIC-14,TI SN74AHCT125D (74HCT125 also works),Quad buffer; all four channels used (strip A and B data/clock)
+U4,1,INA219,SOT-23-8,TI INA219AIDCNR,Address 0x40 (A0 and A1 tied to GND)
+R8,1,0.1 ohm 1% 1 W,2512,Any 2512 current-sense resistor rated 1 W or more,Firmware assumes exactly 0.1 ohm
+R6 R7,2,4.7k,0805,Thick film 1%,I2C pull-ups to 3.3 V
+C1 C3,2,100 nF 50 V X7R,0805,,Bypass for U3 and U4
+C2 C4,2,10 uF 16 V X5R/X7R,1206,,5 V bulk near the buffer and the Teensy VIN pin
+Q1,1,MMBT3904,SOT-23,onsemi MMBT3904LT1G,EN latch
+Q2,1,MMBT3906,SOT-23,onsemi MMBT3906LT1G,EN latch
+R1,1,47k,0805,Thick film 1%,EN latch: Teensy pin 2 to Q1 base
+R2 R3 R4,3,100k,0805,Thick film 1%,EN latch
+R5,1,470k,0805,Thick film 1%,EN latch
+C5 C6,2,10 nF 50 V X7R,0805,,EN latch
+J1,1,2x03 male header 2.54 mm,Through-hole,,LED data/clock for strips A and B (or solder wires)
+J2,1,GY-521 (MPU-6050) module,Its own 1x08 header soldered through,,Mounted flat under the ESP32; chip side up; body inside the outline
+J3,1,Wire pads,1.4 mm holes,18 AWG silicone wire,BAT+ (after the 10 A switch) and BAT-
+J4,1,Wire pads,1.4 mm holes,18 AWG silicone wire,To the D24V50F5: VIN / GND / VOUT
+J5,1,Wire pad,0.9 mm hole,26-28 AWG wire,To the D24V50F5 EN pin
+J6,1,1x03 male header 2.54 mm,Through-hole,,Optional MAX9814: 3V3 / GND / OUT
+Off-board,1,Pololu D24V50F5,,,Wired to J4/J5. Mount it in the enclosure.
+Off-board,2,1000 uF 10 V+ low-ESR electrolytic,,,One at the buck output terminals and one at the strip power inlet
+Off-board,1,XT60 pair + 10 A switch,,,Pack - XT60 - switch - J3

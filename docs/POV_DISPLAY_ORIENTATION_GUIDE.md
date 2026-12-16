@@ -17,7 +17,7 @@
 ```
 
 ## Image Data Structure Explanation
-Images are converted to **32 pixels tall**, matching the 32 display LEDs (LED 0–LED 31) when sacrificial LEDs are 0. Two channels of one SN74AHCT125 quad buffer shift 3.3 V data and clock to 5 V. Each image column is streamed as a time slice while the poi spins. For every column:
+Images are converted to **32 pixels tall**, matching the 32 display LEDs (LED 0–LED 31) when sacrificial LEDs are 0. One SN74AHCT125 quad buffer shifts 3.3 V data and clock to 5 V. Each image column is streamed as a time slice while the poi spins. For every column:
 
 - **Row 0 → LED 0** (bottom display LED)
 - **Row 31 → LED 31** (top display LED)
@@ -85,7 +85,7 @@ Do not flip a file and also rely on the scaler. That shows the picture upside do
 |------|-------|
 | Total LEDs | 32 |
 | Display LEDs | 32 (LED 0–LED 31) |
-| Level-shift method | 1× SN74AHCT125 quad buffer (external), 2 of 4 channels used. Sacrificial LED is a fallback, default count 0. |
+| Level-shift method | 1× SN74AHCT125 quad buffer (external), 2 of 4 channels on the breadboard, all 4 on the carrier v1. Sacrificial LED is a fallback, default count 0. |
 | Image height | 32 pixels (rows 0-31) |
 | Brightness range | 0-199 (`MAX_BRIGHTNESS`) |
 | Frame rate range | 10-1000 FPS (Teensy hardware limit; validate on hardware) |

@@ -1,6 +1,6 @@
 # Wiring Diagram
 
-Current build: one SN74AHCT125 quad buffer per poi (2 of 4 channels used, one for data and one for clock), two 32-LED APA102 strips (144/m, 5050) on the same data and clock, sacrificial count defaults to 0. Power and parts: [HARDWARE_BOM.md](HARDWARE_BOM.md). The [repository README](../README.md) wins if this page drifts.
+Current build: one SN74AHCT125 quad buffer per poi, two 32-LED APA102 strips (144/m, 5050) on the same data and clock, sacrificial count defaults to 0. The breadboard stage uses 2 of the 4 channels (one for data and one for clock, each split to both strips). The [carrier v1](#carrier-v1), the planned first prototype after breadboard debugging, uses all 4 channels, one data and one clock driver per strip. Power and parts: [HARDWARE_BOM.md](HARDWARE_BOM.md). The [repository README](../README.md) wins if this page drifts.
 
 ## ESP32 Variant Compatibility
 
@@ -86,9 +86,9 @@ See [ESP32-S3 Compatibility Guide](ESP32_S3_COMPATIBILITY.md) for detailed varia
 
 | Teensy Pin | Function | Connects To | Notes |
 |------------|----------|-------------|-------|
-| Pin 2 | D24V50F5 EN | Buck EN | High-Z at boot (`INPUT_DISABLE`). Driven low only to latch the regulator off. See the EN note below |
-| Pin 11 | SPI MOSI (Data) | SN74AHCT125 1A (pin 2) | 1Y (pin 3) goes to both strips' DI |
-| Pin 13 | SPI SCK (Clock) | SN74AHCT125 2A (pin 5) | 2Y (pin 6) goes to both strips' CI |
+| Pin 2 | D24V50F5 EN | Buck EN (breadboard). Carrier v1: on-board EN latch input | High-Z at boot (`INPUT_DISABLE`). Driven low only to latch the regulator off. See the EN note below. On the [carrier v1](#carrier-v1-en-latch) the latch turns off when pin 2 goes high |
+| Pin 11 | SPI MOSI (Data) | SN74AHCT125 1A (pin 2) | Breadboard: 1Y (pin 3) goes to both strips' DI. Carrier v1: also 3A (pin 9); 1Y to strip A DI, 3Y to strip B DI |
+| Pin 13 | SPI SCK (Clock) | SN74AHCT125 2A (pin 5) | Breadboard: 2Y (pin 6) goes to both strips' CI. Carrier v1: also 4A (pin 12); 2Y to strip A CI, 4Y to strip B CI |
 | Pin 0 | UART RX1 | ESP32 GPIO17 (TX2) | Serial receive from ESP32 |
 | Pin 1 | UART TX1 | ESP32 GPIO16 (RX2) | Serial transmit to ESP32 |
 | Pin A0 (pin 14) | Analog Input | MAX9814 OUT (optional) | Audio input for music-reactive patterns |
@@ -217,7 +217,7 @@ Common GND         → ESP32-S3 GND
    Both strips' DI ← SN74AHCT125 1Y ← Teensy Pin 11 (MOSI)
    Both strips' CI ← SN74AHCT125 2Y ← Teensy Pin 13 (SCK)
    ```
-   - One quad buffer, two channels used, VCC at 5 V, those channels' OE at GND, shifts 3.3 V to 5 V
+   - One quad buffer, two channels used on the breadboard (all four on the carrier v1, see [Carrier v1](#carrier-v1)), VCC at 5 V, those channels' OE at GND, shifts 3.3 V to 5 V
    - Keep the wires from each Y pin to the two strips short
    - All 32 indexes (0-31) are display pixels. The second strip repeats them, mirrored when viewed from the back
    - A MOSFET shifter plus a dark sacrificial LED is a fallback only. Set sacrificial count to 1 in the web UI if you build that instead.
@@ -422,6 +422,50 @@ Do not add another pull-up or a pull-down. The onboard 100 kΩ is the pull-up, a
 If the pack stays under the cutoff (default 9.0 V) for about 3 seconds, the sketch blanks the LEDs, sends one UART notice, then `pinMode(OUTPUT)` and `digitalWrite(LOW)` on pin 2. That state latches until the pack is unplugged or the power switch cycles. Voltage rebound does not turn the regulator back on. Both the Teensy and the ESP32 are on the 5 V rail, so the web UI dies with the buck. The pending flag during the 3 second window is the notice the UI can still show.
 
 An optional extra isolation step, not the default build: remove the Pololu "01D" pull-up and switch EN with an NPN or NMOS so the Teensy pin never sees pack voltage. The default wire is the direct connection above. Pin 2 is free of the ESP32 UART (0 and 1), the APA102 data and clock (11 and 13), SPI MISO (12), the microphone (A0 / pin 14), and I2C (18 and 19). The SD socket uses the back pads, not pin 2.
+
+## Carrier v1
+
+The [Nebula POI carrier board v1](../hardware/nebula_carrier_v1/README.md) is the planned first prototype after breadboard debugging. The tables above describe the breadboard stage unless noted. On the carrier the Teensy 4.1 and ESP32-S3-DevKitC-1 plug into sockets, and the buffer, INA219, shunt, I2C pull-ups, EN latch and GY-521 are soldered on, so only the pads below are wired by hand. Pin functions for every pad are in [netlist.csv](../hardware/nebula_carrier_v1/netlist.csv).
+
+![Carrier assembly](../hardware/nebula_carrier_v1/render/assembly.png)
+
+### Buffer: all four channels
+
+| SN74AHCT125 pin | Net | Goes to |
+|---|---|---|
+| 2 (1A) and 9 (3A) | Teensy pin 11 | APA102 data |
+| 5 (2A) and 12 (4A) | Teensy pin 13 | APA102 clock |
+| 3 (1Y) | DA | Strip A DI |
+| 6 (2Y) | CA | Strip A CI |
+| 8 (3Y) | DB | Strip B DI |
+| 11 (4Y) | CB | Strip B CI |
+| 1, 4, 10, 13 (all OE) | GND | All four channels enabled |
+| 14 (VCC) | +5V | 100 nF C1 to GND |
+
+Strip A and strip B connect at J1 (row A and row B: G / CK / DI). Each strip has its own data and clock driver, so there is no split after the outputs. Both strips still get the same data and clock.
+
+### Carrier v1 EN latch
+
+The carrier puts a two-transistor latch between Teensy pin 2 and the D24V50F5 EN pin (J5). Pin 2 reaches Q1's base through 47 kΩ, so pin 2 never sees pack voltage. Schematic: [latch_schematic.png](../hardware/nebula_carrier_v1/render/latch_schematic.png).
+
+- Pin 2 LOW, or high-Z with the 100 kΩ base pull-down, keeps Q1 off and the buck on.
+- Pin 2 **HIGH** turns Q1 on, pulls EN below about 0.6 V, and Q2 holds Q1 on. The buck stays off.
+- After a cutoff, switch the pack off for about **5 s** to reset the latch.
+- Keep the D24V50F5's own pull-up on EN. Do not add a pull-down.
+
+**Firmware mismatch (checked Dec 16, 2026):** the current firmware leaves pin 2 high-Z at boot and drives it **LOW** at cutoff. That suits the breadboard's direct wire to EN, but on the carrier it never turns the buck off, so the low-voltage cutoff does not work on the carrier until the firmware drives pin 2 HIGH. The firmware was not changed here. A firmware change has to keep the breadboard safe too, because driving pin 2 HIGH on a breadboard wired straight to EN puts 3.3 V on a node pulled up to pack voltage.
+
+### Build and safety notes
+
+1. **Teensy VIN/VUSB.** The carrier always powers the Teensy from VIN. Cut the VIN–VUSB pads on the Teensy's underside, or never plug USB into the Teensy while the pack is on.
+2. **ESP32 USB.** Do not plug the ESP32's USB in while the pack is on.
+3. **GY-521 pin order.** The footprint expects VCC, GND, SCL, SDA, XDA, XCL, AD0, INT. Check the module's silkscreen before soldering. Mount it flat, chip side up, with Kapton tape under it.
+4. **Gyro axis.** The firmware reads the gyro Z axis (`GYRO_SPIN_AXIS` = 2), which points out of the carrier. Mount the carrier parallel to the plane the poi spins in.
+5. Bench check before the modules go in: resistance from 5V OUT to GND must not be a short; feed 5 V from a current-limited supply into J4 5V OUT and GND; then fit the modules and run `selftest`.
+6. Wires into J3, J4 and J5 go in from the bottom side so they clear the USB plugs.
+
+The carrier uses the same GY-521 (MPU-6050) at 0x68, with AD0 to GND, and the same INA219 at 0x40 with a 0.1 Ω shunt, on Teensy pins 18 and 19, as the breadboard and the firmware.
+
 
 ### Current Measurement Points
 For a meter check of the 5 V rail:

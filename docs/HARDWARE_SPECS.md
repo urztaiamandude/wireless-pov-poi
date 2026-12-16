@@ -62,7 +62,7 @@ The PlatformIO environment is `esp32s3` in `firmware/esp32_firmware`. An origina
 **Type:** APA102 (Dotstar compatible), 144 LEDs/m, 5050
 - **Count:** two strips of 32 LEDs, back to back, shared data and clock
 - **Display:** firmware clocks 32 LEDs (LED 0-31). The back strip repeats that frame and reads as a horizontal mirror
-- **Level shifter:** one SN74AHCT125 quad buffer, 2 of 4 channels used (data on Teensy pin 11, clock on pin 13), VCC 5 V, used channels' OE to GND. Keep the split to the two strips short
+- **Level shifter:** one SN74AHCT125 quad buffer, VCC 5 V, used channels' OE to GND. Breadboard: 2 of 4 channels (data on Teensy pin 11, clock on pin 13), keep the split to the two strips short. Carrier v1: all 4 channels, one data and one clock driver per strip
 - **Color order in the sketch:** `BGR`. Check a known red on first power-up.
 
 **Electrical:**
@@ -195,7 +195,7 @@ Common Ground        → APA102 GND
 ```
 
 **Level Shifting:**
-- One SN74AHCT125 quad buffer (14-pin), two channels used: one for data and one for clock
+- One SN74AHCT125 quad buffer (14-pin): two channels used on the breadboard, all four on the carrier v1
 - VCC = 5 V, used channels' OE tied to GND, Teensy 3.3 V into A, 5 V out of Y. Pinout in [HARDWARE_BOM.md](HARDWARE_BOM.md)
 - All 32 LEDs used for display. Sacrificial-LED count defaults to 0 and is runtime-configurable.
 - A MOSFET shifter with LED 0 left dark is a fallback only.

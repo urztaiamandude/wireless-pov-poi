@@ -19,7 +19,7 @@ By the end of this guide, you will be able to:
 
 - 1x Teensy 4.1 with **both** 8 MB PSRAM chips soldered (the firmware halts without them)
 - 1x ESP32-S3-DevKitC-1
-- 2x APA102 strips, 144 LEDs/m, 5050, each cut to 32 LEDs, data and clock tied together through one SN74AHCT125 quad buffer
+- 2x APA102 strips, 144 LEDs/m, 5050, each cut to 32 LEDs, data and clock through one SN74AHCT125 quad buffer (breadboard: two channels, outputs tied to both strips; carrier v1: all four channels, one data and one clock driver per strip)
 - 5 V 4 A bench supply for bring-up (the LiPo pack comes later; see [HARDWARE_BOM.md](HARDWARE_BOM.md))
 - Common ground between all boards
 - Safe mounting for spin tests

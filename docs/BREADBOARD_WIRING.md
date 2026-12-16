@@ -2,6 +2,8 @@
 
 One poi on the bench. The pin numbers below are the `#define`s in `firmware/teensy_firmware/teensy_firmware.ino` and `firmware/esp32_firmware/esp32_firmware.ino`. Where the sketch does not say something, this page says so instead of filling the gap. Parts and the longer wiring notes are [HARDWARE_BOM.md](HARDWARE_BOM.md) and [WIRING.md](WIRING.md).
 
+This page is the breadboard stage, and its two-channel buffer wiring stays valid for it. The planned first prototype after breadboard debugging is the [Nebula POI carrier board v1](../hardware/nebula_carrier_v1/README.md), which uses all four buffer channels and an EN latch on pin 2; see [WIRING.md](WIRING.md#carrier-v1).
+
 The firmware clocks 32 APA102 frames. Two 32-LED strips (144 LEDs/m, 5050) sit back to back and share that clock and data, so both faces show the same picture. The back face is a horizontal mirror. `MAX_BRIGHTNESS` is 199, which holds full white on both strips to 2996 mA (`3840 × 199 / 255`). The 5 V 4 A bench supply covers one poi at that cap. Uncapped full white would be 64 × 60 mA = 3.84 A. A short is not limited by the brightness cap.
 
 ## Pin-by-pin

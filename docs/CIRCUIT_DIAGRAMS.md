@@ -1,6 +1,6 @@
 # Circuit Diagrams and Wiring Guide
 
-Level shift on the current build is one SN74AHCT125 quad buffer (2 of 4 channels used), not a MOSFET module. Bench power is 5 V 4 A. The pair parts list is [HARDWARE_BOM.md](HARDWARE_BOM.md), and the pin-by-pin page is [WIRING.md](WIRING.md). Drawings below that still say "2-3 A" are older margins; use the 4 A supply.
+Level shift is one SN74AHCT125 quad buffer, not a MOSFET module. On the breadboard it uses 2 of its 4 channels (data and clock, each split to both strips). On the carrier v1, the planned first prototype after breadboard debugging, it uses all 4 channels: strip A data 1A/1Y, strip A clock 2A/2Y, strip B data 3A/3Y, strip B clock 4A/4Y, all four OE to GND. Pinouts are in [HARDWARE_BOM.md](HARDWARE_BOM.md#level-shifter-wiring-each-poi). Board files: [hardware/nebula_carrier_v1/](../hardware/nebula_carrier_v1/README.md); its latch circuit is [render/latch_schematic.png](../hardware/nebula_carrier_v1/render/latch_schematic.png). Bench power is 5 V 4 A. The pair parts list is [HARDWARE_BOM.md](HARDWARE_BOM.md), and the pin-by-pin page is [WIRING.md](WIRING.md). Drawings below that still say "2-3 A" are older margins; use the 4 A supply.
 
 A visual guide for wiring the Nebula Poi with Teensy 4.1, ESP32-S3, and an APA102 strip.
 

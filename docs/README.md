@@ -8,7 +8,8 @@ If a document below conflicts with the README or the code, the README and the co
 
 | Document | What it is for |
 |---|---|
-| [HARDWARE_BOM.md](HARDWARE_BOM.md) | Parts for one pair, including the level shifters and the LiPo plan. |
+| [HARDWARE_BOM.md](HARDWARE_BOM.md) | Parts for one pair, including the level shifters, the LiPo plan, and the carrier v1 parts. |
+| [../hardware/nebula_carrier_v1/](../hardware/nebula_carrier_v1/README.md) | Nebula POI carrier board v1: KiCad board, gerbers, BOM, netlist, renders. Planned first prototype after breadboard debugging. |
 | [WIRING.md](WIRING.md) | Pinout and the SN74AHCT125 wiring. |
 | [BREADBOARD_WIRING.md](BREADBOARD_WIRING.md) | Bench hookup: one connection table, from the pin defines. |
 | [FLASHING.md](FLASHING.md) | PlatformIO, Arduino IDE, Teensy Loader, Raspberry Pi, ESP32 browser flash. |
