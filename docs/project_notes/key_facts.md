@@ -18,7 +18,7 @@ Leash poi. The rotation center is the performer's hand, not LED 0 and not the mi
 | LED strips | Two APA102, 144 LEDs/m, 5050, 32 LEDs each, back to back, shared data and clock. Firmware clocks 32 frames. The back strip is a horizontal mirror. |
 | Default display LEDs | 32 (sacrificial count defaults to 0; still configurable) |
 | Level shift | 1× SN74AHCT125 quad buffer (14-pin), VCC 5 V, used OE to GND. Breadboard: 2 of 4 channels, outputs split to both strips. Carrier v1: all 4 channels, one data and one clock driver per strip |
-| Carrier board | Nebula POI carrier board v1 in hardware/nebula_carrier_v1/, planned first prototype after breadboard debugging. GY-521 (MPU-6050), INA219 0x40 with 0.1 Ω shunt. EN latch: pin 2 HIGH turns the buck off; firmware currently drives pin 2 LOW |
+| Carrier board | Nebula POI carrier board v1 in hardware/nebula_carrier_v1/, planned first prototype after breadboard debugging. GY-521 (MPU-6050), INA219 0x40 with 0.1 Ω shunt. EN latch: pin 2 HIGH turns the buck off. Build with `pio run -e teensy41_carrier` (`POI_BOARD_CARRIER_V1`); default `teensy41` is breadboard mode |
 | PSRAM | Required, 2× 8 MB. Firmware halts without it |
 | Color order | `COLOR_ORDER BGR` in the Teensy sketch. Verify on first power-up |
 | Bring-up power | 5 V 4 A bench. Uncapped full white is 3.84 A. The brightness cap keeps that case at 2996 mA, under the supply and under the INA219 0.1 Ω full scale of about 3.2 A. |
@@ -37,7 +37,7 @@ Leash poi. The rotation center is the performer's hand, not LED 0 and not the mi
 | 13 | APA102 CLOCK (CI) |
 | 0 (RX1) | UART RX ← ESP32 TX |
 | 1 (TX1) | UART TX → ESP32 RX |
-| 2 | D24V50F5 EN. `BUCK_EN_PIN`. High-Z at boot, driven low to latch the buck off |
+| 2 | D24V50F5 EN. `BUCK_EN_PIN`. Breadboard mode (default): high-Z at boot, driven low to latch the buck off. Carrier mode: output low at boot, driven high to latch the buck off |
 | 18 / 19 | I2C0 SDA / SCL shared by the INA219 at 0x40 (`BatteryMonitor.h`) and the GY-521 at 0x68 (`SpinSensor.h`). Both modules from 3.3 V |
 | A0 | Optional MAX9814, powered from 3.3 V |
 

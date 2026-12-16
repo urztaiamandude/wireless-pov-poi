@@ -12,7 +12,7 @@ PSRAM is required. The sketch halts when `external_psram_size` is 0, because the
 - Common ground between supply, Teensy, ESP32-S3, the SN74AHCT125 buffer, and the strip.
 - SN74AHCT125 on the breadboard: VCC (pin 14) = 5 V with a 0.1 µF cap to GND (pin 7), 1OE and 2OE = GND, 1A from Teensy pin 11 (data), 2A from pin 13 (clock), 1Y and 2Y to the strips. Unused channels: 3A and 4A to GND, 3OE and 4OE to 5 V.
 - SN74AHCT125 on the carrier v1: VCC = 5 V, all four OE to GND, 1A and 3A from pin 11, 2A and 4A from pin 13, 1Y to strip A DI, 2Y to strip A CI, 3Y to strip B DI, 4Y to strip B CI. See [WIRING.md](WIRING.md#carrier-v1).
-- Carrier v1 buck cuts off or never cuts off: the on-board EN latch turns off when Teensy pin 2 goes HIGH, and the current firmware drives pin 2 LOW at cutoff. See [WIRING.md](WIRING.md#carrier-v1-en-latch).
+- Carrier v1 never cuts off at low battery: the on-board EN latch turns off only when Teensy pin 2 goes HIGH. Check the Teensy was flashed with `pio run -e teensy41_carrier`, not the default breadboard build. See [WIRING.md](WIRING.md#carrier-v1-en-latch).
 - 1000 µF across 5 V at the strip.
 - `COLOR_ORDER` is BGR. A red test that comes out blue means change it to BRG and reflash. That is a channel-order issue, not a wiring fault.
 

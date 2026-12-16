@@ -27,7 +27,7 @@ Next, once the parts are here. Bench supply first. The pack has no BMS.
 - [ ] Download `pov-poi-debug-apk` from a green **Android debug APK** run on `main`, install it, join `POV-POI-WiFi` / `povpoi123`, confirm `192.168.4.1` in Display Config, tap **Test connection**, then try brightness, patterns, image upload, Image Lab, and Live draw.
 - [ ] If the APK is not installed, the same address in the phone browser serves the React app when SPIFFS has `/index.html`, and the embedded page when it does not.
 - [ ] On the 3S 1300 mAh LiPo, confirm `GET /api/battery` against a meter. The warning caps brightness at 10.5 V and blinks at 9.6 V. A pack that stays under 9.0 V for about 3 seconds should blank the LEDs and hold the buck off until a power cycle. There is no BMS. A bench 5 V supply should show "no pack" and leave the buck on. Confirm the EN wire is Teensy pin 2 with no added pull-down.
-- [ ] Teensy pin 13 is the APA102 clock (`CLOCK_PIN`) through one channel of the SN74AHCT125 quad buffer. The onboard LED is on that same pin, so it follows the LED clock. It is not a status heartbeat.
+- [ ] Teensy pin 13 is the APA102 clock (`CLOCK_PIN`) through the SN74AHCT125 quad buffer (one clock channel on the breadboard, two on the carrier v1, one per strip). The onboard LED is on that same pin, so it follows the LED clock. It is not a status heartbeat.
 
 ## Firmware
 
@@ -110,7 +110,7 @@ The AP password is `povpoi123`. Routes have no auth.
 
 Not firmware. These can land without a Teensy or ESP32 change. Firmware and docs-only edits stay in separate pull requests.
 
-- [ ] `firmware/esp32_firmware/webui/components/WiringGuide.tsx` draws UART, power, and pins 11/13 straight to the strip. It does not show the SN74AHCT125 quad buffer (VCC 5 V, used channels' OE to GND) on those pins.
+- [ ] `firmware/esp32_firmware/webui/components/WiringGuide.tsx` draws UART, power, and pins 11/13 straight to the strip. It does not show the SN74AHCT125 quad buffer (VCC 5 V, OE to GND on the channels in use) on those pins.
 - [x] `examples/image_converter.py` and `examples/image_converter_gui.py` default to 32 rows. A width cap shrinks height. Output stays upright; the firmware places the bottom row on LED 0.
 - [ ] Decide whether to delete [docs/SD_IMPLEMENTATION_SUMMARY.md](docs/SD_IMPLEMENTATION_SUMMARY.md). It is marked obsolete and describes `firmware/teensy41/`, which is not in the tree. Running SD code is in `teensy_firmware.ino` (`/poi_images`, `/poi_patterns`).
 - [ ] State pattern `speed` as 1–255 in `docs/API.md` (see the check in Recently completed). Retro Strobe's 1–127 slider limit belongs in that sentence.
