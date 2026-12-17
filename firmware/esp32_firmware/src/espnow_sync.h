@@ -338,10 +338,13 @@ public:
     portEXIT_CRITICAL(&_mux);
     for (int i = 0; i < n; i++) sendMessage(macs[i], MSG_UNPAIR, nullptr, 0);
     portENTER_CRITICAL(&_mux);
+    for (int i = 0; i < _peerCount; i++) {
+      if (_peers[i].state == PEER_PAIRED) {
+        rememberRetiredLocked(_peers[i].mac, _peers[i].recvCounter);
+      }
+    }
     _peerCount = 0;
     memset(_peers, 0, sizeof(_peers));
-    _retiredCount = 0;
-    memset(_retired, 0, sizeof(_retired));
     _lastAppliedSeq = 0;
     portEXIT_CRITICAL(&_mux);
     for (int i = 0; i < n; i++) esp_now_del_peer(macs[i]);
@@ -1127,26 +1130,19 @@ private:
     _retiredCount++;
   }
 
-  // Caller holds _mux. Another paired poi keeps this MAC's receive counter so
-  // a later pair cannot accept a captured frame. The last peer takes a new
-  // group key, so the old counters are cleared with it.
+  // Caller holds _mux. Keep this MAC's receive counter even when it was the
+  // last peer. A missed unpair leaves the other poi on the old key, and the
+  // next pair adopts that key. Clearing the counter would make a captured
+  // frame new again.
   void retirePeerLocked(int idx) {
     uint8_t mac[6];
     uint32_t counter = _peers[idx].recvCounter;
     memcpy(mac, _peers[idx].mac, 6);
-    bool others = false;
-    for (int i = 0; i < _peerCount; i++) {
-      if (i != idx && _peers[i].state == PEER_PAIRED) others = true;
-    }
     for (int i = idx; i < _peerCount - 1; i++) _peers[i] = _peers[i + 1];
     _peerCount--;
     memset(&_peers[_peerCount], 0, sizeof(SyncPeer));
     _lastAppliedSeq = 0;
-    if (others) rememberRetiredLocked(mac, counter);
-    else {
-      _retiredCount = 0;
-      memset(_retired, 0, sizeof(_retired));
-    }
+    rememberRetiredLocked(mac, counter);
   }
 
   void registerESPNowPeer(const uint8_t* mac) {

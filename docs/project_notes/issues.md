@@ -52,6 +52,7 @@ Current issue tracker aligned to the present repository structure.
 - 2026-12-17: FIX — The pairing window closes after 30 seconds and stays closed when `millis()` wraps. A poi left on does not accept a cleartext pair again or send the group key. ADR-022.
 - 2026-12-17: FIX — Removed-MAC receive counters are saved apart from the six paired peers, and pairing a MAC again drops it from that table. ADR-022.
 - 2026-12-17: FIX — Those counters are in the same Preferences blob as the paired peers (version 4), so one write cannot save the peer list and drop the counter. ADR-022.
+- 2026-12-17: FIX — Dropping the last peer keeps that MAC's receive counter. A missed unpair can restore the old group key on the next pair. ADR-022.
 
 ---
 
