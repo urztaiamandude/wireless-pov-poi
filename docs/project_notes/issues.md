@@ -44,6 +44,15 @@ Current issue tracker aligned to the present repository structure.
 - 2026-12-12: FIX-012 — Image uploads scale to 32 rows before the Teensy, and receiveImage() refuses a frame that does not fit the 400×32 array. BUG-012.
 - 2026-12-13: FIX-013 — Uploads and POV1 files place the bottom row on LED 0. Height stays 32 unless the width cap shrinks it. Teensy auto-saves still load. ADR-021. BUG-013.
 - 2026-12-13: FIX-014 — Colour strobe tiles hold a whole number of palette cycles (60×32, 12 flashes, for the complementary and triadic images). BUG-014.
+- 2026-12-17: FEATURE — ESP-NOW pairing is saved, a new peer needs a 30 s window on both poi, and the lowest MAC rebroadcasts the show about once a second and is the only clock leader. Packets after the window carry a counter and an HMAC under the group key. ADR-022. BUG-015.
+- 2026-12-17: FIX — Mirror show ordering ignores late `MSG_SET_*` and older proposals. Pair and unpair clear the applied sequence. The clock queue drains before a new leader clears the offset. The peer table and the saved blob share one lock. The auth tag includes the sender MAC, a reboot skips 256 send counters, and a pair resumes counters without lowering a watermark. ADR-022.
+- 2026-12-17: FIX — A cleartext pair packet does not change either replay counter. Dropping the last peer keeps the send counter so a re-pair does not stall. ADR-022.
+- 2026-12-17: FIX — The sync auth tag includes the destination MAC. A captured unicast is not accepted by another member of the group. ADR-022.
+- 2026-12-17: FIX — Removing a peer while another stays paired keeps that MAC's receive counter, including in the saved blob (version 3). Pairing it again does not accept a frame captured before the removal. ADR-022.
+- 2026-12-17: FIX — The pairing window closes after 30 seconds and stays closed when `millis()` wraps. A poi left on does not accept a cleartext pair again or send the group key. ADR-022.
+- 2026-12-17: FIX — Removed-MAC receive counters are saved apart from the six paired peers, and pairing a MAC again drops it from that table. ADR-022.
+- 2026-12-17: FIX — Those counters are in the same Preferences blob as the paired peers (version 4), so one write cannot save the peer list and drop the counter. ADR-022.
+- 2026-12-17: FIX — Dropping the last peer keeps that MAC's receive counter. A missed unpair can restore the old group key on the next pair. ADR-022.
 
 ---
 
@@ -69,7 +78,7 @@ Current issue tracker aligned to the present repository structure.
 - 🐛 BLE `CC_SET_PATTERN` (`0x04`) is forwarded as Teensy `0x03` with the payload unchanged, so a type-first body is one field early (`slot` gets the type byte). Not fixed in this docs pass.
 - 🐛 `CC_SET_PATTERN_ALL` sends pattern index `0xFF`. The Teensy clears the LEDs. Auto-cycle is not implemented.
 - 🐛 `POST /api/sync/push` acknowledges JSON and does not apply it. `POST /api/sync/execute` still reports `settingsUpdated: true`.
-- 🐛 ESP-NOW pairing is RAM-only. Mirror mode does not copy images or sequences. Incoming commands are applied even in independent mode.
+- 🐛 Mirror mode does not copy images or sequences. Independent mode still applies paired `MSG_SET_*` (that is `peercmd`). Show heartbeats and the clock are ignored in independent mode.
 - 🐛 Image slots 128–199 exist in the Teensy array and are not reachable from the ESP32 API or from sequence playback.
 
 ---

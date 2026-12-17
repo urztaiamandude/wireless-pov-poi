@@ -82,7 +82,9 @@ Check this file before proposing any architectural change. Entries are numbered;
 ### ADR-006: No master/slave hierarchy for multi-POI sync — peer-to-peer only
 
 **Date**: Sync feature implementation  
-**Status**: Active
+**Status**: Superseded in part by ADR-022
+
+The "either poi works alone" part still holds. The "no device sends the clock or the show" part does not: ADR-022 elects a leader by MAC.
 
 **Context**: When synchronizing multiple poi devices for paired performance use, a master/slave model is the simplest to implement but creates a single point of failure.
 
@@ -320,5 +322,20 @@ The axis, bus, filter, minimum rate, and fixed-timing fallback below still stand
 **Alternatives**: Flip inside `displayImage()`. Rejected: that would invert the built-in demos, which are drawn straight into the buffer. Flip every converter and leave the scaler alone. Rejected: the React app, the on-device page, sequences, and generated art would each need the same flip, and one of them would be missed or applied twice. Rewrite auto-save as POV1 only. Rejected: files already on cards would stop loading.
 
 **Consequences**: An image with TOP at the top of the file shows TOP on LED 31. A saved upload reloads the same way. A POV1 file written upright does too. Checking Flip Vertical shows it upside down. BUG-013.
+
+---
+
+### ADR-022: Lowest MAC leads the show heartbeat and the clock
+
+**Date**: 2026-12-17
+**Status**: Active
+
+**Context**: ESP-NOW peers lived in RAM, so a reboot dropped the pair. Both poi sent `MSG_SYNC_TIME`, and each adopted the other's clock, so the offset flipped sign and never settled (BUG-015). A missed mode or pattern command was not repeated. ADR-006 had ruled out a permanent master. Supernova V2 repeats the whole show about once a second. SmartPoi has one main poi publish state and the auxiliary apply it. `MAX_BRIGHTNESS` stays 199.
+
+**Decision**: Save paired MACs, the group key, sync mode, and the last show in ESP32 Preferences (`poi_sync`). A new MAC is accepted only while both poi are inside a 30 s pairing window (`POST /api/multipoi/pair` on each). That window closes when the 30 s are up and stays closed across the `millis()` wrap. That exchange is the only cleartext one, and it is where the group key is agreed. A saved pair resumes from the next authenticated heartbeat; a pair packet outside the window is ignored. Every later message carries a counter and an 8-byte HMAC-SHA256 bound to the sender MAC and the destination MAC. A receiver accepts that tag only for its own MAC or the broadcast address. The saved send counter jumps forward by 256 on boot. A pair frame does not change either counter. Dropping the last peer keeps the send counter so a later pair with a poi that still has this MAC does not stall, and keeps that MAC's receive counter. A missed unpair leaves the other poi on the old key, and the next pair adopts it. Dropping one peer while another stays paired keeps that MAC's receive counter, including across a reboot, in the same Preferences blob as the paired peers (version 4) so one write cannot save the peer list and drop the counter. Pairing that MAC again removes it from that list. A captured frame is not new when the MAC is paired again. A version 3 blob still loads. A version 2 blob is ignored. Mirror mode ignores `MSG_SET_*`. The leader adopts a follower proposal only when its edit id is strictly newer. ESP-NOW's own encryption stays off because the show heartbeat is a broadcast, which ESP-NOW does not encrypt. The lowest MAC among the saved peers is the leader. Only the leader sends the clock, and only in mirror mode. The follower offset is `leaderMillis - localMillis + rtt/2`; a round trip over 50 ms is ignored. The leader broadcasts the show (mode, index, pattern, brightness clamped to 199, frame rate, `stateSeq`) about once a second and again when it changes. A follower applies a newer sequence, which covers a missed command and a reboot. An edit on the follower is proposed back; the leader copies it only when the edit id is strictly newer, then bumps the sequence. Each poi still runs with no peer.
+
+**Alternatives**: Keep both poi as clock senders. Rejected: that is the divergence in BUG-015. A user-assigned master stored in NVS. Rejected: a dead master would need a manual failover, and the MAC order already survives a reboot. Supernova's unpaired broadcast to every poi in range. Rejected: this rig pairs two specific poi and should ignore a stranger. Copy SmartPoi or Supernova source. Rejected: SmartPoi publishes no license, and the Supernova MIT code is a different radio and packet format. The idea is used; the source is not copied.
+
+**Consequences**: ADR-006's "no clock leader" rule is superseded. A solo poi is `solo` and keeps its own show. After a pair, the lower MAC's saved show is what the follower converges to. Images and sequences are still not copied. Independent mode ignores the heartbeat and the clock, and still applies `peercmd`. The React app does not grow a sync screen in this change; the new status fields are listed in [POI_PAIRING.md](../POI_PAIRING.md).
 
 ---

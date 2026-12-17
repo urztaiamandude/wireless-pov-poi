@@ -69,6 +69,8 @@ The "native app" is the Capacitor wrapper around the same React code, so it has 
 
 ### 2.1 Current design
 
+The pairing, persistence, and clock paragraphs below describe the firmware before ADR-022. Current behavior is [POI_PAIRING.md](POI_PAIRING.md): peers are saved, a new peer needs a 30 s window on both poi, and only the lowest MAC sends the clock and the show heartbeat.
+
 **Identity**
 - The device ID is the MAC address.
 - The default name is "POV Poi XX:XX" (`esp` 4033).

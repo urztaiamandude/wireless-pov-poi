@@ -9,51 +9,82 @@ Two mechanisms exist in `firmware/esp32_firmware`. They do not do the same job. 
 
 ## ESP-NOW pairing
 
-Pairing state lives in RAM. It is cleared on reset. Nothing writes the peer list, the sync mode, or the auto-pair flag to NVS.
+Saved peers, the sync mode, and the last show (mode, index, pattern bytes, brightness, frame rate, and the show sequence) are stored in ESP32 Preferences under the namespace `poi_sync`. A reboot re-registers those MACs with ESP-NOW and marks them offline until a heartbeat arrives. `autoPair` defaults to false. Nothing in the sketch turns it on.
 
-`syncGroup` from `POST /api/device/config` is stored and is not consulted here. Two poi do not auto-pair because they share a group name.
-
-`autoPair` defaults to true. `setAutoPair()` is never called from the sketch, and no HTTP route changes it. A device that receives `MSG_PAIR_REQUEST` accepts it until six peers are stored (`MAX_SYNC_PEERS`).
+`syncGroup` from `POST /api/device/config` is stored and is not consulted here. Two poi do not pair because they share a group name.
 
 ### How a pair is made
 
-1. `POST /api/multipoi/pair` broadcasts `MSG_PAIR_REQUEST` (`0x01`) to `FF:FF:FF:FF:FF:FF`. The payload is the sender MAC, a 24-character name, and `accepted = 0`.
-2. A receiver with auto-pair on registers the ESP-NOW peer, marks the slot `PEER_PAIRED` (state 3), and replies `MSG_PAIR_RESPONSE` (`0x02`) with `accepted = 1`.
-3. The initiator does the same bookkeeping when it sees `accepted = 1`.
-4. `POST /api/multipoi/unpair` sends `MSG_UNPAIR` (`0x03`) and deletes the peer. A body `{"index": N}` drops one peer. No index drops all of them.
+Both poi have to be in the pairing window. `POST /api/multipoi/pair` opens that window for 30 seconds (`kSyncPairingWindowMs`) and broadcasts `MSG_PAIR_REQUEST` (`0x01`). The window closes when those 30 seconds are up, including when `millis()` wraps, and it does not open again on its own.
 
-Heartbeats (`MSG_HEARTBEAT`, `0x20`) go out every 2 seconds. A paired peer is `online` when a packet from it arrived in the last 10 seconds. Heartbeats do not create a pair. `PEER_DISCOVERING` and `PEER_PAIR_SENT` are defined and never assigned.
+1. The request payload is the sender MAC, a 24-character name, `accepted = 0`, and the sender's group key.
+2. The receiver accepts a MAC only while its own window is open. It registers the ESP-NOW peer, marks the slot `PEER_PAIRED` (state 3), and replies `MSG_PAIR_RESPONSE` (`0x02`) with `accepted = 1` and the group key the pair will use. A request outside the window is ignored and not answered.
+3. A saved pair does not need that exchange again. After a reboot the next authenticated heartbeat resumes it.
+4. The initiator records the peer when it sees `accepted = 1` during its window. Two poi that are both new keep the key whose owner MAC is lower. A poi that already has a saved key keeps it, and the other side copies that key.
+5. `POST /api/multipoi/unpair` sends `MSG_UNPAIR` (`0x03`) and drops that MAC from the paired list. A body `{"index": N}` drops one peer. No index drops all of them. The Teensy clock offset is cleared. Dropping the last peer generates a new group key and still keeps that MAC's receive counter. A missed unpair can bring the old key back on the next pair, and the counter has to still be there. Every removal keeps the counter in the same Preferences blob as the paired peers (version 4). The blob holds six removed MACs. Pairing that MAC again removes it from that list. A version 3 blob still loads. Its older separate `retired` key is read only for that blob. A version 2 blob is ignored and the poi has to pair again.
 
-Encryption is off. The wire header is `0x4E 0x50`, message type, sequence, payload. The largest send buffer is 250 bytes.
+Heartbeats (`MSG_HEARTBEAT`, `0x20`, version 2) are broadcast about once a second. A paired peer is `online` when a packet from it arrived in the last 10 seconds. A saved peer with no packet yet stays offline (`lastSeen` 0). Heartbeats do not create a pair. `PEER_DISCOVERING` and `PEER_PAIR_SENT` are defined and not assigned by the pairer.
+
+ESP-NOW encryption stays off, because a broadcast cannot be encrypted and the heartbeat is a broadcast. Every message except the pair exchange carries a little-endian counter and an 8-byte HMAC-SHA256 under the group key. The tag covers the sender MAC, the destination MAC, and the frame. A captured frame fails the check when it is resent from another address or to another poi. A receiver accepts a tag for its own MAC or for the broadcast address. A packet with a bad tag, or a counter that is not newer than the last accepted counter from that MAC, is dropped. The wire header is `0x4E 0x50`, message type, sequence, then the counter on authenticated messages, then the payload and the tag. The largest send buffer is 250 bytes. The send counter is saved with the show, and a reboot adds 256 before the next send, which covers the heartbeats that can go out between saves. Dropping the last peer generates a new group key and keeps that send counter. It also keeps the receive counter. A missed unpair can make the next pair adopt the old key, and a cleared counter would accept a captured frame. A pair frame does not change either counter. It is cleartext, so a value in it cannot be used to move a watermark. Someone who hears the pairing exchange can learn the key. A radio that only hears later heartbeats cannot. A future control can set the group key from the phone so the window is not the only time the key is on the air.
+
+### Leader
+
+The poi with the lowest MAC among the saved peers is the leader. A poi with no peers is `solo` and keeps its own show. `GET /api/multipoi/status` reports `role` as `solo`, `leader`, or `follower`.
+
+Only the leader sends `MSG_SYNC_TIME` (`0x30`), and only while mirror mode has an online peer. The follower sets the Teensy offset (`0x08`) to `leaderMillis - localMillis + rtt/2`. Round-trip samples over 50 ms are dropped, so a busy loop leaves the correction at 0 and the one-way leader clock is still applied. The follower answers `MSG_TIME_PING` (`0x31`) with `MSG_TIME_PONG` (`0x32`). Leaving mirror mode, or unpairing the last peer, sends offset 0. The leader does not adopt the follower's clock.
+
+### Show heartbeat
+
+In mirror mode the leader's heartbeat carries the whole show and `stateSeq`: mode, index, pattern index and type, both RGB colors, speed, brightness (clamped to 199), and frame rate. The same snapshot is broadcast again when the show changes. A follower applies a heartbeat whose sequence is newer than the last one it applied, including the first heartbeat after it reboots. The same sequence with different bytes means the follower's own edit has not been adopted yet, so it sends `MSG_SHOW_PROPOSE` (`0x21`) again instead of reverting.
+
+An edit made on the follower is applied locally and proposed to the leader. The leader copies a proposal only when its edit id is strictly newer than the last one taken from that poi, then bumps `stateSeq` and heartbeats it. Mirror mode does not apply `MSG_SET_*`. Those messages are the independent-mode `peercmd` path. A local edit while independent does not replace the saved mirror show. Entering mirror again republishes the leader's show, and a follower clears the sequence it last applied so the next heartbeat is taken even when the number matches. Pairing or unpairing also clears that applied sequence. After a reboot the leader restores the saved show onto its Teensy and keeps broadcasting that sequence, so a follower that missed a command or rebooted converges without a new pair.
+
+This catch-up broadcast is the Supernova V2 pattern (full state about once a second). One side publishing it is the SmartPoi main/auxiliary split, with the leader chosen by MAC so a reboot does not depend on which poi booted first. See [CREDITS.md](../CREDITS.md).
 
 ### Sync mode
 
-`POST /api/multipoi/syncmode` with `"mirror"` (or `0`) or `"independent"` (or `1`). Default after boot is mirror. The choice is RAM-only.
+`POST /api/multipoi/syncmode` with `"mirror"` (or `0`) or `"independent"` (or `1`). Default after a blank store is mirror. The choice is saved.
 
-**Mirror is partial.** While the mode is mirror, a paired online peer is told about:
+**Mirror is still partial.** The show heartbeat carries:
 
 - display mode and index
-- pattern slot, type, two RGB colors, and speed (the nine-byte pattern body, not an image)
-- brightness
+- pattern slot, type, two RGB colors, and speed (not an image)
+- brightness, clamped to `MAX_BRIGHTNESS` (199)
 - frame rate
-- a time sync (`MSG_SYNC_TIME`, `0x30`) every 5 seconds, applied on the Teensy as command `0x08`
+- the leader clock, as above
 
 Mirror does **not** send image uploads, sequences, live frames, SD operations, or the LED-count configuration. A power-mode change is not a message of its own; the frame-rate write, and a brightness write if the cap lowered it, are the bytes that go out.
 
-**Independent** turns those broadcasts off. `POST /api/multipoi/peercmd` can still unicast `mode`, `pattern`, `brightness`, or `framerate` to one peer index. `MSG_PEER_CMD` (`0x40`) is defined and not sent. The unicast uses the same `MSG_SET_*` types as mirror.
+**Independent** turns the show heartbeat and the clock off. `POST /api/multipoi/peercmd` can still unicast `mode`, `pattern`, `brightness`, or `framerate` to one peer index. `MSG_PEER_CMD` (`0x40`) is defined and not sent. The unicast uses `MSG_SET_*`, and a paired receiver applies those only while it is in independent mode. Independent mode ignores the show heartbeat and `MSG_SYNC_TIME`. A local edit in this mode does not replace the saved mirror show.
 
-Incoming `MSG_SET_*` and `MSG_SYNC_TIME` are applied whenever the sender is paired. The receiver does not check mirror versus independent. Independent mode does not ignore commands the other poi sends.
+### What you can try on two poi
 
-### What you can try
+1. Flash both ESP32 boards from this branch, and both Teensies if they are not already on a build that accepts UART `0x08`.
+2. Join each poi's `POV-POI-WiFi` in turn.
+3. Optional: `POST /api/device/config` with a `deviceName`. The sync group is not used.
+4. Within the same 30 seconds, `POST /api/multipoi/pair` on **both** poi. Pairing one of them does nothing.
+5. `GET /api/multipoi/status` on both. `hasPairedPeer` becomes true only after a peer is paired and a heartbeat has arrived (about a second, and then within 10 seconds). The lower MAC reports `role` `leader` and `sendsClock` true. The other reports `follower`.
+6. With `syncMode` `"mirror"`, change mode, pattern, brightness, or frame rate on the leader. The follower should follow within a second even if you power it off during the change and power it back on.
+7. Make the same change on the follower. The leader should adopt it and the follower should stay there. `stateSeq` on the leader increases. Brightness above 199 is stored and sent as 199.
+8. Reboot either board. The pair is still in `GET /api/multipoi/status` (offline until the heartbeat). Do not pair again. The follower catches up to the leader's saved show.
+9. `POST /api/multipoi/unpair` on one poi. The clock offset on a poi with no peers returns to 0.
+10. Uploading an image still does not copy it to the other poi.
 
-1. Join each poi's `POV-POI-WiFi` in turn, or use each STA address.
-2. Optional: `POST /api/device/config` with a `deviceName`. The name is in the pair payload. The sync group is not.
-3. On one poi, `POST /api/multipoi/pair`.
-4. `GET /api/multipoi/status` on both. `hasPairedPeer` becomes true only after a peer is paired and still inside the 10-second online window.
-5. With `syncMode` `"mirror"`, change mode, pattern, brightness, or frame rate on one poi and see whether the other follows. Uploading an image will not copy it.
-6. Reboot either board. The pair is gone. Pair again.
+`{"status":"ok","message":"Pairing window open","windowMs":30000}` means the window was opened and the request was queued. It does not mean the other poi answered.
 
-`{"status":"ok","message":"Pair request broadcast"}` means the broadcast was queued. It does not mean the other poi answered.
+### Future UI controls
+
+The web UI is unchanged. When it grows a sync screen, these are the controls and readouts to add. They are already on `GET /api/multipoi/status`:
+
+- Pair, on each poi, opening the 30 second window, with `pairingWindowRemainingMs` as the countdown
+- Unpair
+- Sync mode `mirror` / `independent` (the route exists; the React app does not call it)
+- Role readout: `solo`, `leader`, or `follower` (the lowest MAC is chosen; the user does not assign it)
+- `stateSeq` and `lastAppliedSeq`, so a dropped poi can be seen catching up
+- `sendsClock`
+- A group key set from the phone, so the pairing window is not the only time that key is on the air. The key is generated on the poi today.
+
+The window length is the constant `kSyncPairingWindowMs`. There is no runtime setting for it.
 
 ## Legacy HTTP sync
 
@@ -73,10 +104,8 @@ There is no timestamp merge, no user-selected direction, and no image or pattern
 
 ## Known gaps
 
-- Pairing is not persisted. A reboot drops every peer and returns the mode to mirror.
 - Mirror does not copy images, sequences, or live frames.
-- Independent mode does not filter incoming ESP-NOW commands.
+- Independent mode still applies a paired `MSG_SET_*` (that is how `peercmd` is delivered). It does ignore the show heartbeat and the clock.
 - `syncGroup` does not select who may pair.
-- Auto-pair cannot be turned off from the API.
 - Legacy HTTP sync does not apply received settings and does not sync content.
 - None of this has been confirmed on two real poi.

@@ -449,6 +449,9 @@ void setupWebServer() {
   server.on("/api/wifi/disconnect", HTTP_POST, handleWifiDisconnect);
 
   // ESP-NOW multi-poi sync endpoints
+  // Future UI controls, not built on this page: pairing-window countdown,
+  // leader/follower/solo role, and the show sequence number. GET
+  // /api/multipoi/status already returns them.
   server.on("/api/multipoi/status", HTTP_GET, handleMultiPoiStatus);
   server.on("/api/multipoi/pair", HTTP_POST, handleMultiPoiPair);
   server.on("/api/multipoi/unpair", HTTP_POST, handleMultiPoiUnpair);
@@ -3923,6 +3926,19 @@ void handleMultiPoiStatus() {
   doc["localMac"] = macStr;
   doc["hasPairedPeer"] = espNowSync.hasPairedPeer();
   doc["autoPair"] = espNowSync.getAutoPair();
+  doc["role"] = espNowSync.roleName();
+  doc["isLeader"] = espNowSync.isLeader();
+  doc["sendsClock"] = espNowSync.sendsClock();
+  doc["stateSeq"] = espNowSync.getStateSeq();
+  doc["lastAppliedSeq"] = espNowSync.getLastAppliedSeq();
+  doc["pairingWindowMs"] = kSyncPairingWindowMs;
+  doc["pairingWindowOpen"] = espNowSync.pairingWindowOpen();
+  doc["pairingWindowRemainingMs"] = espNowSync.pairingWindowRemainingMs();
+  const SyncShowState& show = espNowSync.getShow();
+  doc["showMode"] = show.mode;
+  doc["showIndex"] = show.index;
+  doc["showBrightness"] = show.brightness;
+  doc["showFps"] = show.fps;
 
   JsonArray peers = doc["peers"].to<JsonArray>();
   for (int i = 0; i < espNowSync.getPeerCount(); i++) {
@@ -3951,7 +3967,10 @@ void handleMultiPoiStatus() {
 
 void handleMultiPoiPair() {
   espNowSync.startPairing();
-  server.send(200, "application/json", "{\"status\":\"ok\",\"message\":\"Pair request broadcast\"}");
+  String body = "{\"status\":\"ok\",\"message\":\"Pairing window open\",\"windowMs\":";
+  body += kSyncPairingWindowMs;
+  body += "}";
+  server.send(200, "application/json", body);
 }
 
 void handleMultiPoiUnpair() {

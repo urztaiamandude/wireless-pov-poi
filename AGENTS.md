@@ -59,7 +59,7 @@ Checked against the sketches.
 - LED library is FastLED. Do not add a second LED library.
 - Large Teensy buffers in the sketch (`images[]`, `cmdBuffer`) are `EXTMEM`. The sketch halts if PSRAM is absent. A 10-image build without PSRAM is not a supported target.
 - BLE is the Nordic UART Service, implemented in `firmware/esp32_firmware/src/ble_bridge.cpp`.
-- Multi-poi sync is peer-to-peer. The README still treats synchronized behavior as experimental until it is tried on hardware.
+- Multi-poi sync is ESP-NOW. The lowest MAC is the leader and is the only poi that sends the clock and the once-a-second show heartbeat. Pairing and the group key are stored on the ESP32. A new peer needs a 30 s pairing window on both poi. After that window, sync packets carry a counter and an HMAC. The README still treats synchronized behavior as experimental until it is tried on hardware.
 - WiFi AP address is `192.168.4.1`. The mDNS hostname is `povpoi-` plus the last six characters of the device id, with colons removed. It is not a fixed `povpoi.local`. Windows often fails to resolve it (BUG-006).
 - `SD_SUPPORT` is already defined. Image files are `/poi_images`, patterns are `/poi_patterns`.
 - `IMAGE_HEIGHT` is 32 (the array size). How many of those rows are shown is `g_displayLeds`. `DEFAULT_SACRIFICIAL_LEDS` is 0. `MAX_PATTERNS` is 19 (pattern ids 0–18).

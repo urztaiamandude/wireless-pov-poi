@@ -4,6 +4,18 @@ Entries are reverse-chronological. Search this file before debugging any recurri
 
 ---
 
+### 2026-12-17 — BUG-015: Paired poi clocks diverged, and a reboot dropped the pair
+
+**Issue**: Both poi sent `MSG_SYNC_TIME` every 5 s and each adopted the other's clock, so the offset kept its size and flipped sign. Peers lived in RAM, so a reboot required pairing again. A missed mode or pattern command was never repeated.
+
+**Root Cause**: There was no single clock sender. Pairing was not stored. Heartbeats carried status but the receiver did not apply them.
+
+**Solution**: The lowest MAC is the only clock sender. The offset is `leaderMillis - localMillis + rtt/2`, and samples over 50 ms are dropped. Peers, sync mode, and the last show are stored in ESP32 Preferences. The leader broadcasts that show about once a second; a follower applies a newer sequence, including the first one after it boots. A new MAC is accepted only during a 30 s window on both poi. ADR-022.
+
+**Prevention**: Do not let both poi write UART `0x08`. Keep `stateSeq` on the leader heartbeat so a dropped command still converges. `test_sync_logic` covers the leader test, the window, the sequence rule, the offset, and the 199 brightness cap.
+
+---
+
 ### 2026-12-13 — BUG-014: Colour strobe repeated a flash colour at the tile wrap
 
 **Issue**: `color_strobe_complementary_h0.png` and `color_strobe_triadic_h0.png` restarted on the same colour when the bitmap wrapped. Complementary alternation and the triadic cycle both broke at the seam.
