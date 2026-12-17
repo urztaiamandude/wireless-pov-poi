@@ -186,6 +186,8 @@ public:
                  _onSyncTime(nullptr), _onPeerUpdate(nullptr),
                  _autoPairEnabled(false), _timeOffset(0) {
     memset(_peers, 0, sizeof(_peers));
+    memset(_retired, 0, sizeof(_retired));
+    _retiredCount = 0;
     memset(_localMac, 0, sizeof(_localMac));
     _localName[0] = '\0';
     memset(&_show, 0, sizeof(_show));
@@ -335,6 +337,8 @@ public:
     portENTER_CRITICAL(&_mux);
     _peerCount = 0;
     memset(_peers, 0, sizeof(_peers));
+    _retiredCount = 0;
+    memset(_retired, 0, sizeof(_retired));
     _lastAppliedSeq = 0;
     portEXIT_CRITICAL(&_mux);
     for (int i = 0; i < n; i++) esp_now_del_peer(macs[i]);
@@ -358,12 +362,7 @@ public:
     if (wasPaired) sendMessage(mac, MSG_UNPAIR, nullptr, 0);
     portENTER_CRITICAL(&_mux);
     int idx = findPeer(mac);
-    if (idx >= 0) {
-      for (int i = idx; i < _peerCount - 1; i++) _peers[i] = _peers[i + 1];
-      _peerCount--;
-      memset(&_peers[_peerCount], 0, sizeof(SyncPeer));
-      _lastAppliedSeq = 0;
-    }
+    if (idx >= 0) retirePeerLocked(idx);
     portEXIT_CRITICAL(&_mux);
     if (wasPaired) esp_now_del_peer(mac);
     if (!hasPairedSlot()) {
@@ -534,6 +533,12 @@ private:
 
   SyncPeer _peers[MAX_SYNC_PEERS];
   int _peerCount;
+  struct RetiredRecv {
+    uint8_t mac[6];
+    uint32_t counter;
+  };
+  RetiredRecv _retired[MAX_SYNC_PEERS];
+  int _retiredCount = 0;
   SyncMode _syncMode;
   uint8_t _seq;
   unsigned long _lastHeartbeat;
@@ -1086,12 +1091,61 @@ private:
 
   int addPeerSlot(const uint8_t* mac) {
     int idx = findPeer(mac);
-    if (idx >= 0) return idx;
+    if (idx >= 0) {
+      _peers[idx].recvCounter = syncRecvCounterForRejoin(
+          _peers[idx].recvCounter, retiredCounterLocked(mac));
+      return idx;
+    }
     if (_peerCount >= MAX_SYNC_PEERS) return -1;
     idx = _peerCount++;
     memset(&_peers[idx], 0, sizeof(SyncPeer));
     memcpy(_peers[idx].mac, mac, 6);
+    _peers[idx].recvCounter = retiredCounterLocked(mac);
     return idx;
+  }
+
+  uint32_t retiredCounterLocked(const uint8_t* mac) const {
+    for (int i = 0; i < _retiredCount; i++) {
+      if (memcmp(_retired[i].mac, mac, 6) == 0) return _retired[i].counter;
+    }
+    return 0;
+  }
+
+  void rememberRetiredLocked(const uint8_t* mac, uint32_t counter) {
+    for (int i = 0; i < _retiredCount; i++) {
+      if (memcmp(_retired[i].mac, mac, 6) != 0) continue;
+      _retired[i].counter = syncRecvCounterForRejoin(_retired[i].counter, counter);
+      return;
+    }
+    if (_retiredCount >= MAX_SYNC_PEERS) {
+      for (int i = 0; i < _retiredCount - 1; i++) _retired[i] = _retired[i + 1];
+      _retiredCount--;
+    }
+    memcpy(_retired[_retiredCount].mac, mac, 6);
+    _retired[_retiredCount].counter = counter;
+    _retiredCount++;
+  }
+
+  // Caller holds _mux. Another paired poi keeps this MAC's receive counter so
+  // a later pair cannot accept a captured frame. The last peer takes a new
+  // group key, so the old counters are cleared with it.
+  void retirePeerLocked(int idx) {
+    uint8_t mac[6];
+    uint32_t counter = _peers[idx].recvCounter;
+    memcpy(mac, _peers[idx].mac, 6);
+    bool others = false;
+    for (int i = 0; i < _peerCount; i++) {
+      if (i != idx && _peers[i].state == PEER_PAIRED) others = true;
+    }
+    for (int i = idx; i < _peerCount - 1; i++) _peers[i] = _peers[i + 1];
+    _peerCount--;
+    memset(&_peers[_peerCount], 0, sizeof(SyncPeer));
+    _lastAppliedSeq = 0;
+    if (others) rememberRetiredLocked(mac, counter);
+    else {
+      _retiredCount = 0;
+      memset(_retired, 0, sizeof(_retired));
+    }
   }
 
   void registerESPNowPeer(const uint8_t* mac) {
@@ -1291,10 +1345,7 @@ private:
     if (idx >= 0) {
       found = true;
       syncCopyName(name, (int)sizeof(name), _peers[idx].name);
-      for (int i = idx; i < _peerCount - 1; i++) _peers[i] = _peers[i + 1];
-      _peerCount--;
-      memset(&_peers[_peerCount], 0, sizeof(SyncPeer));
-      _lastAppliedSeq = 0;
+      retirePeerLocked(idx);
       _persistRequested = true;
       noneLeft = !hasPairedSlot();
     }
@@ -1563,17 +1614,26 @@ private:
     _persistRequested = true;
     _peerCount = 0;
     memset(_peers, 0, sizeof(_peers));
+    _retiredCount = 0;
+    memset(_retired, 0, sizeof(_retired));
+    int restored = 0;
     for (uint8_t i = 0; i < image.peerCount && i < MAX_SYNC_PEERS; i++) {
+      if (!image.peers[i].paired) {
+        rememberRetiredLocked(image.peers[i].mac, image.peers[i].recvCounter);
+        continue;
+      }
       int idx = addPeerSlot(image.peers[i].mac);
       if (idx < 0) break;
       rememberPeer(idx, image.peers[i].name);
       _peers[idx].online = false;
       _peers[idx].lastSeen = 0;
-      _peers[idx].recvCounter = image.peers[i].recvCounter;
+      _peers[idx].recvCounter = syncRecvCounterForRejoin(
+          image.peers[i].recvCounter, retiredCounterLocked(image.peers[i].mac));
       registerESPNowPeer(image.peers[i].mac);
+      restored++;
     }
     Serial.printf("[SYNC] Restored %d paired peer(s), seq %lu\n",
-      _peerCount, (unsigned long)_show.stateSeq);
+      restored, (unsigned long)_show.stateSeq);
   }
 
   void savePersisted() {
@@ -1593,6 +1653,19 @@ private:
       memcpy(peer->mac, _peers[i].mac, 6);
       syncCopyName(peer->name, kSyncPeerNameLen, _peers[i].name);
       peer->recvCounter = _peers[i].recvCounter;
+      peer->paired = 1;
+      image.peerCount++;
+    }
+    for (int i = 0; i < _retiredCount && image.peerCount < kSyncMaxPeers; i++) {
+      bool live = false;
+      for (uint8_t j = 0; j < image.peerCount; j++) {
+        if (memcmp(image.peers[j].mac, _retired[i].mac, 6) == 0) live = true;
+      }
+      if (live) continue;
+      SyncPersistPeer* peer = &image.peers[image.peerCount];
+      memcpy(peer->mac, _retired[i].mac, 6);
+      peer->recvCounter = _retired[i].counter;
+      peer->paired = 0;
       image.peerCount++;
     }
     portEXIT_CRITICAL(&_mux);

@@ -48,6 +48,7 @@ Current issue tracker aligned to the present repository structure.
 - 2026-12-17: FIX — Mirror show ordering ignores late `MSG_SET_*` and older proposals. Pair and unpair clear the applied sequence. The clock queue drains before a new leader clears the offset. The peer table and the saved blob share one lock. The auth tag includes the sender MAC, a reboot skips 256 send counters, and a pair resumes counters without lowering a watermark. ADR-022.
 - 2026-12-17: FIX — A cleartext pair packet does not change either replay counter. Dropping the last peer keeps the send counter so a re-pair does not stall. ADR-022.
 - 2026-12-17: FIX — The sync auth tag includes the destination MAC. A captured unicast is not accepted by another member of the group. ADR-022.
+- 2026-12-17: FIX — Removing a peer while another stays paired keeps that MAC's receive counter, including in the saved blob (version 3). Pairing it again does not accept a frame captured before the removal. ADR-022.
 
 ---
 

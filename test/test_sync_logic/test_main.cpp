@@ -150,6 +150,11 @@ void testPersistRoundTrip() {
   image.peers[0].mac[0] = 0xAA;
   image.peers[0].mac[5] = 0x11;
   image.peers[0].recvCounter = 0x11223344;
+  image.peers[0].paired = 1;
+  image.peerCount = 2;
+  image.peers[1].mac[0] = 0xBB;
+  image.peers[1].recvCounter = 0x55667788;
+  image.peers[1].paired = 0;
   image.groupKey[0] = 0xAB;
   image.groupKey[15] = 0xCD;
   image.keyOwner[0] = 0x10;
@@ -165,7 +170,7 @@ void testPersistRoundTrip() {
   SyncPersistImage out;
   TEST_ASSERT_TRUE(syncPersistUnpack(buf, sizeof(buf), &out));
   TEST_ASSERT_EQUAL_UINT8(1, out.syncMode);
-  TEST_ASSERT_EQUAL_UINT8(1, out.peerCount);
+  TEST_ASSERT_EQUAL_UINT8(2, out.peerCount);
   TEST_ASSERT_EQUAL_UINT32(0x01020304, out.stateSeq);
   TEST_ASSERT_EQUAL_UINT32(7, out.nextEditId);
   TEST_ASSERT_EQUAL_UINT8(2, out.show.mode);
@@ -178,11 +183,20 @@ void testPersistRoundTrip() {
   TEST_ASSERT_EQUAL_UINT8(0x11, out.peers[0].mac[5]);
   TEST_ASSERT_EQUAL_STRING("left-poi", out.peers[0].name);
   TEST_ASSERT_EQUAL_UINT32(0x11223344, out.peers[0].recvCounter);
+  TEST_ASSERT_EQUAL_UINT8(1, out.peers[0].paired);
+  TEST_ASSERT_EQUAL_UINT8(0xBB, out.peers[1].mac[0]);
+  TEST_ASSERT_EQUAL_UINT32(0x55667788, out.peers[1].recvCounter);
+  TEST_ASSERT_EQUAL_UINT8(0, out.peers[1].paired);
+  TEST_ASSERT_EQUAL_UINT32(40, syncRecvCounterForRejoin(0, 40));
+  TEST_ASSERT_EQUAL_UINT32(50, syncRecvCounterForRejoin(50, 40));
+  TEST_ASSERT_EQUAL_UINT32(1, syncRecvCounterForRejoin(0xFFFFFFF0u, 1));
   TEST_ASSERT_EQUAL_UINT8(0xAB, out.groupKey[0]);
   TEST_ASSERT_EQUAL_UINT8(0xCD, out.groupKey[15]);
   TEST_ASSERT_EQUAL_UINT8(0x10, out.keyOwner[0]);
   TEST_ASSERT_EQUAL_UINT32(9, out.sendCounter);
 
+  buf[1] = 2;
+  TEST_ASSERT_FALSE(syncPersistUnpack(buf, sizeof(buf), &out));
   buf[1] = 99;
   TEST_ASSERT_FALSE(syncPersistUnpack(buf, sizeof(buf), &out));
   TEST_ASSERT_FALSE(syncPersistUnpack(buf, 10, &out));

@@ -39,8 +39,10 @@ static const int kSyncMaxPeers = 6;
 static const int kSyncPeerNameLen = 24;
 
 static const uint8_t kSyncPersistMagic = 0xE1;
-static const uint8_t kSyncPersistVersion = 2;
-static const size_t kSyncPersistSize = 260;
+static const uint8_t kSyncPersistVersion = 3;
+static const size_t kSyncPersistSize = 266;
+static_assert(56 + (kSyncMaxPeers * 35) == kSyncPersistSize,
+              "saved blob is the header plus one flag byte per peer");
 static const int kSyncAuthKeyLen = 16;
 static const int kSyncAuthTagLen = 8;
 // Heartbeats between NVS writes. A reboot adds this to the saved send counter
@@ -69,6 +71,7 @@ struct SyncPersistPeer {
   uint8_t mac[6];
   char name[kSyncPeerNameLen];
   uint32_t recvCounter;
+  uint8_t paired;
 };
 
 struct SyncPersistImage {
@@ -187,6 +190,13 @@ inline uint32_t syncSendCounterAfterBoot(uint32_t saved) {
   uint32_t next = saved + kSyncCounterBootSkip;
   if (next == 0) next = 1;
   return next;
+}
+
+// A removed peer keeps its receive counter. Re-adding the MAC must not
+// start again at zero, or a captured frame from before the removal is new.
+inline uint32_t syncRecvCounterForRejoin(uint32_t slotCounter, uint32_t retiredCounter) {
+  if (syncCounterNewer(retiredCounter, slotCounter)) return retiredCounter;
+  return slotCounter;
 }
 
 // editId 0 is not a follower edit. Only a strictly newer id is adopted, so a
@@ -509,11 +519,12 @@ inline bool syncPersistPack(uint8_t* out, size_t outLen, const SyncPersistImage&
   memcpy(out + 44, image.keyOwner, 6);
   syncPersistWriteU32(out + 50, image.sendCounter);
   for (uint8_t i = 0; i < image.peerCount; i++) {
-    uint8_t* peer = out + 56 + (i * 34);
+    uint8_t* peer = out + 56 + (i * 35);
     memcpy(peer, image.peers[i].mac, 6);
     memcpy(peer + 6, image.peers[i].name, kSyncPeerNameLen);
     peer[6 + kSyncPeerNameLen - 1] = '\0';
     syncPersistWriteU32(peer + 30, image.peers[i].recvCounter);
+    peer[34] = image.peers[i].paired ? 1 : 0;
   }
   return true;
 }
@@ -546,11 +557,12 @@ inline bool syncPersistUnpack(const uint8_t* in, size_t inLen, SyncPersistImage*
   memcpy(image->keyOwner, in + 44, 6);
   image->sendCounter = syncPersistReadU32(in + 50);
   for (uint8_t i = 0; i < image->peerCount; i++) {
-    const uint8_t* peer = in + 56 + (i * 34);
+    const uint8_t* peer = in + 56 + (i * 35);
     memcpy(image->peers[i].mac, peer, 6);
     memcpy(image->peers[i].name, peer + 6, kSyncPeerNameLen);
     image->peers[i].name[kSyncPeerNameLen - 1] = '\0';
     image->peers[i].recvCounter = syncPersistReadU32(peer + 30);
+    image->peers[i].paired = peer[34] ? 1 : 0;
   }
   return true;
 }
