@@ -870,7 +870,7 @@ private:
     int frameLen = header + n;
     if (auth) {
       uint8_t tag[kSyncAuthTagLen];
-      syncAuthTagForSender(key, senderMac, buf, (size_t)frameLen, tag);
+      syncAuthTagForSender(key, senderMac, mac, buf, (size_t)frameLen, tag);
       memcpy(buf + frameLen, tag, kSyncAuthTagLen);
       frameLen += kSyncAuthTagLen;
     }
@@ -1117,13 +1117,15 @@ private:
     if (syncMessageNeedsAuth(msgType)) {
       if (len < 8 + kSyncAuthTagLen) return;
       uint8_t key[kSyncAuthKeyLen];
+      uint8_t localMac[6];
       portENTER_CRITICAL(&_mux);
       memcpy(key, _groupKey, kSyncAuthKeyLen);
+      memcpy(localMac, _localMac, 6);
       portEXIT_CRITICAL(&_mux);
       if (syncKeyIsZero(key)) return;
-      uint8_t expected[kSyncAuthTagLen];
-      syncAuthTagForSender(key, mac, data, (size_t)(len - kSyncAuthTagLen), expected);
-      if (!syncAuthTagEqual(data + len - kSyncAuthTagLen, expected, kSyncAuthTagLen)) {
+      size_t frameLen = (size_t)(len - kSyncAuthTagLen);
+      if (!syncAuthTagForLocalOrBroadcast(key, mac, localMac, data, frameLen,
+                                          data + frameLen)) {
         Serial.println("[SYNC] Rejected packet (bad tag)");
         return;
       }

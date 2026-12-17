@@ -416,20 +416,38 @@ inline void syncAuthTag(const uint8_t key[kSyncAuthKeyLen], const uint8_t* msg, 
   memcpy(tag, full, kSyncAuthTagLen);
 }
 
-// The source address is not inside the frame. Binding it here rejects a
-// captured frame that is resent from a different MAC.
+// The radio addresses are not inside the frame. Binding both rejects a
+// captured frame resent from another MAC, and a unicast resent to another
+// member of the group. The receiver is only this poi or the broadcast address.
 inline void syncAuthTagForSender(const uint8_t key[kSyncAuthKeyLen],
                                  const uint8_t senderMac[6],
+                                 const uint8_t destMac[6],
                                  const uint8_t* frame, size_t frameLen,
                                  uint8_t tag[kSyncAuthTagLen]) {
-  uint8_t block[6 + 250];
-  if (!key || !senderMac || !frame || !tag || frameLen > 250) {
+  uint8_t block[12 + 250];
+  if (!key || !senderMac || !destMac || !frame || !tag || frameLen > 250) {
     if (tag) memset(tag, 0, kSyncAuthTagLen);
     return;
   }
   memcpy(block, senderMac, 6);
-  if (frameLen > 0) memcpy(block + 6, frame, frameLen);
-  syncAuthTag(key, block, 6 + frameLen, tag);
+  memcpy(block + 6, destMac, 6);
+  if (frameLen > 0) memcpy(block + 12, frame, frameLen);
+  syncAuthTag(key, block, 12 + frameLen, tag);
+}
+
+inline bool syncAuthTagForLocalOrBroadcast(const uint8_t key[kSyncAuthKeyLen],
+                                           const uint8_t senderMac[6],
+                                           const uint8_t localMac[6],
+                                           const uint8_t* frame, size_t frameLen,
+                                           const uint8_t* tag) {
+  uint8_t broadcast[6];
+  uint8_t toSelf[kSyncAuthTagLen];
+  uint8_t toAll[kSyncAuthTagLen];
+  memset(broadcast, 0xFF, sizeof(broadcast));
+  syncAuthTagForSender(key, senderMac, localMac, frame, frameLen, toSelf);
+  syncAuthTagForSender(key, senderMac, broadcast, frame, frameLen, toAll);
+  return syncAuthTagEqual(tag, toSelf, kSyncAuthTagLen) ||
+         syncAuthTagEqual(tag, toAll, kSyncAuthTagLen);
 }
 
 inline void syncPersistWriteU16(uint8_t* p, uint16_t v) {

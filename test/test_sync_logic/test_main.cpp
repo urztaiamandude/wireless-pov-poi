@@ -252,11 +252,24 @@ void testGroupKeyAndReplay() {
   TEST_ASSERT_FALSE(syncMessageNeedsAuth(0x01));
   TEST_ASSERT_FALSE(syncMessageNeedsAuth(0x02));
 
-  syncAuthTagForSender(keyLow, low, frame, sizeof(frame), tagA);
-  syncAuthTagForSender(keyLow, high, frame, sizeof(frame), tagB);
+  uint8_t other[6];
+  macSet(other, 0x30);
+  syncAuthTagForSender(keyLow, low, high, frame, sizeof(frame), tagA);
+  syncAuthTagForSender(keyLow, high, high, frame, sizeof(frame), tagB);
   TEST_ASSERT_FALSE(syncAuthTagEqual(tagA, tagB, 8));
-  syncAuthTagForSender(keyLow, low, frame, sizeof(frame), tagB);
+  syncAuthTagForSender(keyLow, low, other, frame, sizeof(frame), tagB);
+  TEST_ASSERT_FALSE(syncAuthTagEqual(tagA, tagB, 8));
+  syncAuthTagForSender(keyLow, low, high, frame, sizeof(frame), tagB);
   TEST_ASSERT_TRUE(syncAuthTagEqual(tagA, tagB, 8));
+  TEST_ASSERT_TRUE(syncAuthTagForLocalOrBroadcast(
+      keyLow, low, high, frame, sizeof(frame), tagA));
+  TEST_ASSERT_FALSE(syncAuthTagForLocalOrBroadcast(
+      keyLow, low, other, frame, sizeof(frame), tagA));
+  uint8_t broadcast[6];
+  memset(broadcast, 0xFF, sizeof(broadcast));
+  syncAuthTagForSender(keyLow, low, broadcast, frame, sizeof(frame), tagA);
+  TEST_ASSERT_TRUE(syncAuthTagForLocalOrBroadcast(
+      keyLow, low, other, frame, sizeof(frame), tagA));
 
   TEST_ASSERT_EQUAL_UINT32(256u, syncSendCounterAfterBoot(0));
   TEST_ASSERT_EQUAL_UINT32(512u, syncSendCounterAfterBoot(256));
