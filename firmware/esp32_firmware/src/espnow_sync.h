@@ -536,11 +536,7 @@ private:
 
   SyncPeer _peers[MAX_SYNC_PEERS];
   int _peerCount;
-  struct RetiredRecv {
-    uint8_t mac[6];
-    uint32_t counter;
-  };
-  RetiredRecv _retired[MAX_SYNC_PEERS];
+  SyncRetiredRecord _retired[MAX_SYNC_PEERS];
   int _retiredCount = 0;
   SyncMode _syncMode;
   uint8_t _seq;
@@ -1097,6 +1093,7 @@ private:
     if (idx >= 0) {
       _peers[idx].recvCounter = syncRecvCounterForRejoin(
           _peers[idx].recvCounter, retiredCounterLocked(mac));
+      _retiredCount = syncRetiredForget(_retired, _retiredCount, mac);
       return idx;
     }
     if (_peerCount >= MAX_SYNC_PEERS) return -1;
@@ -1104,6 +1101,7 @@ private:
     memset(&_peers[idx], 0, sizeof(SyncPeer));
     memcpy(_peers[idx].mac, mac, 6);
     _peers[idx].recvCounter = retiredCounterLocked(mac);
+    _retiredCount = syncRetiredForget(_retired, _retiredCount, mac);
     return idx;
   }
 
@@ -1597,6 +1595,8 @@ private:
     if (!prefs.begin("poi_sync", true)) return;
     uint8_t buf[kSyncPersistSize];
     size_t got = prefs.getBytes("blob", buf, sizeof(buf));
+    uint8_t retiredBuf[kSyncRetiredSize];
+    size_t retiredGot = prefs.getBytes("retired", retiredBuf, sizeof(retiredBuf));
     prefs.end();
     if (got != kSyncPersistSize) return;
 
@@ -1619,6 +1619,13 @@ private:
     memset(_peers, 0, sizeof(_peers));
     _retiredCount = 0;
     memset(_retired, 0, sizeof(_retired));
+    if (retiredGot == kSyncRetiredSize) {
+      SyncRetiredRecord rows[kSyncMaxPeers];
+      uint8_t n = 0;
+      if (syncRetiredUnpack(retiredBuf, retiredGot, rows, &n)) {
+        for (uint8_t i = 0; i < n; i++) rememberRetiredLocked(rows[i].mac, rows[i].counter);
+      }
+    }
     int restored = 0;
     for (uint8_t i = 0; i < image.peerCount && i < MAX_SYNC_PEERS; i++) {
       if (!image.peers[i].paired) {
@@ -1631,7 +1638,7 @@ private:
       _peers[idx].online = false;
       _peers[idx].lastSeen = 0;
       _peers[idx].recvCounter = syncRecvCounterForRejoin(
-          image.peers[i].recvCounter, retiredCounterLocked(image.peers[i].mac));
+          _peers[idx].recvCounter, image.peers[i].recvCounter);
       registerESPNowPeer(image.peers[i].mac);
       restored++;
     }
@@ -1650,6 +1657,8 @@ private:
     memcpy(image.groupKey, _groupKey, kSyncAuthKeyLen);
     memcpy(image.keyOwner, _keyOwner, 6);
     image.sendCounter = _sendCounter;
+    SyncRetiredRecord retiredCopy[kSyncMaxPeers];
+    uint8_t retiredCount = 0;
     for (int i = 0; i < _peerCount && image.peerCount < kSyncMaxPeers; i++) {
       if (_peers[i].state != PEER_PAIRED) continue;
       SyncPersistPeer* peer = &image.peers[image.peerCount];
@@ -1659,28 +1668,23 @@ private:
       peer->paired = 1;
       image.peerCount++;
     }
-    for (int i = 0; i < _retiredCount && image.peerCount < kSyncMaxPeers; i++) {
-      bool live = false;
-      for (uint8_t j = 0; j < image.peerCount; j++) {
-        if (memcmp(image.peers[j].mac, _retired[i].mac, 6) == 0) live = true;
-      }
-      if (live) continue;
-      SyncPersistPeer* peer = &image.peers[image.peerCount];
-      memcpy(peer->mac, _retired[i].mac, 6);
-      peer->recvCounter = _retired[i].counter;
-      peer->paired = 0;
-      image.peerCount++;
+    for (int i = 0; i < _retiredCount && retiredCount < kSyncMaxPeers; i++) {
+      retiredCopy[retiredCount] = _retired[i];
+      retiredCount++;
     }
     portEXIT_CRITICAL(&_mux);
     image.show.brightness = clampBrightness(image.show.brightness);
     uint8_t buf[kSyncPersistSize];
+    uint8_t retiredBuf[kSyncRetiredSize];
     if (!syncPersistPack(buf, sizeof(buf), image)) return;
+    if (!syncRetiredPack(retiredBuf, sizeof(retiredBuf), retiredCopy, retiredCount)) return;
     Preferences prefs;
     if (!prefs.begin("poi_sync", false)) {
       Serial.println("[SYNC] Preferences open failed");
       return;
     }
     prefs.putBytes("blob", buf, sizeof(buf));
+    prefs.putBytes("retired", retiredBuf, sizeof(retiredBuf));
     prefs.end();
   }
 

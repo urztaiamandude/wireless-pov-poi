@@ -217,6 +217,39 @@ void testPersistRoundTrip() {
   TEST_ASSERT_FALSE(syncPersistPack(buf, sizeof(buf), image));
 }
 
+void testRetiredCountersAreSeparate() {
+  SyncRetiredRecord rows[kSyncMaxPeers];
+  memset(rows, 0, sizeof(rows));
+  for (uint8_t i = 0; i < kSyncMaxPeers; i++) {
+    rows[i].mac[0] = (uint8_t)(0xA0 + i);
+    rows[i].counter = 100u + i;
+  }
+  uint8_t buf[kSyncRetiredSize];
+  TEST_ASSERT_TRUE(syncRetiredPack(buf, sizeof(buf), rows, kSyncMaxPeers));
+  TEST_ASSERT_EQUAL_UINT8(kSyncRetiredMagic, buf[0]);
+  TEST_ASSERT_EQUAL_UINT8(kSyncMaxPeers, buf[2]);
+
+  SyncRetiredRecord out[kSyncMaxPeers];
+  uint8_t count = 0;
+  TEST_ASSERT_TRUE(syncRetiredUnpack(buf, sizeof(buf), out, &count));
+  TEST_ASSERT_EQUAL_UINT8(kSyncMaxPeers, count);
+  TEST_ASSERT_EQUAL_UINT8(0xA5, out[5].mac[0]);
+  TEST_ASSERT_EQUAL_UINT32(105u, out[5].counter);
+
+  uint8_t drop[6];
+  memset(drop, 0, sizeof(drop));
+  drop[0] = 0xA2;
+  int left = syncRetiredForget(out, count, drop);
+  TEST_ASSERT_EQUAL_INT(5, left);
+  TEST_ASSERT_EQUAL_UINT8(0xA3, out[2].mac[0]);
+  TEST_ASSERT_EQUAL_UINT32(103u, out[2].counter);
+  TEST_ASSERT_EQUAL_UINT8(0, out[5].mac[0]);
+
+  buf[1] = 99;
+  TEST_ASSERT_FALSE(syncRetiredUnpack(buf, sizeof(buf), out, &count));
+  TEST_ASSERT_FALSE(syncRetiredPack(buf, sizeof(buf), rows, 7));
+}
+
 void testGroupKeyAndReplay() {
   uint8_t low[6];
   uint8_t high[6];
@@ -316,6 +349,7 @@ int main(int argc, char** argv) {
   RUN_TEST(testClockOffsetUsesOneLeaderAndRtt);
   RUN_TEST(testShowBrightnessStaysAt199);
   RUN_TEST(testPersistRoundTrip);
+  RUN_TEST(testRetiredCountersAreSeparate);
   RUN_TEST(testGroupKeyAndReplay);
   return UNITY_END();
 }

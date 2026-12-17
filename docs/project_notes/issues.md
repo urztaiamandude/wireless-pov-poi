@@ -50,6 +50,7 @@ Current issue tracker aligned to the present repository structure.
 - 2026-12-17: FIX — The sync auth tag includes the destination MAC. A captured unicast is not accepted by another member of the group. ADR-022.
 - 2026-12-17: FIX — Removing a peer while another stays paired keeps that MAC's receive counter, including in the saved blob (version 3). Pairing it again does not accept a frame captured before the removal. ADR-022.
 - 2026-12-17: FIX — The pairing window closes after 30 seconds and stays closed when `millis()` wraps. A poi left on does not accept a cleartext pair again or send the group key. ADR-022.
+- 2026-12-17: FIX — Removed-MAC receive counters are saved apart from the six paired peers, and pairing a MAC again drops it from that table. ADR-022.
 
 ---
 

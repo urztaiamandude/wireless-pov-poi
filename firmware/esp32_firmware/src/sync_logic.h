@@ -43,6 +43,11 @@ static const uint8_t kSyncPersistVersion = 3;
 static const size_t kSyncPersistSize = 266;
 static_assert(56 + (kSyncMaxPeers * 35) == kSyncPersistSize,
               "saved blob is the header plus one flag byte per peer");
+// Removed-MAC receive counters. Separate from the peer blob so six paired
+// poi do not crowd them out. Each row is mac[6] plus a little-endian counter.
+static const uint8_t kSyncRetiredMagic = 0xE2;
+static const uint8_t kSyncRetiredVersion = 1;
+static const size_t kSyncRetiredSize = 4 + (kSyncMaxPeers * 10);
 static const int kSyncAuthKeyLen = 16;
 static const int kSyncAuthTagLen = 8;
 // Heartbeats between NVS writes. A reboot adds this to the saved send counter
@@ -72,6 +77,11 @@ struct SyncPersistPeer {
   char name[kSyncPeerNameLen];
   uint32_t recvCounter;
   uint8_t paired;
+};
+
+struct SyncRetiredRecord {
+  uint8_t mac[6];
+  uint32_t counter;
 };
 
 struct SyncPersistImage {
@@ -568,6 +578,51 @@ inline bool syncPersistUnpack(const uint8_t* in, size_t inLen, SyncPersistImage*
     image->peers[i].name[kSyncPeerNameLen - 1] = '\0';
     image->peers[i].recvCounter = syncPersistReadU32(peer + 30);
     image->peers[i].paired = peer[34] ? 1 : 0;
+  }
+  return true;
+}
+
+// Drop one MAC from a retired-counter table and close the gap. A paired MAC
+// must not keep a slot, or the next removal evicts some other unpaired MAC.
+inline int syncRetiredForget(SyncRetiredRecord* rows, int count, const uint8_t mac[6]) {
+  if (!rows || !mac || count <= 0) return count < 0 ? 0 : count;
+  for (int i = 0; i < count; i++) {
+    if (memcmp(rows[i].mac, mac, 6) != 0) continue;
+    for (int j = i; j < count - 1; j++) rows[j] = rows[j + 1];
+    memset(&rows[count - 1], 0, sizeof(rows[0]));
+    return count - 1;
+  }
+  return count;
+}
+
+inline bool syncRetiredPack(uint8_t* out, size_t outLen,
+                            const SyncRetiredRecord* rows, uint8_t count) {
+  if (!out || outLen < kSyncRetiredSize) return false;
+  if (count > kSyncMaxPeers) return false;
+  if (count > 0 && !rows) return false;
+  memset(out, 0, kSyncRetiredSize);
+  out[0] = kSyncRetiredMagic;
+  out[1] = kSyncRetiredVersion;
+  out[2] = count;
+  for (uint8_t i = 0; i < count; i++) {
+    uint8_t* row = out + 4 + (i * 10);
+    memcpy(row, rows[i].mac, 6);
+    syncPersistWriteU32(row + 6, rows[i].counter);
+  }
+  return true;
+}
+
+inline bool syncRetiredUnpack(const uint8_t* in, size_t inLen,
+                              SyncRetiredRecord* rows, uint8_t* countOut) {
+  if (!in || !rows || !countOut || inLen < kSyncRetiredSize) return false;
+  if (in[0] != kSyncRetiredMagic || in[1] != kSyncRetiredVersion) return false;
+  if (in[2] > kSyncMaxPeers) return false;
+  memset(rows, 0, sizeof(SyncRetiredRecord) * kSyncMaxPeers);
+  *countOut = in[2];
+  for (uint8_t i = 0; i < *countOut; i++) {
+    const uint8_t* row = in + 4 + (i * 10);
+    memcpy(rows[i].mac, row, 6);
+    rows[i].counter = syncPersistReadU32(row + 6);
   }
   return true;
 }
