@@ -304,7 +304,7 @@ USB serial on either board accepts a line `selftest`. On the ESP32 that line sen
 
 Both fields are optional. Omitted fields stay at the ESP32's current values, and those current values are what is sent. Invalid JSON is **400** `{"error":"Invalid JSON"}`. A missing body is **400** `{"error":"No data"}`. There is no range check.
 
-Success: **200** `{"status":"ok"}`. UART `0x01` with `[mode][index]`. In mirror mode this is also broadcast over ESP-NOW.
+Success: **200** `{"status":"ok"}`. UART `0x01` with `[mode][index]`. In mirror mode the leader publishes this on the show heartbeat.
 
 ## POST `/api/brightness`
 
@@ -316,7 +316,7 @@ Success: **200** `{"status":"ok"}`. UART `0x01` with `[mode][index]`. In mirror 
 
 The value is clamped to `MAX_BRIGHTNESS` (199) and forwarded. A larger integer becomes 199. A negative integer becomes 0. The Teensy clamps the UART byte again before `FastLED.setBrightness`. At 199, 64 LEDs at full white are 3840 × 199 / 255 = 2996 mA. A power-mode change can lower the stored brightness later (see below).
 
-Success: **200** `{"status":"ok"}`. UART `0x06`. Mirrored over ESP-NOW when mirror mode is on.
+Success: **200** `{"status":"ok"}`. UART `0x06`. In mirror mode the leader publishes the clamped value on the show heartbeat.
 
 ## POST `/api/framerate`
 
@@ -328,7 +328,7 @@ Success: **200** `{"status":"ok"}`. UART `0x06`. Mirrored over ESP-NOW when mirr
 
 The value is cast to `uint16_t` and sent as big-endian FPS (UART `0x07`, two bytes). There is no 10–1000 limit on this route. `0` is still sent; the Teensy ignores a 2-byte FPS of 0 and leaves its delay unchanged. The ESP32's local delay estimate becomes 20 ms in that case.
 
-Success: **200** `{"status":"ok"}`. Mirrored over ESP-NOW when mirror mode is on.
+Success: **200** `{"status":"ok"}`. In mirror mode the leader publishes this on the show heartbeat.
 
 ## POST `/api/power/mode`
 
@@ -369,7 +369,7 @@ Defaults when a field is missing: `index` 0, `type` 0, `speed` 50, color1 red, c
 
 `index` and `type` above 18 are **clamped to 18**. They are not rejected. JSON that does not parse: **400** `{"error":"No data"}` (including a body that is present but invalid).
 
-Success: **200** `{"status":"ok"}`. UART `0x03`, nine bytes: `[index][type][r1][g1][b1][r2][g2][b2][speed]`. Mirrored over ESP-NOW in mirror mode. This route does not switch the display to pattern mode; send `POST /api/mode` with `"mode": 2` and the same index.
+Success: **200** `{"status":"ok"}`. UART `0x03`, nine bytes: `[index][type][r1][g1][b1][r2][g2][b2][speed]`. In mirror mode the leader publishes this on the show heartbeat. This route does not switch the display to pattern mode; send `POST /api/mode` with `"mode": 2` and the same index.
 
 ## POST `/api/sequence`
 

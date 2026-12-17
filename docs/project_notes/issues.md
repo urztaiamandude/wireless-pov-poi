@@ -45,6 +45,7 @@ Current issue tracker aligned to the present repository structure.
 - 2026-12-13: FIX-013 — Uploads and POV1 files place the bottom row on LED 0. Height stays 32 unless the width cap shrinks it. Teensy auto-saves still load. ADR-021. BUG-013.
 - 2026-12-13: FIX-014 — Colour strobe tiles hold a whole number of palette cycles (60×32, 12 flashes, for the complementary and triadic images). BUG-014.
 - 2026-12-17: FEATURE — ESP-NOW pairing is saved, a new peer needs a 30 s window on both poi, and the lowest MAC rebroadcasts the show about once a second and is the only clock leader. Packets after the window carry a counter and an HMAC under the group key. ADR-022. BUG-015.
+- 2026-12-17: FIX — Mirror show ordering ignores late `MSG_SET_*` and older proposals. Pair and unpair clear the applied sequence. The clock queue drains before a new leader clears the offset. The peer table and the saved blob share one lock. The auth tag includes the sender MAC, a reboot skips 256 send counters, and a pair resumes counters without lowering a watermark. ADR-022.
 
 ---
 

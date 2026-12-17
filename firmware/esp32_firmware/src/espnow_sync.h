@@ -156,6 +156,8 @@ struct __attribute__((packed)) PairPayload {
   uint8_t groupKey[kSyncAuthKeyLen];
   uint8_t keyOwner[6];
   uint8_t keyLocked;
+  uint32_t sendCounter;
+  uint32_t recvCounter;
 };
 
 struct __attribute__((packed)) PeerCmdPayload {
@@ -245,15 +247,17 @@ public:
       savePersisted();
     }
 
+    drainOut();
+    drainApply();
+
+    // Clear after the queue drains, so a clock packet queued while this poi
+    // was still the follower cannot land on the Teensy after it becomes leader.
     bool leader = isLeader();
     if (leader && !_roleWasLeader) {
       _timeOffset = 0;
       if (_onSyncTime) _onSyncTime(0);
     }
     _roleWasLeader = leader;
-
-    drainOut();
-    drainApply();
 
     unsigned long now = millis();
     if (now - _lastHeartbeat >= kSyncHeartbeatMs) {
@@ -272,11 +276,33 @@ public:
   }
 
   void setSyncMode(SyncMode mode) {
+    HeartbeatPayload hb;
+    SyncShowState applied;
+    bool sendHb = false;
+    bool applyLocal = false;
+    bool clearClockNow = false;
+    portENTER_CRITICAL(&_mux);
     _syncMode = mode;
-    Serial.printf("[SYNC] Sync mode: %s\n", mode == SYNC_MIRROR ? "MIRROR" : "INDEPENDENT");
     if (mode != SYNC_MIRROR) {
       _timeOffset = 0;
-      if (_onSyncTime) _onSyncTime(0);
+      clearClockNow = true;
+    } else if (leaderUnlocked()) {
+      if (_show.stateSeq != 0xFFFFFFFFu) _show.stateSeq++;
+      applied = _show;
+      applyLocal = true;
+      sendHb = hasPairedSlot();
+      if (sendHb) fillHeartbeat(&hb, true);
+    } else {
+      _lastAppliedSeq = 0;
+    }
+    portEXIT_CRITICAL(&_mux);
+    Serial.printf("[SYNC] Sync mode: %s\n", mode == SYNC_MIRROR ? "MIRROR" : "INDEPENDENT");
+    if (clearClockNow && _onSyncTime) _onSyncTime(0);
+    if (applyLocal) enqueueShowApply(applied);
+    if (sendHb) {
+      uint8_t broadcastAddr[6];
+      memset(broadcastAddr, 0xFF, 6);
+      sendMessage(broadcastAddr, MSG_HEARTBEAT, (uint8_t*)&hb, sizeof(hb));
     }
     savePersisted();
   }
@@ -290,24 +316,46 @@ public:
     Serial.println("[SYNC] Pairing window open (30 s)");
 
     PairPayload payload;
-    fillPairPayload(&payload, 0);
     uint8_t broadcastAddr[6];
     memset(broadcastAddr, 0xFF, 6);
+    fillPairPayload(&payload, 0, nullptr);
     sendMessage(broadcastAddr, MSG_PAIR_REQUEST, (uint8_t*)&payload, sizeof(payload));
+
+    // A broadcast cannot name one peer's watermark. Unicast the same request
+    // to each saved peer so a poi that reset its send counter can resume
+    // above the counter this side already accepted.
+    uint8_t saved[MAX_SYNC_PEERS][6];
+    int savedCount = 0;
+    portENTER_CRITICAL(&_mux);
+    for (int i = 0; i < _peerCount && savedCount < MAX_SYNC_PEERS; i++) {
+      if (_peers[i].state != PEER_PAIRED) continue;
+      memcpy(saved[savedCount], _peers[i].mac, 6);
+      savedCount++;
+    }
+    portEXIT_CRITICAL(&_mux);
+    for (int i = 0; i < savedCount; i++) {
+      fillPairPayload(&payload, 0, saved[i]);
+      sendMessage(saved[i], MSG_PAIR_REQUEST, (uint8_t*)&payload, sizeof(payload));
+    }
   }
 
   void unpairAll() {
     uint8_t macs[MAX_SYNC_PEERS][6];
     int n = 0;
+    portENTER_CRITICAL(&_mux);
     for (int i = 0; i < _peerCount; i++) {
       if (_peers[i].state == PEER_PAIRED) {
         memcpy(macs[n], _peers[i].mac, 6);
         n++;
-        sendMessage(_peers[i].mac, MSG_UNPAIR, nullptr, 0);
       }
     }
+    portEXIT_CRITICAL(&_mux);
+    for (int i = 0; i < n; i++) sendMessage(macs[i], MSG_UNPAIR, nullptr, 0);
+    portENTER_CRITICAL(&_mux);
     _peerCount = 0;
     memset(_peers, 0, sizeof(_peers));
+    _lastAppliedSeq = 0;
+    portEXIT_CRITICAL(&_mux);
     for (int i = 0; i < n; i++) esp_now_del_peer(macs[i]);
     clearClock();
     freshGroupKey();
@@ -316,14 +364,26 @@ public:
   }
 
   void unpairPeer(int index) {
-    if (index < 0 || index >= _peerCount) return;
     uint8_t mac[6];
+    bool wasPaired = false;
+    portENTER_CRITICAL(&_mux);
+    if (index < 0 || index >= _peerCount) {
+      portEXIT_CRITICAL(&_mux);
+      return;
+    }
     memcpy(mac, _peers[index].mac, 6);
-    bool wasPaired = _peers[index].state == PEER_PAIRED;
+    wasPaired = _peers[index].state == PEER_PAIRED;
+    portEXIT_CRITICAL(&_mux);
     if (wasPaired) sendMessage(mac, MSG_UNPAIR, nullptr, 0);
-    for (int i = index; i < _peerCount - 1; i++) _peers[i] = _peers[i + 1];
-    _peerCount--;
-    memset(&_peers[_peerCount], 0, sizeof(SyncPeer));
+    portENTER_CRITICAL(&_mux);
+    int idx = findPeer(mac);
+    if (idx >= 0) {
+      for (int i = idx; i < _peerCount - 1; i++) _peers[i] = _peers[i + 1];
+      _peerCount--;
+      memset(&_peers[_peerCount], 0, sizeof(SyncPeer));
+      _lastAppliedSeq = 0;
+    }
+    portEXIT_CRITICAL(&_mux);
     if (wasPaired) esp_now_del_peer(mac);
     if (!hasPairedSlot()) {
       clearClock();
@@ -338,9 +398,6 @@ public:
       show.mode = mode;
       show.index = index;
     });
-    if (_syncMode != SYNC_MIRROR || !hasOnlinePeer()) return;
-    ModePayload payload = { mode, index };
-    broadcastToPeers(MSG_SET_MODE, (uint8_t*)&payload, sizeof(payload));
   }
 
   void broadcastPattern(uint8_t idx, uint8_t type,
@@ -361,9 +418,6 @@ public:
       show.speed = speed;
       show.hasPattern = 1;
     });
-    if (_syncMode != SYNC_MIRROR || !hasOnlinePeer()) return;
-    PatternPayload payload = { idx, type, r1, g1, b1, r2, g2, b2, speed };
-    broadcastToPeers(MSG_SET_PATTERN, (uint8_t*)&payload, sizeof(payload));
   }
 
   void broadcastBrightness(uint8_t brightness) {
@@ -371,18 +425,12 @@ public:
     editLocalShow([clamped](SyncShowState& show) {
       show.brightness = clamped;
     });
-    if (_syncMode != SYNC_MIRROR || !hasOnlinePeer()) return;
-    BrightnessPayload payload = { clamped };
-    broadcastToPeers(MSG_SET_BRIGHTNESS, (uint8_t*)&payload, sizeof(payload));
   }
 
   void broadcastFrameRate(uint16_t fps) {
     editLocalShow([fps](SyncShowState& show) {
       show.fps = fps;
     });
-    if (_syncMode != SYNC_MIRROR || !hasOnlinePeer()) return;
-    FrameRatePayload payload = { fps };
-    broadcastToPeers(MSG_SET_FRAMERATE, (uint8_t*)&payload, sizeof(payload));
   }
 
   void sendPeerModeChange(int peerIndex, uint8_t mode, uint8_t index) {
@@ -596,7 +644,7 @@ private:
     portEXIT_CRITICAL(&_mux);
   }
 
-  void fillPairPayload(PairPayload* payload, uint8_t accepted) {
+  void fillPairPayload(PairPayload* payload, uint8_t accepted, const uint8_t* peerMac) {
     memset(payload, 0, sizeof(*payload));
     portENTER_CRITICAL(&_mux);
     memcpy(payload->mac, _localMac, 6);
@@ -604,8 +652,24 @@ private:
     memcpy(payload->groupKey, _groupKey, kSyncAuthKeyLen);
     memcpy(payload->keyOwner, _keyOwner, 6);
     payload->keyLocked = _keyLocked ? 1 : 0;
+    payload->sendCounter = _sendCounter;
+    if (peerMac) {
+      int idx = findPeer(peerMac);
+      if (idx >= 0) payload->recvCounter = _peers[idx].recvCounter;
+    }
     portEXIT_CRITICAL(&_mux);
     payload->accepted = accepted;
+  }
+
+  void notePeerCounters(const uint8_t* mac, uint32_t theirSend, uint32_t theirRecvOfUs) {
+    portENTER_CRITICAL(&_mux);
+    int idx = findPeer(mac);
+    if (idx >= 0 && _peers[idx].state == PEER_PAIRED) {
+      _peers[idx].recvCounter = syncRecvWatermark(_peers[idx].recvCounter, theirSend);
+      _sendCounter = syncSendCounterForPeer(_sendCounter, theirRecvOfUs);
+      _persistRequested = true;
+    }
+    portEXIT_CRITICAL(&_mux);
   }
 
   void adoptAdvertisedKey(bool already, const PairPayload& incoming) {
@@ -669,8 +733,11 @@ private:
   }
 
   // The mutator runs while the show lock is held. It may only write the show.
+  // Independent mode leaves the canonical show alone, so returning to mirror
+  // does not propose those edits as if they were the mirrored show.
   template <typename Mutator>
   void editLocalShow(Mutator mutate) {
+    if (_syncMode != SYNC_MIRROR) return;
     HeartbeatPayload hb;
     ShowProposePayload proposePayload;
     bool sendHb = false;
@@ -798,9 +865,11 @@ private:
   void sendMessage(const uint8_t* mac, uint8_t msgType, const uint8_t* payload, uint8_t payloadLen) {
     bool auth = syncMessageNeedsAuth(msgType);
     uint8_t key[kSyncAuthKeyLen];
+    uint8_t senderMac[6];
     uint32_t counter = 0;
     uint8_t seq = 0;
     portENTER_CRITICAL(&_mux);
+    memcpy(senderMac, _localMac, 6);
     if (auth) {
       if (syncKeyIsZero(_groupKey)) {
         portEXIT_CRITICAL(&_mux);
@@ -834,7 +903,7 @@ private:
     int frameLen = header + n;
     if (auth) {
       uint8_t tag[kSyncAuthTagLen];
-      syncAuthTag(key, buf, (size_t)frameLen, tag);
+      syncAuthTagForSender(key, senderMac, buf, (size_t)frameLen, tag);
       memcpy(buf + frameLen, tag, kSyncAuthTagLen);
       frameLen += kSyncAuthTagLen;
     }
@@ -845,11 +914,17 @@ private:
   }
 
   void broadcastToPeers(uint8_t msgType, const uint8_t* payload, uint8_t payloadLen) {
-    for (int i = 0; i < _peerCount; i++) {
+    uint8_t macs[MAX_SYNC_PEERS][6];
+    int n = 0;
+    portENTER_CRITICAL(&_mux);
+    for (int i = 0; i < _peerCount && n < MAX_SYNC_PEERS; i++) {
       if (_peers[i].state == PEER_PAIRED && _peers[i].online) {
-        sendMessage(_peers[i].mac, msgType, payload, payloadLen);
+        memcpy(macs[n], _peers[i].mac, 6);
+        n++;
       }
     }
+    portEXIT_CRITICAL(&_mux);
+    for (int i = 0; i < n; i++) sendMessage(macs[i], msgType, payload, payloadLen);
   }
 
   bool enqueueOut(const uint8_t* mac, uint8_t type, const uint8_t* payload, uint8_t len, bool broadcast) {
@@ -956,6 +1031,7 @@ private:
         if (_onFrameRate) _onFrameRate(ev.show.fps);
         break;
       case APPLY_TIME:
+        if (ev.timeOffset != 0 && leaderUnlocked()) break;
         if (_onSyncTime) _onSyncTime(ev.timeOffset);
         break;
       case APPLY_SHOW:
@@ -1004,6 +1080,7 @@ private:
     int dropCount = 0;
     SyncPeer updates[MAX_SYNC_PEERS];
     int updateCount = 0;
+    portENTER_CRITICAL(&_mux);
     for (int i = 0; i < _peerCount; i++) {
       if (_peers[i].state == PEER_PAIRED) {
         bool wasOnline = _peers[i].online;
@@ -1011,7 +1088,6 @@ private:
                      (now - _peers[i].lastSeen < kSyncPeerTimeoutMs);
         _peers[i].online = heard;
         if (wasOnline && !_peers[i].online) {
-          Serial.printf("[SYNC] Peer '%s' went offline\n", _peers[i].name);
           updates[updateCount++] = _peers[i];
         }
       }
@@ -1024,7 +1100,11 @@ private:
         i--;
       }
     }
+    portEXIT_CRITICAL(&_mux);
     for (int i = 0; i < dropCount; i++) esp_now_del_peer(dropMacs[i]);
+    for (int i = 0; i < updateCount; i++) {
+      Serial.printf("[SYNC] Peer '%s' went offline\n", updates[i].name);
+    }
     for (int i = 0; i < updateCount; i++) {
       if (_onPeerUpdate) _onPeerUpdate(&updates[i]);
     }
@@ -1075,21 +1155,28 @@ private:
       portEXIT_CRITICAL(&_mux);
       if (syncKeyIsZero(key)) return;
       uint8_t expected[kSyncAuthTagLen];
-      syncAuthTag(key, data, (size_t)(len - kSyncAuthTagLen), expected);
+      syncAuthTagForSender(key, mac, data, (size_t)(len - kSyncAuthTagLen), expected);
       if (!syncAuthTagEqual(data + len - kSyncAuthTagLen, expected, kSyncAuthTagLen)) {
         Serial.println("[SYNC] Rejected packet (bad tag)");
         return;
       }
       uint32_t counter = syncPersistReadU32(data + 4);
-      int idx = findPeer(mac);
-      if (idx < 0 || _peers[idx].state != PEER_PAIRED) return;
+      // Re-find under the lock. unpairPeer runs on loop() and can shift the
+      // table between the WiFi callback's lookup and this write.
+      bool paired = false;
+      bool newer = false;
       portENTER_CRITICAL(&_mux);
-      bool newer = syncCounterNewer(counter, _peers[idx].recvCounter);
-      if (newer) {
-        _peers[idx].recvCounter = counter;
-        if (msgType != MSG_HEARTBEAT || (counter & 0xFFu) == 0) _persistRequested = true;
+      int idx = findPeer(mac);
+      if (idx >= 0 && _peers[idx].state == PEER_PAIRED) {
+        paired = true;
+        newer = syncCounterNewer(counter, _peers[idx].recvCounter);
+        if (newer) {
+          _peers[idx].recvCounter = counter;
+          if (msgType != MSG_HEARTBEAT || (counter & 0xFFu) == 0) _persistRequested = true;
+        }
       }
       portEXIT_CRITICAL(&_mux);
+      if (!paired) return;
       if (!newer) {
         Serial.println("[SYNC] Rejected packet (replay)");
         return;
@@ -1153,9 +1240,6 @@ private:
     memcpy(&req, payload, sizeof(req));
     req.name[sizeof(req.name) - 1] = '\0';
 
-    bool already = false;
-    int existing = findPeer(mac);
-    if (existing >= 0 && _peers[existing].state == PEER_PAIRED) already = true;
     bool window = pairingWindowIsOpen(millis(), _windowDeadline, _windowArmed);
     if (!acceptUnauthenticatedPair(window, _autoPairEnabled)) {
       Serial.printf("[SYNC] Pair request from '%s' rejected (window closed)\n", req.name);
@@ -1163,18 +1247,27 @@ private:
     }
 
     registerESPNowPeer(mac);
-    int idx = addPeerSlot(mac);
+    bool already = false;
+    int idx = -1;
+    portENTER_CRITICAL(&_mux);
+    int existing = findPeer(mac);
+    if (existing >= 0 && _peers[existing].state == PEER_PAIRED) already = true;
+    idx = addPeerSlot(mac);
+    if (idx >= 0) {
+      rememberPeer(idx, req.name);
+      _lastAppliedSeq = 0;
+    }
+    portEXIT_CRITICAL(&_mux);
     if (idx < 0) {
       Serial.println("[SYNC] No peer slots available");
       return;
     }
-    rememberPeer(idx, req.name);
     adoptAdvertisedKey(already, req);
-    _persistRequested = true;
+    notePeerCounters(mac, req.sendCounter, req.recvCounter);
     _timeSyncSoon = leaderUnlocked() && _syncMode == SYNC_MIRROR;
 
     PairPayload resp;
-    fillPairPayload(&resp, 1);
+    fillPairPayload(&resp, 1, mac);
     enqueueOut(mac, MSG_PAIR_RESPONSE, (uint8_t*)&resp, sizeof(resp), false);
     Serial.printf("[SYNC] Paired with '%s'\n", _peers[idx].name);
     if (_onPeerUpdate) {
@@ -1193,19 +1286,26 @@ private:
       return;
     }
     bool window = pairingWindowIsOpen(millis(), _windowDeadline, _windowArmed);
-    int existing = findPeer(mac);
-    bool already = existing >= 0 && _peers[existing].state == PEER_PAIRED;
     if (!acceptUnauthenticatedPair(window, _autoPairEnabled)) {
       Serial.println("[SYNC] Pair response ignored (window closed)");
       return;
     }
 
     registerESPNowPeer(mac);
-    int idx = addPeerSlot(mac);
+    bool already = false;
+    int idx = -1;
+    portENTER_CRITICAL(&_mux);
+    int existing = findPeer(mac);
+    if (existing >= 0 && _peers[existing].state == PEER_PAIRED) already = true;
+    idx = addPeerSlot(mac);
+    if (idx >= 0) {
+      rememberPeer(idx, resp.name);
+      _lastAppliedSeq = 0;
+    }
+    portEXIT_CRITICAL(&_mux);
     if (idx < 0) return;
-    rememberPeer(idx, resp.name);
     adoptAdvertisedKey(already, resp);
-    _persistRequested = true;
+    notePeerCounters(mac, resp.sendCounter, resp.recvCounter);
     _timeSyncSoon = leaderUnlocked() && _syncMode == SYNC_MIRROR;
     Serial.printf("[SYNC] Pair accepted by '%s'\n", _peers[idx].name);
     if (_onPeerUpdate) {
@@ -1215,15 +1315,27 @@ private:
   }
 
   void handleUnpair(const uint8_t* mac) {
+    char name[32];
+    name[0] = '\0';
+    bool found = false;
+    bool noneLeft = false;
+    portENTER_CRITICAL(&_mux);
     int idx = findPeer(mac);
-    if (idx < 0) return;
-    Serial.printf("[SYNC] Unpair from '%s'\n", _peers[idx].name);
+    if (idx >= 0) {
+      found = true;
+      syncCopyName(name, (int)sizeof(name), _peers[idx].name);
+      for (int i = idx; i < _peerCount - 1; i++) _peers[i] = _peers[i + 1];
+      _peerCount--;
+      memset(&_peers[_peerCount], 0, sizeof(SyncPeer));
+      _lastAppliedSeq = 0;
+      _persistRequested = true;
+      noneLeft = !hasPairedSlot();
+    }
+    portEXIT_CRITICAL(&_mux);
+    if (!found) return;
+    Serial.printf("[SYNC] Unpair from '%s'\n", name);
     esp_now_del_peer(mac);
-    for (int i = idx; i < _peerCount - 1; i++) _peers[i] = _peers[i + 1];
-    _peerCount--;
-    memset(&_peers[_peerCount], 0, sizeof(SyncPeer));
-    _persistRequested = true;
-    if (!hasPairedSlot()) {
+    if (noneLeft) {
       _timeOffset = 0;
       ApplyEvent ev;
       memset(&ev, 0, sizeof(ev));
@@ -1235,11 +1347,16 @@ private:
   }
 
   bool senderPaired(const uint8_t* mac, int* idxOut) {
+    portENTER_CRITICAL(&_mux);
     int idx = findPeer(mac);
-    if (idx < 0 || _peers[idx].state != PEER_PAIRED) return false;
+    if (idx < 0 || _peers[idx].state != PEER_PAIRED) {
+      portEXIT_CRITICAL(&_mux);
+      return false;
+    }
     _peers[idx].lastSeen = millis();
     _peers[idx].online = true;
     if (idxOut) *idxOut = idx;
+    portEXIT_CRITICAL(&_mux);
     return true;
   }
 
@@ -1249,18 +1366,16 @@ private:
     if (len < (int)sizeof(ModePayload)) return;
     ModePayload incoming;
     memcpy(&incoming, payload, sizeof(incoming));
-    _peers[idx].currentMode = incoming.mode;
-    _peers[idx].currentIndex = incoming.index;
-
-    if (_syncMode == SYNC_MIRROR && leaderUnlocked()) {
-      uint8_t mode = incoming.mode;
-      uint8_t index = incoming.index;
-      leaderPatch([mode, index](SyncShowState& show) {
-        show.mode = mode;
-        show.index = index;
-      }, -1, 0);
-      return;
+    portENTER_CRITICAL(&_mux);
+    if (idx < _peerCount) {
+      _peers[idx].currentMode = incoming.mode;
+      _peers[idx].currentIndex = incoming.index;
     }
+    portEXIT_CRITICAL(&_mux);
+
+    // Mirror show changes travel on the heartbeat and on MSG_SHOW_PROPOSE.
+    // A late MSG_SET_* must not overwrite a newer sequence.
+    if (_syncMode == SYNC_MIRROR) return;
     ApplyEvent ev;
     memset(&ev, 0, sizeof(ev));
     ev.kind = APPLY_MODE;
@@ -1275,24 +1390,7 @@ private:
     if (len < (int)sizeof(PatternPayload)) return;
     PatternPayload incoming;
     memcpy(&incoming, payload, sizeof(incoming));
-    if (_syncMode == SYNC_MIRROR && leaderUnlocked()) {
-      PatternPayload fields = incoming;
-      leaderPatch([fields](SyncShowState& show) {
-        show.mode = 2;
-        show.index = fields.index;
-        show.patternIndex = fields.index;
-        show.patternType = fields.type;
-        show.r1 = fields.r1;
-        show.g1 = fields.g1;
-        show.b1 = fields.b1;
-        show.r2 = fields.r2;
-        show.g2 = fields.g2;
-        show.b2 = fields.b2;
-        show.speed = fields.speed;
-        show.hasPattern = 1;
-      }, -1, 0);
-      return;
-    }
+    if (_syncMode == SYNC_MIRROR) return;
     ApplyEvent ev;
     memset(&ev, 0, sizeof(ev));
     ev.kind = APPLY_PATTERN;
@@ -1313,13 +1411,10 @@ private:
     if (!senderPaired(mac, &idx)) return;
     if (len < (int)sizeof(BrightnessPayload)) return;
     uint8_t brightness = clampBrightness(payload[0]);
-    _peers[idx].brightness = brightness;
-    if (_syncMode == SYNC_MIRROR && leaderUnlocked()) {
-      leaderPatch([brightness](SyncShowState& show) {
-        show.brightness = brightness;
-      }, -1, 0);
-      return;
-    }
+    portENTER_CRITICAL(&_mux);
+    if (idx < _peerCount) _peers[idx].brightness = brightness;
+    portEXIT_CRITICAL(&_mux);
+    if (_syncMode == SYNC_MIRROR) return;
     ApplyEvent ev;
     memset(&ev, 0, sizeof(ev));
     ev.kind = APPLY_BRIGHTNESS;
@@ -1333,13 +1428,7 @@ private:
     if (len < (int)sizeof(FrameRatePayload)) return;
     FrameRatePayload incoming;
     memcpy(&incoming, payload, sizeof(incoming));
-    if (_syncMode == SYNC_MIRROR && leaderUnlocked()) {
-      uint16_t fps = incoming.fps;
-      leaderPatch([fps](SyncShowState& show) {
-        show.fps = fps;
-      }, -1, 0);
-      return;
-    }
+    if (_syncMode == SYNC_MIRROR) return;
     ApplyEvent ev;
     memset(&ev, 0, sizeof(ev));
     ev.kind = APPLY_FRAMERATE;
@@ -1380,6 +1469,11 @@ private:
     hb.name[sizeof(hb.name) - 1] = '\0';
     if (hb.version != kSyncHeartbeatVersion) return;
 
+    SyncPeer backOnline;
+    bool notify = false;
+    bool paired = false;
+    bool fromLeader = false;
+    portENTER_CRITICAL(&_mux);
     int idx = findPeer(mac);
     if (idx >= 0) {
       _peers[idx].lastSeen = millis();
@@ -1389,20 +1483,23 @@ private:
       _peers[idx].currentIndex = hb.index;
       _peers[idx].brightness = clampBrightness(hb.brightness);
       syncCopyName(_peers[idx].name, (int)sizeof(_peers[idx].name), hb.name);
+      paired = _peers[idx].state == PEER_PAIRED;
+      fromLeader = paired && senderIsLeaderUnlocked(mac);
       if (wasOffline) {
-        Serial.printf("[SYNC] Peer '%s' back online\n", _peers[idx].name);
+        backOnline = _peers[idx];
+        notify = true;
         if (leaderUnlocked() && _syncMode == SYNC_MIRROR) _timeSyncSoon = true;
-        if (_onPeerUpdate) {
-          SyncPeer copy = _peers[idx];
-          _onPeerUpdate(&copy);
-        }
       }
     }
+    portEXIT_CRITICAL(&_mux);
+    if (notify) {
+      Serial.printf("[SYNC] Peer '%s' back online\n", backOnline.name);
+      if (_onPeerUpdate) _onPeerUpdate(&backOnline);
+    }
 
-    if (idx < 0 || _peers[idx].state != PEER_PAIRED) return;
+    if (!paired || !fromLeader) return;
     if ((hb.flags & kSyncHeartbeatFlagAuthoritative) == 0) return;
     if (_syncMode != SYNC_MIRROR) return;
-    if (!senderIsLeaderUnlocked(mac)) return;
 
     SyncShowState incoming;
     showFromHeartbeat(&hb, &incoming);
@@ -1495,7 +1592,8 @@ private:
     _nextEditId = image.nextEditId == 0 ? 1 : image.nextEditId;
     memcpy(_groupKey, image.groupKey, kSyncAuthKeyLen);
     memcpy(_keyOwner, image.keyOwner, 6);
-    _sendCounter = image.sendCounter;
+    _sendCounter = syncSendCounterAfterBoot(image.sendCounter);
+    _persistRequested = true;
     _peerCount = 0;
     memset(_peers, 0, sizeof(_peers));
     for (uint8_t i = 0; i < image.peerCount && i < MAX_SYNC_PEERS; i++) {

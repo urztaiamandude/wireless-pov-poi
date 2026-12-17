@@ -17,7 +17,7 @@ Saved peers, the sync mode, and the last show (mode, index, pattern bytes, brigh
 
 Both poi have to be in the pairing window. `POST /api/multipoi/pair` opens that window for 30 seconds (`kSyncPairingWindowMs`) and broadcasts `MSG_PAIR_REQUEST` (`0x01`).
 
-1. The request payload is the sender MAC, a 24-character name, `accepted = 0`, and the sender's group key.
+1. The request payload is the sender MAC, a 24-character name, `accepted = 0`, the sender's group key, the sender's last send counter, and the counter it has accepted from that peer. A broadcast request leaves the accepted counter at 0. The same request is also sent to each saved peer with that peer's counter filled in.
 2. The receiver accepts a MAC only while its own window is open. It registers the ESP-NOW peer, marks the slot `PEER_PAIRED` (state 3), and replies `MSG_PAIR_RESPONSE` (`0x02`) with `accepted = 1` and the group key the pair will use. A request outside the window is ignored and not answered.
 3. A saved pair does not need that exchange again. After a reboot the next authenticated heartbeat resumes it.
 4. The initiator records the peer when it sees `accepted = 1` during its window. Two poi that are both new keep the key whose owner MAC is lower. A poi that already has a saved key keeps it, and the other side copies that key.
@@ -25,7 +25,7 @@ Both poi have to be in the pairing window. `POST /api/multipoi/pair` opens that 
 
 Heartbeats (`MSG_HEARTBEAT`, `0x20`, version 2) are broadcast about once a second. A paired peer is `online` when a packet from it arrived in the last 10 seconds. A saved peer with no packet yet stays offline (`lastSeen` 0). Heartbeats do not create a pair. `PEER_DISCOVERING` and `PEER_PAIR_SENT` are defined and not assigned by the pairer.
 
-ESP-NOW encryption stays off, because a broadcast cannot be encrypted and the heartbeat is a broadcast. Every message except the pair exchange carries a little-endian counter and an 8-byte HMAC-SHA256 under the group key. A packet with a bad tag, or a counter that is not newer than the last accepted counter from that MAC, is dropped. The wire header is `0x4E 0x50`, message type, sequence, then the counter on authenticated messages, then the payload and the tag. The largest send buffer is 250 bytes. Someone who hears the pairing exchange can learn the key. A radio that only hears later heartbeats cannot. A future control can set the group key from the phone so the window is not the only time the key is on the air.
+ESP-NOW encryption stays off, because a broadcast cannot be encrypted and the heartbeat is a broadcast. Every message except the pair exchange carries a little-endian counter and an 8-byte HMAC-SHA256 under the group key. The tag covers the sender MAC and the frame, so a captured frame fails the check when it is resent from another address. A packet with a bad tag, or a counter that is not newer than the last accepted counter from that MAC, is dropped. The wire header is `0x4E 0x50`, message type, sequence, then the counter on authenticated messages, then the payload and the tag. The largest send buffer is 250 bytes. The send counter is saved with the show, and a reboot adds 256 before the next send, which covers the heartbeats that can go out between saves. A pair moves a counter forward to the peer's watermark and never backward. Someone who hears the pairing exchange can learn the key. A radio that only hears later heartbeats cannot. A future control can set the group key from the phone so the window is not the only time the key is on the air.
 
 ### Leader
 
@@ -37,7 +37,7 @@ Only the leader sends `MSG_SYNC_TIME` (`0x30`), and only while mirror mode has a
 
 In mirror mode the leader's heartbeat carries the whole show and `stateSeq`: mode, index, pattern index and type, both RGB colors, speed, brightness (clamped to 199), and frame rate. The same snapshot is broadcast again when the show changes. A follower applies a heartbeat whose sequence is newer than the last one it applied, including the first heartbeat after it reboots. The same sequence with different bytes means the follower's own edit has not been adopted yet, so it sends `MSG_SHOW_PROPOSE` (`0x21`) again instead of reverting.
 
-An edit made on the follower is applied locally and proposed to the leader. The leader copies it, bumps `stateSeq`, and heartbeats it. After a reboot the leader restores the saved show onto its Teensy and keeps broadcasting that sequence, so a follower that missed a command or rebooted converges without a new pair.
+An edit made on the follower is applied locally and proposed to the leader. The leader copies a proposal only when its edit id is strictly newer than the last one taken from that poi, then bumps `stateSeq` and heartbeats it. Mirror mode does not apply `MSG_SET_*`. Those messages are the independent-mode `peercmd` path. A local edit while independent does not replace the saved mirror show. Entering mirror again republishes the leader's show, and a follower clears the sequence it last applied so the next heartbeat is taken even when the number matches. Pairing or unpairing also clears that applied sequence. After a reboot the leader restores the saved show onto its Teensy and keeps broadcasting that sequence, so a follower that missed a command or rebooted converges without a new pair.
 
 This catch-up broadcast is the Supernova V2 pattern (full state about once a second). One side publishing it is the SmartPoi main/auxiliary split, with the leader chosen by MAC so a reboot does not depend on which poi booted first. See [CREDITS.md](../CREDITS.md).
 
@@ -45,7 +45,7 @@ This catch-up broadcast is the Supernova V2 pattern (full state about once a sec
 
 `POST /api/multipoi/syncmode` with `"mirror"` (or `0`) or `"independent"` (or `1`). Default after a blank store is mirror. The choice is saved.
 
-**Mirror is still partial.** The show heartbeat and the immediate `MSG_SET_*` messages carry:
+**Mirror is still partial.** The show heartbeat carries:
 
 - display mode and index
 - pattern slot, type, two RGB colors, and speed (not an image)
@@ -55,7 +55,7 @@ This catch-up broadcast is the Supernova V2 pattern (full state about once a sec
 
 Mirror does **not** send image uploads, sequences, live frames, SD operations, or the LED-count configuration. A power-mode change is not a message of its own; the frame-rate write, and a brightness write if the cap lowered it, are the bytes that go out.
 
-**Independent** turns the show heartbeat and the clock off. `POST /api/multipoi/peercmd` can still unicast `mode`, `pattern`, `brightness`, or `framerate` to one peer index. `MSG_PEER_CMD` (`0x40`) is defined and not sent. The unicast uses the same `MSG_SET_*` types as mirror, and a paired receiver still applies those. Independent mode does ignore the show heartbeat and `MSG_SYNC_TIME`.
+**Independent** turns the show heartbeat and the clock off. `POST /api/multipoi/peercmd` can still unicast `mode`, `pattern`, `brightness`, or `framerate` to one peer index. `MSG_PEER_CMD` (`0x40`) is defined and not sent. The unicast uses `MSG_SET_*`, and a paired receiver applies those only while it is in independent mode. Independent mode ignores the show heartbeat and `MSG_SYNC_TIME`. A local edit in this mode does not replace the saved mirror show.
 
 ### What you can try on two poi
 

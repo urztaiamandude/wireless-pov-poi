@@ -43,6 +43,9 @@ static const uint8_t kSyncPersistVersion = 2;
 static const size_t kSyncPersistSize = 260;
 static const int kSyncAuthKeyLen = 16;
 static const int kSyncAuthTagLen = 8;
+// Heartbeats between NVS writes. A reboot adds this to the saved send counter
+// so those unsaved values are not reused.
+static const uint32_t kSyncCounterBootSkip = 256;
 
 struct SyncShowState {
   uint8_t mode;
@@ -174,9 +177,36 @@ inline SyncShowDecision syncDecideShowHeartbeat(bool localMirror, bool senderIsL
   return SYNC_SHOW_IGNORE;
 }
 
-// editId 0 is not a follower edit. The same id is a retransmit.
+// Strictly newer, including past uint32 wrap as long as the gap is under 2^31.
+inline bool syncCounterNewer(uint32_t incoming, uint32_t lastAccepted) {
+  return (int32_t)(incoming - lastAccepted) > 0;
+}
+
+// The saved counter can be up to one persist stride behind what peers accepted.
+inline uint32_t syncSendCounterAfterBoot(uint32_t saved) {
+  uint32_t next = saved + kSyncCounterBootSkip;
+  if (next == 0) next = 1;
+  return next;
+}
+
+// A pair tells us the counter the peer has accepted from us. Move forward only.
+inline uint32_t syncSendCounterForPeer(uint32_t localSend, uint32_t peerAccepted) {
+  if (peerAccepted == 0) return localSend;
+  if (syncCounterNewer(localSend, peerAccepted)) return localSend;
+  return peerAccepted;
+}
+
+// A pair also tells us the peer's last send. Never lower the watermark: the
+// pair frame is cleartext, and a lower value would reopen an old packet.
+inline uint32_t syncRecvWatermark(uint32_t localRecv, uint32_t peerSent) {
+  if (syncCounterNewer(peerSent, localRecv)) return peerSent;
+  return localRecv;
+}
+
+// editId 0 is not a follower edit. Only a strictly newer id is adopted, so a
+// delayed proposal cannot replace a show the leader already took.
 inline bool leaderAdoptsFollowerEdit(uint32_t editId, uint32_t lastSeenEditId) {
-  return editId != 0 && editId != lastSeenEditId;
+  return editId != 0 && syncCounterNewer(editId, lastSeenEditId);
 }
 
 inline int32_t followerClockOffsetMs(uint32_t leaderMillis, uint32_t localMillis,
@@ -237,11 +267,6 @@ inline void syncChooseGroupKey(bool localLocked, const uint8_t localOwner[6],
     memcpy(outKey, localKey, kSyncAuthKeyLen);
     memcpy(outOwner, localOwner, 6);
   }
-}
-
-// Strictly newer, including past uint32 wrap as long as the gap is under 2^31.
-inline bool syncCounterNewer(uint32_t incoming, uint32_t lastAccepted) {
-  return (int32_t)(incoming - lastAccepted) > 0;
 }
 
 inline bool syncAuthTagEqual(const uint8_t* a, const uint8_t* b, int n) {
@@ -403,6 +428,22 @@ inline void syncAuthTag(const uint8_t key[kSyncAuthKeyLen], const uint8_t* msg, 
   uint8_t full[32];
   syncHmacSha256(key, kSyncAuthKeyLen, msg, msgLen, full);
   memcpy(tag, full, kSyncAuthTagLen);
+}
+
+// The source address is not inside the frame. Binding it here rejects a
+// captured frame that is resent from a different MAC.
+inline void syncAuthTagForSender(const uint8_t key[kSyncAuthKeyLen],
+                                 const uint8_t senderMac[6],
+                                 const uint8_t* frame, size_t frameLen,
+                                 uint8_t tag[kSyncAuthTagLen]) {
+  uint8_t block[6 + 250];
+  if (!key || !senderMac || !frame || !tag || frameLen > 250) {
+    if (tag) memset(tag, 0, kSyncAuthTagLen);
+    return;
+  }
+  memcpy(block, senderMac, 6);
+  if (frameLen > 0) memcpy(block + 6, frame, frameLen);
+  syncAuthTag(key, block, 6 + frameLen, tag);
 }
 
 inline void syncPersistWriteU16(uint8_t* p, uint16_t v) {

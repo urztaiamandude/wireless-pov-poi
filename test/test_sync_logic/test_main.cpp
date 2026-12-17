@@ -76,6 +76,22 @@ void testFollowerEditAdoptedOnce() {
   TEST_ASSERT_TRUE(leaderAdoptsFollowerEdit(1, 0));
   TEST_ASSERT_FALSE(leaderAdoptsFollowerEdit(1, 1));
   TEST_ASSERT_TRUE(leaderAdoptsFollowerEdit(2, 1));
+  TEST_ASSERT_FALSE(leaderAdoptsFollowerEdit(1, 2));
+}
+
+// A delayed proposal with an older id is not a new edit. Clearing the applied
+// sequence, which pair, unpair, and a return to mirror do, makes the leader's
+// current sequence apply instead of being sent back as a local edit.
+void testOrderingRejectsStaleEdits() {
+  TEST_ASSERT_FALSE(leaderAdoptsFollowerEdit(3, 5));
+  TEST_ASSERT_FALSE(leaderAdoptsFollowerEdit(5, 5));
+  TEST_ASSERT_TRUE(leaderAdoptsFollowerEdit(6, 5));
+  TEST_ASSERT_EQUAL_INT(SYNC_SHOW_APPLY,
+                        syncDecideShowHeartbeat(true, true, 5, 0, true));
+  TEST_ASSERT_EQUAL_INT(SYNC_SHOW_RESEND_LOCAL,
+                        syncDecideShowHeartbeat(true, true, 5, 5, true));
+  TEST_ASSERT_EQUAL_INT(SYNC_SHOW_IGNORE,
+                        syncDecideShowHeartbeat(true, true, 4, 5, true));
 }
 
 void testClockOffsetUsesOneLeaderAndRtt() {
@@ -235,6 +251,23 @@ void testGroupKeyAndReplay() {
   TEST_ASSERT_TRUE(syncMessageNeedsAuth(0x20));
   TEST_ASSERT_FALSE(syncMessageNeedsAuth(0x01));
   TEST_ASSERT_FALSE(syncMessageNeedsAuth(0x02));
+
+  syncAuthTagForSender(keyLow, low, frame, sizeof(frame), tagA);
+  syncAuthTagForSender(keyLow, high, frame, sizeof(frame), tagB);
+  TEST_ASSERT_FALSE(syncAuthTagEqual(tagA, tagB, 8));
+  syncAuthTagForSender(keyLow, low, frame, sizeof(frame), tagB);
+  TEST_ASSERT_TRUE(syncAuthTagEqual(tagA, tagB, 8));
+
+  TEST_ASSERT_EQUAL_UINT32(256u, syncSendCounterAfterBoot(0));
+  TEST_ASSERT_EQUAL_UINT32(512u, syncSendCounterAfterBoot(256));
+  TEST_ASSERT_TRUE(syncCounterNewer(syncSendCounterAfterBoot(0xFFFFFFF0u), 0xFFFFFFF0u));
+
+  TEST_ASSERT_EQUAL_UINT32(5000u, syncSendCounterForPeer(0, 5000));
+  TEST_ASSERT_EQUAL_UINT32(6000u, syncSendCounterForPeer(6000, 5000));
+  TEST_ASSERT_EQUAL_UINT32(100u, syncSendCounterForPeer(100, 0));
+  TEST_ASSERT_EQUAL_UINT32(5000u, syncRecvWatermark(5000, 0));
+  TEST_ASSERT_EQUAL_UINT32(8000u, syncRecvWatermark(0, 8000));
+  TEST_ASSERT_EQUAL_UINT32(8000u, syncRecvWatermark(8000, 100));
 }
 
 int main(int argc, char** argv) {
@@ -246,6 +279,7 @@ int main(int argc, char** argv) {
   RUN_TEST(testPairingWindowRejectsStrangers);
   RUN_TEST(testShowHeartbeatCatchUp);
   RUN_TEST(testFollowerEditAdoptedOnce);
+  RUN_TEST(testOrderingRejectsStaleEdits);
   RUN_TEST(testClockOffsetUsesOneLeaderAndRtt);
   RUN_TEST(testShowBrightnessStaysAt199);
   RUN_TEST(testPersistRoundTrip);
