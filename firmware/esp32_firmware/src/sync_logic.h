@@ -39,8 +39,10 @@ static const int kSyncMaxPeers = 6;
 static const int kSyncPeerNameLen = 24;
 
 static const uint8_t kSyncPersistMagic = 0xE1;
-static const uint8_t kSyncPersistVersion = 1;
-static const size_t kSyncPersistSize = 208;
+static const uint8_t kSyncPersistVersion = 2;
+static const size_t kSyncPersistSize = 260;
+static const int kSyncAuthKeyLen = 16;
+static const int kSyncAuthTagLen = 8;
 
 struct SyncShowState {
   uint8_t mode;
@@ -63,6 +65,7 @@ struct SyncShowState {
 struct SyncPersistPeer {
   uint8_t mac[6];
   char name[kSyncPeerNameLen];
+  uint32_t recvCounter;
 };
 
 struct SyncPersistImage {
@@ -71,6 +74,9 @@ struct SyncPersistImage {
   uint32_t stateSeq;
   uint32_t nextEditId;
   SyncShowState show;
+  uint8_t groupKey[kSyncAuthKeyLen];
+  uint8_t keyOwner[6];
+  uint32_t sendCounter;
   SyncPersistPeer peers[kSyncMaxPeers];
 };
 
@@ -129,10 +135,16 @@ inline uint32_t pairingWindowRemainingMs(uint32_t nowMs, uint32_t deadlineMs, bo
   return deadlineMs - nowMs;
 }
 
-// A saved peer is accepted after reboot. A new peer needs the window, unless
-// auto-pair was turned back on.
+// A saved peer is still a peer after reboot. The radio pair exchange does not
+// use this. That exchange carries the group key, so it stays inside the window.
 inline bool acceptPairRequest(bool alreadyPaired, bool windowOpen, bool autoPair) {
   return alreadyPaired || windowOpen || autoPair;
+}
+
+// Pair request and response are the only messages with no authenticator.
+// Answering one outside the window would hand the group key to a spoofed MAC.
+inline bool acceptUnauthenticatedPair(bool windowOpen, bool autoPair) {
+  return windowOpen || autoPair;
 }
 
 inline bool syncShowContentEqual(const SyncShowState& a, const SyncShowState& b) {
@@ -194,6 +206,205 @@ inline uint16_t rttAverageHalfMs(const SyncRttAverage* avg) {
   return (uint16_t)((sum / avg->count) / 2u);
 }
 
+inline bool syncKeyIsZero(const uint8_t key[kSyncAuthKeyLen]) {
+  if (!key) return true;
+  uint8_t acc = 0;
+  for (int i = 0; i < kSyncAuthKeyLen; i++) acc |= key[i];
+  return acc == 0;
+}
+
+// A locked side already saved a group key and must not take a new one from an
+// unauthenticated pair packet. Two unlocked sides keep the key whose owner MAC
+// is lower. A zero key loses.
+inline void syncChooseGroupKey(bool localLocked, const uint8_t localOwner[6],
+                               const uint8_t localKey[kSyncAuthKeyLen],
+                               bool peerLocked, const uint8_t peerOwner[6],
+                               const uint8_t peerKey[kSyncAuthKeyLen],
+                               uint8_t outKey[kSyncAuthKeyLen], uint8_t outOwner[6]) {
+  bool takePeer = false;
+  bool localZero = syncKeyIsZero(localKey);
+  bool peerZero = syncKeyIsZero(peerKey);
+  if (localZero && !peerZero) takePeer = true;
+  else if (!localZero && peerZero) takePeer = false;
+  else if (localLocked && !peerLocked) takePeer = false;
+  else if (peerLocked && !localLocked) takePeer = true;
+  else if (localLocked && peerLocked) takePeer = false;
+  else takePeer = syncMacCompare(peerOwner, localOwner) < 0;
+  if (takePeer) {
+    memcpy(outKey, peerKey, kSyncAuthKeyLen);
+    memcpy(outOwner, peerOwner, 6);
+  } else {
+    memcpy(outKey, localKey, kSyncAuthKeyLen);
+    memcpy(outOwner, localOwner, 6);
+  }
+}
+
+// Strictly newer, including past uint32 wrap as long as the gap is under 2^31.
+inline bool syncCounterNewer(uint32_t incoming, uint32_t lastAccepted) {
+  return (int32_t)(incoming - lastAccepted) > 0;
+}
+
+inline bool syncAuthTagEqual(const uint8_t* a, const uint8_t* b, int n) {
+  uint8_t diff = 0;
+  if (!a || !b || n <= 0) return false;
+  for (int i = 0; i < n; i++) diff |= (uint8_t)(a[i] ^ b[i]);
+  return diff == 0;
+}
+
+inline bool syncMessageNeedsAuth(uint8_t msgType) {
+  return msgType != 0x01 && msgType != 0x02;
+}
+
+// Compact SHA-256 and HMAC so the tag can be checked in host tests.
+// ESP-NOW cannot encrypt a broadcast, and the show heartbeat is a broadcast,
+// so the authenticator sits in the packet. Espressif documents that limit in
+// the ESP-NOW API reference.
+struct SyncSha256 {
+  uint32_t state[8];
+  uint64_t bits;
+  uint8_t buf[64];
+  uint32_t len;
+};
+
+inline uint32_t syncRotr(uint32_t x, uint32_t n) {
+  return (x >> n) | (x << (32u - n));
+}
+
+inline void syncSha256Block(SyncSha256* s, const uint8_t block[64]) {
+  static const uint32_t k[64] = {
+      0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
+      0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
+      0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu, 0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
+      0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u, 0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
+      0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u, 0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
+      0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u, 0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
+      0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u, 0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
+      0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u, 0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u};
+  uint32_t w[64];
+  for (int i = 0; i < 16; i++) {
+    w[i] = ((uint32_t)block[i * 4] << 24) | ((uint32_t)block[i * 4 + 1] << 16) |
+           ((uint32_t)block[i * 4 + 2] << 8) | (uint32_t)block[i * 4 + 3];
+  }
+  for (int i = 16; i < 64; i++) {
+    uint32_t s0 = syncRotr(w[i - 15], 7) ^ syncRotr(w[i - 15], 18) ^ (w[i - 15] >> 3);
+    uint32_t s1 = syncRotr(w[i - 2], 17) ^ syncRotr(w[i - 2], 19) ^ (w[i - 2] >> 10);
+    w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+  }
+  uint32_t a = s->state[0];
+  uint32_t b = s->state[1];
+  uint32_t c = s->state[2];
+  uint32_t d = s->state[3];
+  uint32_t e = s->state[4];
+  uint32_t f = s->state[5];
+  uint32_t g = s->state[6];
+  uint32_t h = s->state[7];
+  for (int i = 0; i < 64; i++) {
+    uint32_t S1 = syncRotr(e, 6) ^ syncRotr(e, 11) ^ syncRotr(e, 25);
+    uint32_t ch = (e & f) ^ ((~e) & g);
+    uint32_t t1 = h + S1 + ch + k[i] + w[i];
+    uint32_t S0 = syncRotr(a, 2) ^ syncRotr(a, 13) ^ syncRotr(a, 22);
+    uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+    uint32_t t2 = S0 + maj;
+    h = g;
+    g = f;
+    f = e;
+    e = d + t1;
+    d = c;
+    c = b;
+    b = a;
+    a = t1 + t2;
+  }
+  s->state[0] += a;
+  s->state[1] += b;
+  s->state[2] += c;
+  s->state[3] += d;
+  s->state[4] += e;
+  s->state[5] += f;
+  s->state[6] += g;
+  s->state[7] += h;
+}
+
+inline void syncSha256Init(SyncSha256* s) {
+  s->state[0] = 0x6a09e667u;
+  s->state[1] = 0xbb67ae85u;
+  s->state[2] = 0x3c6ef372u;
+  s->state[3] = 0xa54ff53au;
+  s->state[4] = 0x510e527fu;
+  s->state[5] = 0x9b05688cu;
+  s->state[6] = 0x1f83d9abu;
+  s->state[7] = 0x5be0cd19u;
+  s->bits = 0;
+  s->len = 0;
+}
+
+inline void syncSha256Update(SyncSha256* s, const uint8_t* data, size_t len) {
+  if (!s || (!data && len > 0)) return;
+  for (size_t i = 0; i < len; i++) {
+    s->buf[s->len++] = data[i];
+    if (s->len == 64) {
+      syncSha256Block(s, s->buf);
+      s->bits += 512;
+      s->len = 0;
+    }
+  }
+}
+
+inline void syncSha256Final(SyncSha256* s, uint8_t out[32]) {
+  uint64_t totalBits = s->bits + (uint64_t)s->len * 8u;
+  s->buf[s->len++] = 0x80;
+  if (s->len > 56) {
+    while (s->len < 64) s->buf[s->len++] = 0;
+    syncSha256Block(s, s->buf);
+    s->len = 0;
+  }
+  while (s->len < 56) s->buf[s->len++] = 0;
+  for (int i = 7; i >= 0; i--) s->buf[s->len++] = (uint8_t)((totalBits >> (i * 8)) & 0xffu);
+  syncSha256Block(s, s->buf);
+  for (int i = 0; i < 8; i++) {
+    out[i * 4] = (uint8_t)(s->state[i] >> 24);
+    out[i * 4 + 1] = (uint8_t)(s->state[i] >> 16);
+    out[i * 4 + 2] = (uint8_t)(s->state[i] >> 8);
+    out[i * 4 + 3] = (uint8_t)s->state[i];
+  }
+}
+
+inline void syncHmacSha256(const uint8_t* key, size_t keyLen, const uint8_t* msg, size_t msgLen,
+                           uint8_t out[32]) {
+  uint8_t k[64];
+  memset(k, 0, sizeof(k));
+  if (keyLen > 64) {
+    SyncSha256 hashed;
+    syncSha256Init(&hashed);
+    syncSha256Update(&hashed, key, keyLen);
+    syncSha256Final(&hashed, k);
+  } else if (key && keyLen > 0) {
+    memcpy(k, key, keyLen);
+  }
+  uint8_t ipad[64];
+  uint8_t opad[64];
+  for (int i = 0; i < 64; i++) {
+    ipad[i] = (uint8_t)(k[i] ^ 0x36u);
+    opad[i] = (uint8_t)(k[i] ^ 0x5cu);
+  }
+  uint8_t inner[32];
+  SyncSha256 s;
+  syncSha256Init(&s);
+  syncSha256Update(&s, ipad, 64);
+  if (msg && msgLen > 0) syncSha256Update(&s, msg, msgLen);
+  syncSha256Final(&s, inner);
+  syncSha256Init(&s);
+  syncSha256Update(&s, opad, 64);
+  syncSha256Update(&s, inner, 32);
+  syncSha256Final(&s, out);
+}
+
+inline void syncAuthTag(const uint8_t key[kSyncAuthKeyLen], const uint8_t* msg, size_t msgLen,
+                        uint8_t tag[kSyncAuthTagLen]) {
+  uint8_t full[32];
+  syncHmacSha256(key, kSyncAuthKeyLen, msg, msgLen, full);
+  memcpy(tag, full, kSyncAuthTagLen);
+}
+
 inline void syncPersistWriteU16(uint8_t* p, uint16_t v) {
   p[0] = (uint8_t)(v & 0xFFu);
   p[1] = (uint8_t)((v >> 8) & 0xFFu);
@@ -249,11 +460,15 @@ inline bool syncPersistPack(uint8_t* out, size_t outLen, const SyncPersistImage&
   out[24] = image.show.g2;
   out[25] = image.show.b2;
   out[26] = image.show.speed;
+  memcpy(out + 28, image.groupKey, kSyncAuthKeyLen);
+  memcpy(out + 44, image.keyOwner, 6);
+  syncPersistWriteU32(out + 50, image.sendCounter);
   for (uint8_t i = 0; i < image.peerCount; i++) {
-    uint8_t* peer = out + 28 + (i * 30);
+    uint8_t* peer = out + 56 + (i * 34);
     memcpy(peer, image.peers[i].mac, 6);
     memcpy(peer + 6, image.peers[i].name, kSyncPeerNameLen);
     peer[6 + kSyncPeerNameLen - 1] = '\0';
+    syncPersistWriteU32(peer + 30, image.peers[i].recvCounter);
   }
   return true;
 }
@@ -282,11 +497,15 @@ inline bool syncPersistUnpack(const uint8_t* in, size_t inLen, SyncPersistImage*
   image->show.b2 = in[25];
   image->show.speed = in[26];
   image->show.stateSeq = image->stateSeq;
+  memcpy(image->groupKey, in + 28, kSyncAuthKeyLen);
+  memcpy(image->keyOwner, in + 44, 6);
+  image->sendCounter = syncPersistReadU32(in + 50);
   for (uint8_t i = 0; i < image->peerCount; i++) {
-    const uint8_t* peer = in + 28 + (i * 30);
+    const uint8_t* peer = in + 56 + (i * 34);
     memcpy(image->peers[i].mac, peer, 6);
     memcpy(image->peers[i].name, peer + 6, kSyncPeerNameLen);
     image->peers[i].name[kSyncPeerNameLen - 1] = '\0';
+    image->peers[i].recvCounter = syncPersistReadU32(peer + 30);
   }
   return true;
 }

@@ -46,6 +46,10 @@ void testPairingWindowRejectsStrangers() {
   TEST_ASSERT_TRUE(acceptPairRequest(false, true, false));
   TEST_ASSERT_TRUE(acceptPairRequest(true, false, false));
   TEST_ASSERT_TRUE(acceptPairRequest(false, false, true));
+
+  TEST_ASSERT_FALSE(acceptUnauthenticatedPair(false, false));
+  TEST_ASSERT_TRUE(acceptUnauthenticatedPair(true, false));
+  TEST_ASSERT_TRUE(acceptUnauthenticatedPair(false, true));
 }
 
 void testShowHeartbeatCatchUp() {
@@ -129,6 +133,11 @@ void testPersistRoundTrip() {
   image.show.hasPattern = 1;
   image.peers[0].mac[0] = 0xAA;
   image.peers[0].mac[5] = 0x11;
+  image.peers[0].recvCounter = 0x11223344;
+  image.groupKey[0] = 0xAB;
+  image.groupKey[15] = 0xCD;
+  image.keyOwner[0] = 0x10;
+  image.sendCounter = 9;
   syncCopyName(image.peers[0].name, kSyncPeerNameLen, "left-poi");
 
   uint8_t buf[kSyncPersistSize];
@@ -152,12 +161,80 @@ void testPersistRoundTrip() {
   TEST_ASSERT_EQUAL_UINT8(0xAA, out.peers[0].mac[0]);
   TEST_ASSERT_EQUAL_UINT8(0x11, out.peers[0].mac[5]);
   TEST_ASSERT_EQUAL_STRING("left-poi", out.peers[0].name);
+  TEST_ASSERT_EQUAL_UINT32(0x11223344, out.peers[0].recvCounter);
+  TEST_ASSERT_EQUAL_UINT8(0xAB, out.groupKey[0]);
+  TEST_ASSERT_EQUAL_UINT8(0xCD, out.groupKey[15]);
+  TEST_ASSERT_EQUAL_UINT8(0x10, out.keyOwner[0]);
+  TEST_ASSERT_EQUAL_UINT32(9, out.sendCounter);
 
   buf[1] = 99;
   TEST_ASSERT_FALSE(syncPersistUnpack(buf, sizeof(buf), &out));
   TEST_ASSERT_FALSE(syncPersistUnpack(buf, 10, &out));
   image.peerCount = 7;
   TEST_ASSERT_FALSE(syncPersistPack(buf, sizeof(buf), image));
+}
+
+void testGroupKeyAndReplay() {
+  uint8_t low[6];
+  uint8_t high[6];
+  uint8_t keyLow[16];
+  uint8_t keyHigh[16];
+  uint8_t outKey[16];
+  uint8_t outOwner[6];
+  macSet(low, 0x10);
+  macSet(high, 0x20);
+  memset(keyLow, 0x11, sizeof(keyLow));
+  memset(keyHigh, 0x22, sizeof(keyHigh));
+
+  syncChooseGroupKey(false, high, keyHigh, false, low, keyLow, outKey, outOwner);
+  TEST_ASSERT_EQUAL_UINT8(0x11, outKey[0]);
+  TEST_ASSERT_EQUAL_UINT8(0x10, outOwner[0]);
+
+  syncChooseGroupKey(true, high, keyHigh, false, low, keyLow, outKey, outOwner);
+  TEST_ASSERT_EQUAL_UINT8(0x22, outKey[0]);
+
+  syncChooseGroupKey(false, high, keyHigh, true, low, keyLow, outKey, outOwner);
+  TEST_ASSERT_EQUAL_UINT8(0x11, outKey[0]);
+
+  uint8_t zeros[16];
+  memset(zeros, 0, sizeof(zeros));
+  TEST_ASSERT_TRUE(syncKeyIsZero(zeros));
+  syncChooseGroupKey(false, high, zeros, false, low, keyLow, outKey, outOwner);
+  TEST_ASSERT_EQUAL_UINT8(0x11, outKey[0]);
+
+  TEST_ASSERT_TRUE(syncCounterNewer(1, 0));
+  TEST_ASSERT_FALSE(syncCounterNewer(5, 5));
+  TEST_ASSERT_FALSE(syncCounterNewer(4, 5));
+  TEST_ASSERT_TRUE(syncCounterNewer(0, 0xFFFFFFFFu));
+
+  uint8_t digest[32];
+  SyncSha256 sha;
+  syncSha256Init(&sha);
+  syncSha256Update(&sha, (const uint8_t*)"abc", 3);
+  syncSha256Final(&sha, digest);
+  TEST_ASSERT_EQUAL_UINT8(0xba, digest[0]);
+  TEST_ASSERT_EQUAL_UINT8(0x78, digest[1]);
+  TEST_ASSERT_EQUAL_UINT8(0xad, digest[31]);
+
+  const char* hmacKey = "key";
+  const char* hmacMsg = "The quick brown fox jumps over the lazy dog";
+  syncHmacSha256((const uint8_t*)hmacKey, 3, (const uint8_t*)hmacMsg, 43, digest);
+  TEST_ASSERT_EQUAL_UINT8(0xf7, digest[0]);
+  TEST_ASSERT_EQUAL_UINT8(0xbc, digest[1]);
+  TEST_ASSERT_EQUAL_UINT8(0xd8, digest[31]);
+
+  uint8_t tagA[8];
+  uint8_t tagB[8];
+  uint8_t frame[4] = {0x4E, 0x50, 0x20, 0x01};
+  syncAuthTag(keyLow, frame, sizeof(frame), tagA);
+  syncAuthTag(keyLow, frame, sizeof(frame), tagB);
+  TEST_ASSERT_TRUE(syncAuthTagEqual(tagA, tagB, 8));
+  frame[3] = 0x02;
+  syncAuthTag(keyLow, frame, sizeof(frame), tagB);
+  TEST_ASSERT_FALSE(syncAuthTagEqual(tagA, tagB, 8));
+  TEST_ASSERT_TRUE(syncMessageNeedsAuth(0x20));
+  TEST_ASSERT_FALSE(syncMessageNeedsAuth(0x01));
+  TEST_ASSERT_FALSE(syncMessageNeedsAuth(0x02));
 }
 
 int main(int argc, char** argv) {
@@ -172,5 +249,6 @@ int main(int argc, char** argv) {
   RUN_TEST(testClockOffsetUsesOneLeaderAndRtt);
   RUN_TEST(testShowBrightnessStaysAt199);
   RUN_TEST(testPersistRoundTrip);
+  RUN_TEST(testGroupKeyAndReplay);
   return UNITY_END();
 }

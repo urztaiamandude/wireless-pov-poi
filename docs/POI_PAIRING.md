@@ -17,15 +17,15 @@ Saved peers, the sync mode, and the last show (mode, index, pattern bytes, brigh
 
 Both poi have to be in the pairing window. `POST /api/multipoi/pair` opens that window for 30 seconds (`kSyncPairingWindowMs`) and broadcasts `MSG_PAIR_REQUEST` (`0x01`).
 
-1. The request payload is the sender MAC, a 24-character name, and `accepted = 0`.
-2. The receiver accepts a **new** MAC only while its own window is open. It registers the ESP-NOW peer, marks the slot `PEER_PAIRED` (state 3), and replies `MSG_PAIR_RESPONSE` (`0x02`) with `accepted = 1`. A request outside the window is ignored.
-3. A MAC that is already saved is accepted again without the window, so a reboot can resume the pair.
-4. The initiator records the peer when it sees `accepted = 1` during its window.
-5. `POST /api/multipoi/unpair` sends `MSG_UNPAIR` (`0x03`) and deletes the peer from RAM and from Preferences. A body `{"index": N}` drops one peer. No index drops all of them. The Teensy clock offset is cleared.
+1. The request payload is the sender MAC, a 24-character name, `accepted = 0`, and the sender's group key.
+2. The receiver accepts a MAC only while its own window is open. It registers the ESP-NOW peer, marks the slot `PEER_PAIRED` (state 3), and replies `MSG_PAIR_RESPONSE` (`0x02`) with `accepted = 1` and the group key the pair will use. A request outside the window is ignored and not answered.
+3. A saved pair does not need that exchange again. After a reboot the next authenticated heartbeat resumes it.
+4. The initiator records the peer when it sees `accepted = 1` during its window. Two poi that are both new keep the key whose owner MAC is lower. A poi that already has a saved key keeps it, and the other side copies that key.
+5. `POST /api/multipoi/unpair` sends `MSG_UNPAIR` (`0x03`) and deletes the peer from RAM and from Preferences. A body `{"index": N}` drops one peer. No index drops all of them. The Teensy clock offset is cleared. Dropping the last peer generates a new group key.
 
 Heartbeats (`MSG_HEARTBEAT`, `0x20`, version 2) are broadcast about once a second. A paired peer is `online` when a packet from it arrived in the last 10 seconds. A saved peer with no packet yet stays offline (`lastSeen` 0). Heartbeats do not create a pair. `PEER_DISCOVERING` and `PEER_PAIR_SENT` are defined and not assigned by the pairer.
 
-Encryption is off. The wire header is `0x4E 0x50`, message type, sequence, payload. The largest send buffer is 250 bytes.
+ESP-NOW encryption stays off, because a broadcast cannot be encrypted and the heartbeat is a broadcast. Every message except the pair exchange carries a little-endian counter and an 8-byte HMAC-SHA256 under the group key. A packet with a bad tag, or a counter that is not newer than the last accepted counter from that MAC, is dropped. The wire header is `0x4E 0x50`, message type, sequence, then the counter on authenticated messages, then the payload and the tag. The largest send buffer is 250 bytes. Someone who hears the pairing exchange can learn the key. A radio that only hears later heartbeats cannot. A future control can set the group key from the phone so the window is not the only time the key is on the air.
 
 ### Leader
 
@@ -82,6 +82,7 @@ The web UI is unchanged. When it grows a sync screen, these are the controls and
 - Role readout: `solo`, `leader`, or `follower` (the lowest MAC is chosen; the user does not assign it)
 - `stateSeq` and `lastAppliedSeq`, so a dropped poi can be seen catching up
 - `sendsClock`
+- A group key set from the phone, so the pairing window is not the only time that key is on the air. The key is generated on the poi today.
 
 The window length is the constant `kSyncPairingWindowMs`. There is no runtime setting for it.
 

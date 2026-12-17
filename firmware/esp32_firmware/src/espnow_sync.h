@@ -18,8 +18,16 @@
  * https://github.com/tomjuggler/SmartPoi_ESP32/blob/a264956/src/main.cpp
  *
  * Pairing is saved in ESP32 Preferences. A new peer is accepted only during
- * the 30 s window opened by POST /api/multipoi/pair, or when its MAC is
- * already saved. That window is the one in docs/AUDIT_settings_pairing_sound.md.
+ * the 30 s window opened by POST /api/multipoi/pair. A saved peer resumes
+ * from the next authenticated heartbeat; a pair packet outside the window
+ * is ignored, because that packet is where the group key is sent. The window
+ * is the one in docs/AUDIT_settings_pairing_sound.md.
+ *
+ * ESP-NOW encryption does not cover a broadcast, and the heartbeat is a
+ * broadcast, so every other message carries a counter and an 8-byte
+ * HMAC-SHA256 of the packet under the group key. Espressif documents the
+ * broadcast limit in the ESP-NOW API reference. The key is exchanged only
+ * inside the pairing window.
  *
  * Incoming radio callbacks enqueue work. loop() sends ESP-NOW and applies
  * the show on the main task, so the WiFi task does not write the Teensy UART.
@@ -29,6 +37,7 @@
 #define ESPNOW_SYNC_H
 
 #include <esp_now.h>
+#include <esp_system.h>
 #include <WiFi.h>
 #include <Preferences.h>
 #include <freertos/FreeRTOS.h>
@@ -76,6 +85,7 @@ struct SyncPeer {
   uint8_t brightness;
   bool online;
   uint32_t lastEditId;
+  uint32_t recvCounter;
 };
 
 struct __attribute__((packed)) HeartbeatPayload {
@@ -143,6 +153,9 @@ struct __attribute__((packed)) PairPayload {
   uint8_t mac[6];
   char name[24];
   uint8_t accepted;
+  uint8_t groupKey[kSyncAuthKeyLen];
+  uint8_t keyOwner[6];
+  uint8_t keyLocked;
 };
 
 struct __attribute__((packed)) PeerCmdPayload {
@@ -162,6 +175,7 @@ typedef void (*SyncPeerUpdateCallback)(const SyncPeer* peer);
 static_assert(MAX_SYNC_PEERS == kSyncMaxPeers, "peer cap matches the saved blob");
 static_assert(sizeof(HeartbeatPayload) <= 64, "heartbeat fits an ESP-NOW payload");
 static_assert(sizeof(ShowProposePayload) <= 64, "propose fits an ESP-NOW payload");
+static_assert(sizeof(PairPayload) <= 64, "pair payload fits the outbound queue");
 
 class ESPNowSync {
 public:
@@ -178,6 +192,8 @@ public:
     _show.brightness = 128;
     _show.fps = 50;
     _nextEditId = 1;
+    memset(_groupKey, 0, sizeof(_groupKey));
+    memset(_keyOwner, 0, sizeof(_keyOwner));
     memset(&_rtt, 0, sizeof(_rtt));
     _mux = portMUX_INITIALIZER_UNLOCKED;
   }
@@ -211,6 +227,8 @@ public:
     }
 
     loadPersisted();
+    if (syncKeyIsZero(_groupKey)) freshGroupKey();
+    else if (hasPairedSlot()) _keyLocked = true;
     _roleWasLeader = leaderUnlocked();
     if (_show.stateSeq > 0) {
       _authoritative = true;
@@ -292,6 +310,7 @@ public:
     memset(_peers, 0, sizeof(_peers));
     for (int i = 0; i < n; i++) esp_now_del_peer(macs[i]);
     clearClock();
+    freshGroupKey();
     savePersisted();
     Serial.println("[SYNC] All peers unpaired");
   }
@@ -306,7 +325,10 @@ public:
     _peerCount--;
     memset(&_peers[_peerCount], 0, sizeof(SyncPeer));
     if (wasPaired) esp_now_del_peer(mac);
-    if (!hasPairedSlot()) clearClock();
+    if (!hasPairedSlot()) {
+      clearClock();
+      freshGroupKey();
+    }
     savePersisted();
     Serial.printf("[SYNC] Peer %d unpaired\n", index);
   }
@@ -492,6 +514,10 @@ private:
   int32_t _timeOffset;
   bool _autoPairEnabled;
   SyncShowState _show;
+  uint8_t _groupKey[kSyncAuthKeyLen];
+  uint8_t _keyOwner[6];
+  bool _keyLocked = false;
+  uint32_t _sendCounter = 0;
   uint32_t _nextEditId = 1;
   uint32_t _lastAppliedSeq = 0;
   bool _authoritative = false;
@@ -553,10 +579,50 @@ private:
     if (_onSyncTime) _onSyncTime(0);
   }
 
+  void freshGroupKey() {
+    uint8_t key[kSyncAuthKeyLen];
+    do {
+      for (int i = 0; i < 4; i++) {
+        uint32_t word = esp_random();
+        memcpy(key + (i * 4), &word, 4);
+      }
+    } while (syncKeyIsZero(key));
+    portENTER_CRITICAL(&_mux);
+    memcpy(_groupKey, key, kSyncAuthKeyLen);
+    memcpy(_keyOwner, _localMac, 6);
+    _keyLocked = false;
+    _sendCounter = 0;
+    _persistRequested = true;
+    portEXIT_CRITICAL(&_mux);
+  }
+
   void fillPairPayload(PairPayload* payload, uint8_t accepted) {
+    memset(payload, 0, sizeof(*payload));
+    portENTER_CRITICAL(&_mux);
     memcpy(payload->mac, _localMac, 6);
     syncCopyName(payload->name, (int)sizeof(payload->name), _localName);
+    memcpy(payload->groupKey, _groupKey, kSyncAuthKeyLen);
+    memcpy(payload->keyOwner, _keyOwner, 6);
+    payload->keyLocked = _keyLocked ? 1 : 0;
+    portEXIT_CRITICAL(&_mux);
     payload->accepted = accepted;
+  }
+
+  void adoptAdvertisedKey(bool already, const PairPayload& incoming) {
+    portENTER_CRITICAL(&_mux);
+    if (already && _keyLocked) {
+      portEXIT_CRITICAL(&_mux);
+      return;
+    }
+    uint8_t chosen[kSyncAuthKeyLen];
+    uint8_t owner[6];
+    syncChooseGroupKey(_keyLocked, _keyOwner, _groupKey, incoming.keyLocked != 0,
+                       incoming.keyOwner, incoming.groupKey, chosen, owner);
+    memcpy(_groupKey, chosen, kSyncAuthKeyLen);
+    memcpy(_keyOwner, owner, 6);
+    if (hasPairedSlot() && !syncKeyIsZero(_groupKey)) _keyLocked = true;
+    _persistRequested = true;
+    portEXIT_CRITICAL(&_mux);
   }
 
   void fillHeartbeat(HeartbeatPayload* payload, bool authoritative) {
@@ -730,16 +796,49 @@ private:
   }
 
   void sendMessage(const uint8_t* mac, uint8_t msgType, const uint8_t* payload, uint8_t payloadLen) {
+    bool auth = syncMessageNeedsAuth(msgType);
+    uint8_t key[kSyncAuthKeyLen];
+    uint32_t counter = 0;
+    uint8_t seq = 0;
+    portENTER_CRITICAL(&_mux);
+    if (auth) {
+      if (syncKeyIsZero(_groupKey)) {
+        portEXIT_CRITICAL(&_mux);
+        Serial.printf("[SYNC] Dropped send 0x%02X (no group key)\n", msgType);
+        return;
+      }
+      _sendCounter++;
+      if (_sendCounter == 0) _sendCounter = 1;
+      counter = _sendCounter;
+      if ((counter & 0xFFu) == 0) _persistRequested = true;
+      memcpy(key, _groupKey, kSyncAuthKeyLen);
+    }
+    seq = _seq++;
+    portEXIT_CRITICAL(&_mux);
+
     uint8_t buf[250];
     buf[0] = SYNC_MAGIC_0;
     buf[1] = SYNC_MAGIC_1;
     buf[2] = msgType;
-    buf[3] = _seq++;
+    buf[3] = seq;
     int n = payloadLen;
     if (n < 0) n = 0;
-    if (n > 246) n = 246;
-    if (payload && n > 0) memcpy(buf + 4, payload, (size_t)n);
-    esp_err_t result = esp_now_send(mac, buf, (size_t)(4 + n));
+    int header = 4;
+    if (auth) {
+      syncPersistWriteU32(buf + 4, counter);
+      header = 8;
+    }
+    int maxPayload = 250 - header - (auth ? kSyncAuthTagLen : 0);
+    if (n > maxPayload) n = maxPayload;
+    if (payload && n > 0) memcpy(buf + header, payload, (size_t)n);
+    int frameLen = header + n;
+    if (auth) {
+      uint8_t tag[kSyncAuthTagLen];
+      syncAuthTag(key, buf, (size_t)frameLen, tag);
+      memcpy(buf + frameLen, tag, kSyncAuthTagLen);
+      frameLen += kSyncAuthTagLen;
+    }
+    esp_err_t result = esp_now_send(mac, buf, (size_t)frameLen);
     if (result != ESP_OK) {
       Serial.printf("[SYNC] Send failed (type 0x%02X): %d\n", msgType, result);
     }
@@ -968,6 +1067,36 @@ private:
     uint8_t msgType = data[2];
     const uint8_t* payload = data + 4;
     int payloadLen = len - 4;
+    if (syncMessageNeedsAuth(msgType)) {
+      if (len < 8 + kSyncAuthTagLen) return;
+      uint8_t key[kSyncAuthKeyLen];
+      portENTER_CRITICAL(&_mux);
+      memcpy(key, _groupKey, kSyncAuthKeyLen);
+      portEXIT_CRITICAL(&_mux);
+      if (syncKeyIsZero(key)) return;
+      uint8_t expected[kSyncAuthTagLen];
+      syncAuthTag(key, data, (size_t)(len - kSyncAuthTagLen), expected);
+      if (!syncAuthTagEqual(data + len - kSyncAuthTagLen, expected, kSyncAuthTagLen)) {
+        Serial.println("[SYNC] Rejected packet (bad tag)");
+        return;
+      }
+      uint32_t counter = syncPersistReadU32(data + 4);
+      int idx = findPeer(mac);
+      if (idx < 0 || _peers[idx].state != PEER_PAIRED) return;
+      portENTER_CRITICAL(&_mux);
+      bool newer = syncCounterNewer(counter, _peers[idx].recvCounter);
+      if (newer) {
+        _peers[idx].recvCounter = counter;
+        if (msgType != MSG_HEARTBEAT || (counter & 0xFFu) == 0) _persistRequested = true;
+      }
+      portEXIT_CRITICAL(&_mux);
+      if (!newer) {
+        Serial.println("[SYNC] Rejected packet (replay)");
+        return;
+      }
+      payload = data + 8;
+      payloadLen = len - 8 - kSyncAuthTagLen;
+    }
 
     switch (msgType) {
       case MSG_PAIR_REQUEST:
@@ -1028,7 +1157,7 @@ private:
     int existing = findPeer(mac);
     if (existing >= 0 && _peers[existing].state == PEER_PAIRED) already = true;
     bool window = pairingWindowIsOpen(millis(), _windowDeadline, _windowArmed);
-    if (!acceptPairRequest(already, window, _autoPairEnabled)) {
+    if (!acceptUnauthenticatedPair(window, _autoPairEnabled)) {
       Serial.printf("[SYNC] Pair request from '%s' rejected (window closed)\n", req.name);
       return;
     }
@@ -1040,6 +1169,7 @@ private:
       return;
     }
     rememberPeer(idx, req.name);
+    adoptAdvertisedKey(already, req);
     _persistRequested = true;
     _timeSyncSoon = leaderUnlocked() && _syncMode == SYNC_MIRROR;
 
@@ -1065,7 +1195,7 @@ private:
     bool window = pairingWindowIsOpen(millis(), _windowDeadline, _windowArmed);
     int existing = findPeer(mac);
     bool already = existing >= 0 && _peers[existing].state == PEER_PAIRED;
-    if (!acceptPairRequest(already, window, _autoPairEnabled)) {
+    if (!acceptUnauthenticatedPair(window, _autoPairEnabled)) {
       Serial.println("[SYNC] Pair response ignored (window closed)");
       return;
     }
@@ -1074,6 +1204,7 @@ private:
     int idx = addPeerSlot(mac);
     if (idx < 0) return;
     rememberPeer(idx, resp.name);
+    adoptAdvertisedKey(already, resp);
     _persistRequested = true;
     _timeSyncSoon = leaderUnlocked() && _syncMode == SYNC_MIRROR;
     Serial.printf("[SYNC] Pair accepted by '%s'\n", _peers[idx].name);
@@ -1099,6 +1230,7 @@ private:
       ev.kind = APPLY_TIME;
       ev.timeOffset = 0;
       enqueueApply(ev);
+      freshGroupKey();
     }
   }
 
@@ -1361,6 +1493,9 @@ private:
     _show.stateSeq = image.stateSeq;
     _show.brightness = clampBrightness(_show.brightness);
     _nextEditId = image.nextEditId == 0 ? 1 : image.nextEditId;
+    memcpy(_groupKey, image.groupKey, kSyncAuthKeyLen);
+    memcpy(_keyOwner, image.keyOwner, 6);
+    _sendCounter = image.sendCounter;
     _peerCount = 0;
     memset(_peers, 0, sizeof(_peers));
     for (uint8_t i = 0; i < image.peerCount && i < MAX_SYNC_PEERS; i++) {
@@ -1369,6 +1504,7 @@ private:
       rememberPeer(idx, image.peers[i].name);
       _peers[idx].online = false;
       _peers[idx].lastSeen = 0;
+      _peers[idx].recvCounter = image.peers[i].recvCounter;
       registerESPNowPeer(image.peers[i].mac);
     }
     Serial.printf("[SYNC] Restored %d paired peer(s), seq %lu\n",
@@ -1383,11 +1519,15 @@ private:
     image.stateSeq = _show.stateSeq;
     image.nextEditId = _nextEditId;
     image.show = _show;
+    memcpy(image.groupKey, _groupKey, kSyncAuthKeyLen);
+    memcpy(image.keyOwner, _keyOwner, 6);
+    image.sendCounter = _sendCounter;
     for (int i = 0; i < _peerCount && image.peerCount < kSyncMaxPeers; i++) {
       if (_peers[i].state != PEER_PAIRED) continue;
       SyncPersistPeer* peer = &image.peers[image.peerCount];
       memcpy(peer->mac, _peers[i].mac, 6);
       syncCopyName(peer->name, kSyncPeerNameLen, _peers[i].name);
+      peer->recvCounter = _peers[i].recvCounter;
       image.peerCount++;
     }
     portEXIT_CRITICAL(&_mux);
