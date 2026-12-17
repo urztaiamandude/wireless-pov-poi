@@ -260,6 +260,9 @@ public:
     _roleWasLeader = leader;
 
     unsigned long now = millis();
+    if (_windowArmed && !pairingWindowIsOpen(now, _windowDeadline, true)) {
+      _windowArmed = false;
+    }
     if (now - _lastHeartbeat >= kSyncHeartbeatMs) {
       _lastHeartbeat = now;
       sendHeartbeat();

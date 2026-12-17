@@ -42,6 +42,19 @@ void testPairingWindowRejectsStrangers() {
   TEST_ASSERT_FALSE(pairingWindowIsOpen(1500, 1500, true));
   TEST_ASSERT_EQUAL_UINT32(0, pairingWindowRemainingMs(1500, 1500, true));
 
+  uint32_t nearWrap = 0xFFFFF000u;
+  uint32_t wrappedDeadline = nearWrap + kSyncPairingWindowMs;
+  TEST_ASSERT_TRUE(pairingWindowIsOpen(nearWrap, wrappedDeadline, true));
+  TEST_ASSERT_EQUAL_UINT32(kSyncPairingWindowMs,
+                           pairingWindowRemainingMs(nearWrap, wrappedDeadline, true));
+  TEST_ASSERT_TRUE(pairingWindowIsOpen(100, wrappedDeadline, true));
+  TEST_ASSERT_FALSE(pairingWindowIsOpen(wrappedDeadline, wrappedDeadline, true));
+
+  uint32_t deadline = 30000;
+  uint32_t longAfter = deadline + 0x80000001u;
+  TEST_ASSERT_FALSE(pairingWindowIsOpen(longAfter, deadline, true));
+  TEST_ASSERT_EQUAL_UINT32(0, pairingWindowRemainingMs(longAfter, deadline, true));
+
   TEST_ASSERT_FALSE(acceptPairRequest(false, false, false));
   TEST_ASSERT_TRUE(acceptPairRequest(false, true, false));
   TEST_ASSERT_TRUE(acceptPairRequest(true, false, false));

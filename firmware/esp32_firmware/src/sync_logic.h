@@ -133,7 +133,12 @@ inline bool syncSenderIsClockLeader(const uint8_t sender[6], const uint8_t self[
 
 inline bool pairingWindowIsOpen(uint32_t nowMs, uint32_t deadlineMs, bool armed) {
   if (!armed) return false;
-  return (int32_t)(deadlineMs - nowMs) > 0;
+  // Signed so a deadline that crosses the uint32 millis wrap still counts.
+  // Remaining is at most the 30 s window. A larger positive value is that
+  // signed delta wrapping about 24.9 days after the deadline.
+  int32_t remaining = (int32_t)(deadlineMs - nowMs);
+  if (remaining <= 0 || (uint32_t)remaining > kSyncPairingWindowMs) return false;
+  return true;
 }
 
 inline uint32_t pairingWindowRemainingMs(uint32_t nowMs, uint32_t deadlineMs, bool armed) {

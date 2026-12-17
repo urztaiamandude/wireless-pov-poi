@@ -15,7 +15,7 @@ Saved peers, the sync mode, and the last show (mode, index, pattern bytes, brigh
 
 ### How a pair is made
 
-Both poi have to be in the pairing window. `POST /api/multipoi/pair` opens that window for 30 seconds (`kSyncPairingWindowMs`) and broadcasts `MSG_PAIR_REQUEST` (`0x01`).
+Both poi have to be in the pairing window. `POST /api/multipoi/pair` opens that window for 30 seconds (`kSyncPairingWindowMs`) and broadcasts `MSG_PAIR_REQUEST` (`0x01`). The window closes when those 30 seconds are up, including when `millis()` wraps, and it does not open again on its own.
 
 1. The request payload is the sender MAC, a 24-character name, `accepted = 0`, and the sender's group key.
 2. The receiver accepts a MAC only while its own window is open. It registers the ESP-NOW peer, marks the slot `PEER_PAIRED` (state 3), and replies `MSG_PAIR_RESPONSE` (`0x02`) with `accepted = 1` and the group key the pair will use. A request outside the window is ignored and not answered.
