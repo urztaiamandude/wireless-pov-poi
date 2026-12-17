@@ -265,9 +265,8 @@ void testGroupKeyAndReplay() {
   TEST_ASSERT_EQUAL_UINT32(5000u, syncSendCounterForPeer(0, 5000));
   TEST_ASSERT_EQUAL_UINT32(6000u, syncSendCounterForPeer(6000, 5000));
   TEST_ASSERT_EQUAL_UINT32(100u, syncSendCounterForPeer(100, 0));
-  TEST_ASSERT_EQUAL_UINT32(5000u, syncRecvWatermark(5000, 0));
-  TEST_ASSERT_EQUAL_UINT32(8000u, syncRecvWatermark(0, 8000));
-  TEST_ASSERT_EQUAL_UINT32(8000u, syncRecvWatermark(8000, 100));
+  TEST_ASSERT_EQUAL_UINT32(100u, syncSendCounterForPeer(100, 100u + 0x7FFFFFFFu));
+  TEST_ASSERT_EQUAL_UINT32(100u + 0x7FFFFFFEu, syncSendCounterForPeer(100, 100u + 0x7FFFFFFEu));
 }
 
 int main(int argc, char** argv) {

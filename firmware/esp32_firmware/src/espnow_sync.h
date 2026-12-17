@@ -661,13 +661,18 @@ private:
     payload->accepted = accepted;
   }
 
-  void notePeerCounters(const uint8_t* mac, uint32_t theirSend, uint32_t theirRecvOfUs) {
+  void notePeerCounters(const uint8_t* mac, uint32_t theirRecvOfUs) {
+    // their claimed send counter is ignored. The pair frame is cleartext, so
+    // raising this MAC's receive watermark from it would let a spoof lock out
+    // the real peer. Only our own send counter may move, and only forward.
     portENTER_CRITICAL(&_mux);
     int idx = findPeer(mac);
     if (idx >= 0 && _peers[idx].state == PEER_PAIRED) {
-      _peers[idx].recvCounter = syncRecvWatermark(_peers[idx].recvCounter, theirSend);
-      _sendCounter = syncSendCounterForPeer(_sendCounter, theirRecvOfUs);
-      _persistRequested = true;
+      uint32_t next = syncSendCounterForPeer(_sendCounter, theirRecvOfUs);
+      if (next != _sendCounter) {
+        _sendCounter = next;
+        _persistRequested = true;
+      }
     }
     portEXIT_CRITICAL(&_mux);
   }
@@ -1263,7 +1268,7 @@ private:
       return;
     }
     adoptAdvertisedKey(already, req);
-    notePeerCounters(mac, req.sendCounter, req.recvCounter);
+    notePeerCounters(mac, req.recvCounter);
     _timeSyncSoon = leaderUnlocked() && _syncMode == SYNC_MIRROR;
 
     PairPayload resp;
@@ -1305,7 +1310,7 @@ private:
     portEXIT_CRITICAL(&_mux);
     if (idx < 0) return;
     adoptAdvertisedKey(already, resp);
-    notePeerCounters(mac, resp.sendCounter, resp.recvCounter);
+    notePeerCounters(mac, resp.recvCounter);
     _timeSyncSoon = leaderUnlocked() && _syncMode == SYNC_MIRROR;
     Serial.printf("[SYNC] Pair accepted by '%s'\n", _peers[idx].name);
     if (_onPeerUpdate) {
