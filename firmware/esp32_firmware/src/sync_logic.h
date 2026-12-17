@@ -39,12 +39,16 @@ static const int kSyncMaxPeers = 6;
 static const int kSyncPeerNameLen = 24;
 
 static const uint8_t kSyncPersistMagic = 0xE1;
-static const uint8_t kSyncPersistVersion = 3;
-static const size_t kSyncPersistSize = 266;
-static_assert(56 + (kSyncMaxPeers * 35) == kSyncPersistSize,
-              "saved blob is the header plus one flag byte per peer");
-// Removed-MAC receive counters. Separate from the peer blob so six paired
-// poi do not crowd them out. Each row is mac[6] plus a little-endian counter.
+static const uint8_t kSyncPersistVersion = 4;
+static const size_t kSyncPersistSizeV3 = 266;
+// Retired counters follow the version 3 peer list in the same blob, so one
+// Preferences write cannot commit the peers and drop the counters.
+static const size_t kSyncPersistSize = kSyncPersistSizeV3 + 4 + (kSyncMaxPeers * 10);
+static_assert(56 + (kSyncMaxPeers * 35) == kSyncPersistSizeV3,
+              "version 3 prefix is the header plus one flag byte per peer");
+static_assert(kSyncPersistSize == 330, "blob is the peer list plus six retired counters");
+// A version 3 save kept counters in this separate key. Version 4 reads it
+// only while migrating that blob.
 static const uint8_t kSyncRetiredMagic = 0xE2;
 static const uint8_t kSyncRetiredVersion = 1;
 static const size_t kSyncRetiredSize = 4 + (kSyncMaxPeers * 10);
@@ -94,6 +98,8 @@ struct SyncPersistImage {
   uint8_t keyOwner[6];
   uint32_t sendCounter;
   SyncPersistPeer peers[kSyncMaxPeers];
+  uint8_t retiredCount;
+  SyncRetiredRecord retired[kSyncMaxPeers];
 };
 
 enum SyncShowDecision {
@@ -508,7 +514,7 @@ inline void syncCopyName(char* dest, int destLen, const char* src) {
 // unknown version instead of reading peers out of place.
 inline bool syncPersistPack(uint8_t* out, size_t outLen, const SyncPersistImage& image) {
   if (!out || outLen < kSyncPersistSize) return false;
-  if (image.peerCount > kSyncMaxPeers) return false;
+  if (image.peerCount > kSyncMaxPeers || image.retiredCount > kSyncMaxPeers) return false;
   memset(out, 0, kSyncPersistSize);
   out[0] = kSyncPersistMagic;
   out[1] = kSyncPersistVersion;
@@ -541,12 +547,21 @@ inline bool syncPersistPack(uint8_t* out, size_t outLen, const SyncPersistImage&
     syncPersistWriteU32(peer + 30, image.peers[i].recvCounter);
     peer[34] = image.peers[i].paired ? 1 : 0;
   }
+  out[kSyncPersistSizeV3] = image.retiredCount;
+  for (uint8_t i = 0; i < image.retiredCount; i++) {
+    uint8_t* row = out + kSyncPersistSizeV3 + 4 + (i * 10);
+    memcpy(row, image.retired[i].mac, 6);
+    syncPersistWriteU32(row + 6, image.retired[i].counter);
+  }
   return true;
 }
 
 inline bool syncPersistUnpack(const uint8_t* in, size_t inLen, SyncPersistImage* image) {
-  if (!in || !image || inLen < kSyncPersistSize) return false;
-  if (in[0] != kSyncPersistMagic || in[1] != kSyncPersistVersion) return false;
+  if (!in || !image || inLen < kSyncPersistSizeV3) return false;
+  if (in[0] != kSyncPersistMagic) return false;
+  bool version4 = in[1] == kSyncPersistVersion && inLen >= kSyncPersistSize;
+  bool version3 = in[1] == 3;
+  if (!version4 && !version3) return false;
   if (in[3] > kSyncMaxPeers) return false;
   memset(image, 0, sizeof(*image));
   image->syncMode = in[2];
@@ -578,6 +593,14 @@ inline bool syncPersistUnpack(const uint8_t* in, size_t inLen, SyncPersistImage*
     image->peers[i].name[kSyncPeerNameLen - 1] = '\0';
     image->peers[i].recvCounter = syncPersistReadU32(peer + 30);
     image->peers[i].paired = peer[34] ? 1 : 0;
+  }
+  if (!version4) return true;
+  if (in[kSyncPersistSizeV3] > kSyncMaxPeers) return false;
+  image->retiredCount = in[kSyncPersistSizeV3];
+  for (uint8_t i = 0; i < image->retiredCount; i++) {
+    const uint8_t* row = in + kSyncPersistSizeV3 + 4 + (i * 10);
+    memcpy(image->retired[i].mac, row, 6);
+    image->retired[i].counter = syncPersistReadU32(row + 6);
   }
   return true;
 }

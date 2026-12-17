@@ -168,6 +168,9 @@ void testPersistRoundTrip() {
   image.peers[1].mac[0] = 0xBB;
   image.peers[1].recvCounter = 0x55667788;
   image.peers[1].paired = 0;
+  image.retiredCount = 1;
+  image.retired[0].mac[0] = 0xCC;
+  image.retired[0].counter = 77;
   image.groupKey[0] = 0xAB;
   image.groupKey[15] = 0xCD;
   image.keyOwner[0] = 0x10;
@@ -200,6 +203,17 @@ void testPersistRoundTrip() {
   TEST_ASSERT_EQUAL_UINT8(0xBB, out.peers[1].mac[0]);
   TEST_ASSERT_EQUAL_UINT32(0x55667788, out.peers[1].recvCounter);
   TEST_ASSERT_EQUAL_UINT8(0, out.peers[1].paired);
+  TEST_ASSERT_EQUAL_UINT8(1, out.retiredCount);
+  TEST_ASSERT_EQUAL_UINT8(0xCC, out.retired[0].mac[0]);
+  TEST_ASSERT_EQUAL_UINT32(77, out.retired[0].counter);
+
+  uint8_t v3[kSyncPersistSizeV3];
+  memcpy(v3, buf, sizeof(v3));
+  v3[1] = 3;
+  SyncPersistImage legacy;
+  TEST_ASSERT_TRUE(syncPersistUnpack(v3, sizeof(v3), &legacy));
+  TEST_ASSERT_EQUAL_UINT8(2, legacy.peerCount);
+  TEST_ASSERT_EQUAL_UINT8(0, legacy.retiredCount);
   TEST_ASSERT_EQUAL_UINT32(40, syncRecvCounterForRejoin(0, 40));
   TEST_ASSERT_EQUAL_UINT32(50, syncRecvCounterForRejoin(50, 40));
   TEST_ASSERT_EQUAL_UINT32(1, syncRecvCounterForRejoin(0xFFFFFFF0u, 1));

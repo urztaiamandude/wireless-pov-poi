@@ -244,7 +244,7 @@ public:
   void loop() {
     if (_persistRequested) {
       _persistRequested = false;
-      savePersisted();
+      if (!savePersisted()) _persistRequested = true;
     }
 
     drainOut();
@@ -1598,7 +1598,7 @@ private:
     uint8_t retiredBuf[kSyncRetiredSize];
     size_t retiredGot = prefs.getBytes("retired", retiredBuf, sizeof(retiredBuf));
     prefs.end();
-    if (got != kSyncPersistSize) return;
+    if (got != kSyncPersistSize && got != kSyncPersistSizeV3) return;
 
     SyncPersistImage image;
     if (!syncPersistUnpack(buf, got, &image)) {
@@ -1619,7 +1619,12 @@ private:
     memset(_peers, 0, sizeof(_peers));
     _retiredCount = 0;
     memset(_retired, 0, sizeof(_retired));
-    if (retiredGot == kSyncRetiredSize) {
+    for (uint8_t i = 0; i < image.retiredCount && i < kSyncMaxPeers; i++) {
+      rememberRetiredLocked(image.retired[i].mac, image.retired[i].counter);
+    }
+    // Version 3 kept these counters in a second key. A version 4 blob already
+    // carries them, so a leftover key must not replace the counters in it.
+    if (buf[1] == 3 && retiredGot == kSyncRetiredSize) {
       SyncRetiredRecord rows[kSyncMaxPeers];
       uint8_t n = 0;
       if (syncRetiredUnpack(retiredBuf, retiredGot, rows, &n)) {
@@ -1646,7 +1651,7 @@ private:
       restored, (unsigned long)_show.stateSeq);
   }
 
-  void savePersisted() {
+  bool savePersisted() {
     SyncPersistImage image;
     memset(&image, 0, sizeof(image));
     portENTER_CRITICAL(&_mux);
@@ -1657,8 +1662,6 @@ private:
     memcpy(image.groupKey, _groupKey, kSyncAuthKeyLen);
     memcpy(image.keyOwner, _keyOwner, 6);
     image.sendCounter = _sendCounter;
-    SyncRetiredRecord retiredCopy[kSyncMaxPeers];
-    uint8_t retiredCount = 0;
     for (int i = 0; i < _peerCount && image.peerCount < kSyncMaxPeers; i++) {
       if (_peers[i].state != PEER_PAIRED) continue;
       SyncPersistPeer* peer = &image.peers[image.peerCount];
@@ -1668,24 +1671,27 @@ private:
       peer->paired = 1;
       image.peerCount++;
     }
-    for (int i = 0; i < _retiredCount && retiredCount < kSyncMaxPeers; i++) {
-      retiredCopy[retiredCount] = _retired[i];
-      retiredCount++;
+    for (int i = 0; i < _retiredCount && image.retiredCount < kSyncMaxPeers; i++) {
+      image.retired[image.retiredCount] = _retired[i];
+      image.retiredCount++;
     }
     portEXIT_CRITICAL(&_mux);
     image.show.brightness = clampBrightness(image.show.brightness);
     uint8_t buf[kSyncPersistSize];
-    uint8_t retiredBuf[kSyncRetiredSize];
-    if (!syncPersistPack(buf, sizeof(buf), image)) return;
-    if (!syncRetiredPack(retiredBuf, sizeof(retiredBuf), retiredCopy, retiredCount)) return;
+    if (!syncPersistPack(buf, sizeof(buf), image)) return false;
     Preferences prefs;
     if (!prefs.begin("poi_sync", false)) {
       Serial.println("[SYNC] Preferences open failed");
-      return;
+      return false;
     }
-    prefs.putBytes("blob", buf, sizeof(buf));
-    prefs.putBytes("retired", retiredBuf, sizeof(retiredBuf));
+    size_t wrote = prefs.putBytes("blob", buf, sizeof(buf));
+    if (wrote == sizeof(buf)) prefs.remove("retired");
     prefs.end();
+    if (wrote != sizeof(buf)) {
+      Serial.println("[SYNC] Preferences write failed");
+      return false;
+    }
+    return true;
   }
 
   static void onSendStatic(const uint8_t* mac_addr, esp_now_send_status_t status) {
