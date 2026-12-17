@@ -156,8 +156,6 @@ struct __attribute__((packed)) PairPayload {
   uint8_t groupKey[kSyncAuthKeyLen];
   uint8_t keyOwner[6];
   uint8_t keyLocked;
-  uint32_t sendCounter;
-  uint32_t recvCounter;
 };
 
 struct __attribute__((packed)) PeerCmdPayload {
@@ -318,25 +316,8 @@ public:
     PairPayload payload;
     uint8_t broadcastAddr[6];
     memset(broadcastAddr, 0xFF, 6);
-    fillPairPayload(&payload, 0, nullptr);
+    fillPairPayload(&payload, 0);
     sendMessage(broadcastAddr, MSG_PAIR_REQUEST, (uint8_t*)&payload, sizeof(payload));
-
-    // A broadcast cannot name one peer's watermark. Unicast the same request
-    // to each saved peer so a poi that reset its send counter can resume
-    // above the counter this side already accepted.
-    uint8_t saved[MAX_SYNC_PEERS][6];
-    int savedCount = 0;
-    portENTER_CRITICAL(&_mux);
-    for (int i = 0; i < _peerCount && savedCount < MAX_SYNC_PEERS; i++) {
-      if (_peers[i].state != PEER_PAIRED) continue;
-      memcpy(saved[savedCount], _peers[i].mac, 6);
-      savedCount++;
-    }
-    portEXIT_CRITICAL(&_mux);
-    for (int i = 0; i < savedCount; i++) {
-      fillPairPayload(&payload, 0, saved[i]);
-      sendMessage(saved[i], MSG_PAIR_REQUEST, (uint8_t*)&payload, sizeof(payload));
-    }
   }
 
   void unpairAll() {
@@ -639,12 +620,14 @@ private:
     memcpy(_groupKey, key, kSyncAuthKeyLen);
     memcpy(_keyOwner, _localMac, 6);
     _keyLocked = false;
-    _sendCounter = 0;
+    // Keep the send counter. Zeroing it made a later pair with a poi that
+    // still had this MAC stall, and catching up from the cleartext pair
+    // frame let a spoof jump the counter until the real peer rejected us.
     _persistRequested = true;
     portEXIT_CRITICAL(&_mux);
   }
 
-  void fillPairPayload(PairPayload* payload, uint8_t accepted, const uint8_t* peerMac) {
+  void fillPairPayload(PairPayload* payload, uint8_t accepted) {
     memset(payload, 0, sizeof(*payload));
     portENTER_CRITICAL(&_mux);
     memcpy(payload->mac, _localMac, 6);
@@ -652,29 +635,8 @@ private:
     memcpy(payload->groupKey, _groupKey, kSyncAuthKeyLen);
     memcpy(payload->keyOwner, _keyOwner, 6);
     payload->keyLocked = _keyLocked ? 1 : 0;
-    payload->sendCounter = _sendCounter;
-    if (peerMac) {
-      int idx = findPeer(peerMac);
-      if (idx >= 0) payload->recvCounter = _peers[idx].recvCounter;
-    }
     portEXIT_CRITICAL(&_mux);
     payload->accepted = accepted;
-  }
-
-  void notePeerCounters(const uint8_t* mac, uint32_t theirRecvOfUs) {
-    // their claimed send counter is ignored. The pair frame is cleartext, so
-    // raising this MAC's receive watermark from it would let a spoof lock out
-    // the real peer. Only our own send counter may move, and only forward.
-    portENTER_CRITICAL(&_mux);
-    int idx = findPeer(mac);
-    if (idx >= 0 && _peers[idx].state == PEER_PAIRED) {
-      uint32_t next = syncSendCounterForPeer(_sendCounter, theirRecvOfUs);
-      if (next != _sendCounter) {
-        _sendCounter = next;
-        _persistRequested = true;
-      }
-    }
-    portEXIT_CRITICAL(&_mux);
   }
 
   void adoptAdvertisedKey(bool already, const PairPayload& incoming) {
@@ -1268,11 +1230,10 @@ private:
       return;
     }
     adoptAdvertisedKey(already, req);
-    notePeerCounters(mac, req.recvCounter);
     _timeSyncSoon = leaderUnlocked() && _syncMode == SYNC_MIRROR;
 
     PairPayload resp;
-    fillPairPayload(&resp, 1, mac);
+    fillPairPayload(&resp, 1);
     enqueueOut(mac, MSG_PAIR_RESPONSE, (uint8_t*)&resp, sizeof(resp), false);
     Serial.printf("[SYNC] Paired with '%s'\n", _peers[idx].name);
     if (_onPeerUpdate) {
@@ -1310,7 +1271,6 @@ private:
     portEXIT_CRITICAL(&_mux);
     if (idx < 0) return;
     adoptAdvertisedKey(already, resp);
-    notePeerCounters(mac, resp.recvCounter);
     _timeSyncSoon = leaderUnlocked() && _syncMode == SYNC_MIRROR;
     Serial.printf("[SYNC] Pair accepted by '%s'\n", _peers[idx].name);
     if (_onPeerUpdate) {

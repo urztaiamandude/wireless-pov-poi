@@ -189,21 +189,6 @@ inline uint32_t syncSendCounterAfterBoot(uint32_t saved) {
   return next;
 }
 
-// Largest catch-up that still leaves the next packet strictly newer than a
-// peer whose watermark is at our current send counter. A cleartext pair must
-// not be able to jump us by 2^31, or that next packet looks like a replay.
-static const uint32_t kSyncCounterPairJumpMax = 0x7FFFFFFEu;
-
-// A pair tells us the counter the peer has accepted from us. Move forward only,
-// and only by a gap the signed replay check will still treat as newer.
-inline uint32_t syncSendCounterForPeer(uint32_t localSend, uint32_t peerAccepted) {
-  if (peerAccepted == 0) return localSend;
-  if (syncCounterNewer(localSend, peerAccepted)) return localSend;
-  uint32_t gap = peerAccepted - localSend;
-  if (gap == 0 || gap > kSyncCounterPairJumpMax) return localSend;
-  return peerAccepted;
-}
-
 // editId 0 is not a follower edit. Only a strictly newer id is adopted, so a
 // delayed proposal cannot replace a show the leader already took.
 inline bool leaderAdoptsFollowerEdit(uint32_t editId, uint32_t lastSeenEditId) {
