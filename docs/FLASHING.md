@@ -20,11 +20,13 @@ pio run -e teensy41 -t upload
 
 Root `platformio.ini` sets `upload_protocol = teensy-gui`, which opens PJRC's Teensy Loader.
 
-On a Raspberry Pi, or any machine where the GUI loader is a poor fit, upload with the command-line loader instead. Either export a `.hex` (below) and run [teensy_loader_cli](https://www.pjrc.com/teensy/loader_cli.html), or override the protocol for one upload:
+On a Raspberry Pi, or any machine where the GUI loader is a poor fit, build the `.hex` and flash it with PlatformIO's bundled [teensy_loader_cli](https://www.pjrc.com/teensy/loader_cli.html) instead (`pio run` does not accept a `--upload-protocol` flag):
 
 ```bash
-pio run -e teensy41 -t upload --upload-protocol teensy-cli
+pio run -e teensy41 && ~/.platformio/packages/tool-teensy/teensy_reboot -s; ~/.platformio/packages/tool-teensy/teensy_loader_cli --mcu=TEENSY41 -w -s -v .pio/build/teensy41/firmware.hex
 ```
+
+For the carrier board, use `teensy41_carrier` in both places.
 
 ### Arduino IDE
 
