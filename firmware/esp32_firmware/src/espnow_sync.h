@@ -1,15 +1,28 @@
 /*
- * ESP-NOW Multi-Poi Synchronization
+ * ESP-NOW multi-poi synchronization.
  *
- * Provides low-latency peer-to-peer communication between poi using
- * ESP-NOW (connectionless, ~1ms latency, works alongside WiFi AP mode).
+ * Mirror mode shares one show. The poi with the lowest MAC is the leader.
+ * Only that poi sends the clock and the full-state heartbeat. A follower
+ * that misses a command, or reboots, applies the next heartbeat.
  *
- * Sync Modes:
- *   MIRROR      - Both poi display the same content in phase (default)
- *   INDEPENDENT - Each poi displays different content, controlled separately
+ * The repeated full state is the Supernova V2 pattern (Erin St Blaine for
+ * Adafruit Industries, MIT): the show is broadcast about once a second so a
+ * poi that was out of range catches up.
+ * https://github.com/adafruit/Adafruit_Learning_System_Guides/blob/988cbb9/Supernova_POV_Poi_V2/controller/code.py
+ * https://learn.adafruit.com/supernova-pov-pixel-poi-v2
  *
- * Protocol: [MAGIC:2][MSG_TYPE:1][SEQ:1][PAYLOAD:variable]
- *   Max ESP-NOW payload: 250 bytes
+ * One side publishing and the other applying is SmartPoi's main/auxiliary
+ * split (GitHub tomjuggler; SmartPoiOffline credits Tom Hastings). Those
+ * repositories do not publish a license. The idea is used here; none of that
+ * source is copied.
+ * https://github.com/tomjuggler/SmartPoi_ESP32/blob/a264956/src/main.cpp
+ *
+ * Pairing is saved in ESP32 Preferences. A new peer is accepted only during
+ * the 30 s window opened by POST /api/multipoi/pair, or when its MAC is
+ * already saved. That window is the one in docs/AUDIT_settings_pairing_sound.md.
+ *
+ * Incoming radio callbacks enqueue work. loop() sends ESP-NOW and applies
+ * the show on the main task, so the WiFi task does not write the Teensy UART.
  */
 
 #ifndef ESPNOW_SYNC_H
@@ -17,13 +30,16 @@
 
 #include <esp_now.h>
 #include <WiFi.h>
+#include <Preferences.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/portmacro.h>
+#include <string.h>
 
-// Protocol constants
+#include "sync_logic.h"
+
 #define SYNC_MAGIC_0 0x4E  // 'N' for Nebula
 #define SYNC_MAGIC_1 0x50  // 'P' for Poi
-#define SYNC_MAX_PAYLOAD 244  // 250 - 4 byte header - 2 byte magic
 
-// Message types
 #define MSG_PAIR_REQUEST    0x01
 #define MSG_PAIR_RESPONSE   0x02
 #define MSG_UNPAIR          0x03
@@ -32,16 +48,17 @@
 #define MSG_SET_BRIGHTNESS  0x12
 #define MSG_SET_FRAMERATE   0x13
 #define MSG_HEARTBEAT       0x20
+#define MSG_SHOW_PROPOSE    0x21
 #define MSG_SYNC_TIME       0x30
-#define MSG_PEER_CMD        0x40  // Command targeting a specific peer in independent mode
+#define MSG_TIME_PING       0x31
+#define MSG_TIME_PONG       0x32
+#define MSG_PEER_CMD        0x40
 
-// Sync modes
 enum SyncMode {
-  SYNC_MIRROR = 0,       // Both poi show same content
-  SYNC_INDEPENDENT = 1   // Each poi shows different content
+  SYNC_MIRROR = 0,
+  SYNC_INDEPENDENT = 1
 };
 
-// Peer state
 enum PeerState {
   PEER_NONE = 0,
   PEER_DISCOVERING = 1,
@@ -49,7 +66,6 @@ enum PeerState {
   PEER_PAIRED = 3
 };
 
-// Peer info structure
 struct SyncPeer {
   uint8_t mac[6];
   char name[32];
@@ -59,26 +75,45 @@ struct SyncPeer {
   uint8_t currentIndex;
   uint8_t brightness;
   bool online;
+  uint32_t lastEditId;
 };
 
-// Heartbeat payload (sent periodically to keep peers aware)
 struct __attribute__((packed)) HeartbeatPayload {
+  uint8_t version;
+  uint8_t flags;
   uint8_t mode;
   uint8_t index;
   uint8_t brightness;
   uint16_t fps;
+  uint32_t stateSeq;
+  uint8_t patternIndex;
+  uint8_t patternType;
+  uint8_t r1, g1, b1, r2, g2, b2;
+  uint8_t speed;
+  uint8_t hasPattern;
+  uint8_t syncMode;
   uint32_t uptimeMs;
-  uint8_t syncMode;  // Current SyncMode
   char name[24];
 };
 
-// Mode change payload
+struct __attribute__((packed)) ShowProposePayload {
+  uint32_t editId;
+  uint8_t mode;
+  uint8_t index;
+  uint8_t brightness;
+  uint16_t fps;
+  uint8_t patternIndex;
+  uint8_t patternType;
+  uint8_t r1, g1, b1, r2, g2, b2;
+  uint8_t speed;
+  uint8_t hasPattern;
+};
+
 struct __attribute__((packed)) ModePayload {
   uint8_t mode;
   uint8_t index;
 };
 
-// Pattern payload
 struct __attribute__((packed)) PatternPayload {
   uint8_t index;
   uint8_t type;
@@ -87,36 +122,35 @@ struct __attribute__((packed)) PatternPayload {
   uint8_t speed;
 };
 
-// Brightness payload
 struct __attribute__((packed)) BrightnessPayload {
   uint8_t brightness;
 };
 
-// Frame rate payload
 struct __attribute__((packed)) FrameRatePayload {
   uint16_t fps;
 };
 
-// Sync time payload (for pattern phase alignment)
 struct __attribute__((packed)) SyncTimePayload {
-  uint32_t masterMillis;  // Sender's millis() value
+  uint32_t masterMillis;
+  uint16_t rttHalfMs;
 };
 
-// Pair request/response payload
+struct __attribute__((packed)) TimePingPayload {
+  uint32_t token;
+};
+
 struct __attribute__((packed)) PairPayload {
   uint8_t mac[6];
   char name[24];
-  uint8_t accepted;  // Only used in response: 1=accepted, 0=rejected
+  uint8_t accepted;
 };
 
-// Peer command payload (for independent mode - command targeting a specific peer)
 struct __attribute__((packed)) PeerCmdPayload {
-  uint8_t cmdType;    // Which command (MSG_SET_MODE, MSG_SET_PATTERN, etc.)
-  uint8_t data[32];   // Command-specific data
+  uint8_t cmdType;
+  uint8_t data[32];
   uint8_t dataLen;
 };
 
-// Callback types
 typedef void (*SyncModeChangeCallback)(uint8_t mode, uint8_t index);
 typedef void (*SyncPatternCallback)(uint8_t index, uint8_t type, uint8_t r1, uint8_t g1, uint8_t b1, uint8_t r2, uint8_t g2, uint8_t b2, uint8_t speed);
 typedef void (*SyncBrightnessCallback)(uint8_t brightness);
@@ -124,8 +158,10 @@ typedef void (*SyncFrameRateCallback)(uint16_t fps);
 typedef void (*SyncTimeCallback)(int32_t offsetMs);
 typedef void (*SyncPeerUpdateCallback)(const SyncPeer* peer);
 
-// Maximum paired peers (ESP-NOW supports up to 20 unencrypted)
 #define MAX_SYNC_PEERS 6
+static_assert(MAX_SYNC_PEERS == kSyncMaxPeers, "peer cap matches the saved blob");
+static_assert(sizeof(HeartbeatPayload) <= 64, "heartbeat fits an ESP-NOW payload");
+static_assert(sizeof(ShowProposePayload) <= 64, "propose fits an ESP-NOW payload");
 
 class ESPNowSync {
 public:
@@ -134,18 +170,21 @@ public:
                  _onModeChange(nullptr), _onPattern(nullptr),
                  _onBrightness(nullptr), _onFrameRate(nullptr),
                  _onSyncTime(nullptr), _onPeerUpdate(nullptr),
-                 _autoPairEnabled(true), _timeOffset(0) {
+                 _autoPairEnabled(false), _timeOffset(0) {
     memset(_peers, 0, sizeof(_peers));
     memset(_localMac, 0, sizeof(_localMac));
     _localName[0] = '\0';
+    memset(&_show, 0, sizeof(_show));
+    _show.brightness = 128;
+    _show.fps = 50;
+    _nextEditId = 1;
+    memset(&_rtt, 0, sizeof(_rtt));
+    _mux = portMUX_INITIALIZER_UNLOCKED;
   }
 
-  // Initialize ESP-NOW (call after WiFi.mode() is set)
   bool begin(const char* deviceName) {
     strncpy(_localName, deviceName, sizeof(_localName) - 1);
     _localName[sizeof(_localName) - 1] = '\0';
-
-    // Get own MAC address
     WiFi.macAddress(_localMac);
 
     Serial.printf("[SYNC] Local MAC: %02X:%02X:%02X:%02X:%02X:%02X\n",
@@ -153,112 +192,131 @@ public:
       _localMac[3], _localMac[4], _localMac[5]);
     Serial.printf("[SYNC] Device name: %s\n", _localName);
 
-    // Initialize ESP-NOW
     if (esp_now_init() != ESP_OK) {
       Serial.println("[SYNC] ESP-NOW init failed");
       return false;
     }
 
-    // Store singleton for static callbacks
     _instance = this;
-
-    // Register callbacks
     esp_now_register_send_cb(onSendStatic);
     esp_now_register_recv_cb(onRecvStatic);
 
-    // Register broadcast peer for discovery
     esp_now_peer_info_t broadcastPeer;
     memset(&broadcastPeer, 0, sizeof(broadcastPeer));
-    memset(broadcastPeer.peer_addr, 0xFF, 6);  // Broadcast address
-    broadcastPeer.channel = 0;  // Use current channel
+    memset(broadcastPeer.peer_addr, 0xFF, 6);
+    broadcastPeer.channel = 0;
     broadcastPeer.encrypt = false;
-
     if (esp_now_add_peer(&broadcastPeer) != ESP_OK) {
       Serial.println("[SYNC] Failed to add broadcast peer");
     }
 
-    Serial.println("[SYNC] ESP-NOW initialized");
+    loadPersisted();
+    _roleWasLeader = leaderUnlocked();
+    if (_show.stateSeq > 0) {
+      _authoritative = true;
+      enqueueShowApply(_show);
+    }
+    Serial.printf("[SYNC] ESP-NOW initialized, peers=%d seq=%lu role=%s\n",
+      _peerCount, (unsigned long)_show.stateSeq, roleName());
     return true;
   }
 
-  // Main loop - call from Arduino loop()
   void loop() {
-    unsigned long now = millis();
+    if (_persistRequested) {
+      _persistRequested = false;
+      savePersisted();
+    }
 
-    // Send heartbeat every 2 seconds
-    if (now - _lastHeartbeat > 2000) {
+    bool leader = isLeader();
+    if (leader && !_roleWasLeader) {
+      _timeOffset = 0;
+      if (_onSyncTime) _onSyncTime(0);
+    }
+    _roleWasLeader = leader;
+
+    drainOut();
+    drainApply();
+
+    unsigned long now = millis();
+    if (now - _lastHeartbeat >= kSyncHeartbeatMs) {
       _lastHeartbeat = now;
       sendHeartbeat();
       checkPeerTimeouts();
     }
 
-    // Send time sync every 5 seconds (only when paired and in mirror mode)
-    if (_syncMode == SYNC_MIRROR && hasPairedPeer() && now - _lastTimeSync > 5000) {
+    if (_syncMode == SYNC_MIRROR && leader && hasOnlinePeer() &&
+        (_timeSyncSoon || now - _lastTimeSync >= kSyncTimePeriodMs)) {
+      _timeSyncSoon = false;
       _lastTimeSync = now;
+      sendTimePing();
       sendTimeSync();
     }
   }
 
-  // Set sync mode
   void setSyncMode(SyncMode mode) {
     _syncMode = mode;
     Serial.printf("[SYNC] Sync mode: %s\n", mode == SYNC_MIRROR ? "MIRROR" : "INDEPENDENT");
+    if (mode != SYNC_MIRROR) {
+      _timeOffset = 0;
+      if (_onSyncTime) _onSyncTime(0);
+    }
+    savePersisted();
   }
 
   SyncMode getSyncMode() const { return _syncMode; }
 
-  // Start pairing discovery (broadcast pair request)
   void startPairing() {
-    Serial.println("[SYNC] Broadcasting pair request...");
+    unsigned long now = millis();
+    _windowArmed = true;
+    _windowDeadline = now + kSyncPairingWindowMs;
+    Serial.println("[SYNC] Pairing window open (30 s)");
 
     PairPayload payload;
-    memcpy(payload.mac, _localMac, 6);
-    strncpy(payload.name, _localName, sizeof(payload.name) - 1);
-    payload.name[sizeof(payload.name) - 1] = '\0';
-    payload.accepted = 0;
-
-    // Broadcast pair request
+    fillPairPayload(&payload, 0);
     uint8_t broadcastAddr[6];
     memset(broadcastAddr, 0xFF, 6);
     sendMessage(broadcastAddr, MSG_PAIR_REQUEST, (uint8_t*)&payload, sizeof(payload));
   }
 
-  // Unpair all peers
   void unpairAll() {
+    uint8_t macs[MAX_SYNC_PEERS][6];
+    int n = 0;
     for (int i = 0; i < _peerCount; i++) {
       if (_peers[i].state == PEER_PAIRED) {
-        // Send unpair notification
+        memcpy(macs[n], _peers[i].mac, 6);
+        n++;
         sendMessage(_peers[i].mac, MSG_UNPAIR, nullptr, 0);
-        // Remove from ESP-NOW peer list
-        esp_now_del_peer(_peers[i].mac);
       }
     }
     _peerCount = 0;
     memset(_peers, 0, sizeof(_peers));
+    for (int i = 0; i < n; i++) esp_now_del_peer(macs[i]);
+    clearClock();
+    savePersisted();
     Serial.println("[SYNC] All peers unpaired");
   }
 
-  // Unpair a specific peer by index
   void unpairPeer(int index) {
     if (index < 0 || index >= _peerCount) return;
-    if (_peers[index].state == PEER_PAIRED) {
-      sendMessage(_peers[index].mac, MSG_UNPAIR, nullptr, 0);
-      esp_now_del_peer(_peers[index].mac);
-    }
-    // Shift remaining peers
-    for (int i = index; i < _peerCount - 1; i++) {
-      _peers[i] = _peers[i + 1];
-    }
+    uint8_t mac[6];
+    memcpy(mac, _peers[index].mac, 6);
+    bool wasPaired = _peers[index].state == PEER_PAIRED;
+    if (wasPaired) sendMessage(mac, MSG_UNPAIR, nullptr, 0);
+    for (int i = index; i < _peerCount - 1; i++) _peers[i] = _peers[i + 1];
     _peerCount--;
     memset(&_peers[_peerCount], 0, sizeof(SyncPeer));
+    if (wasPaired) esp_now_del_peer(mac);
+    if (!hasPairedSlot()) clearClock();
+    savePersisted();
     Serial.printf("[SYNC] Peer %d unpaired\n", index);
   }
 
-  // Send commands to paired peers (called when local state changes)
-  // These are the functions the main firmware calls when user changes settings
-
   void broadcastModeChange(uint8_t mode, uint8_t index) {
-    if (_syncMode != SYNC_MIRROR || !hasPairedPeer()) return;
+    editLocalShow([mode, index](SyncShowState& show) {
+      show.mode = mode;
+      show.index = index;
+    });
+    if (_syncMode != SYNC_MIRROR || !hasOnlinePeer()) return;
     ModePayload payload = { mode, index };
     broadcastToPeers(MSG_SET_MODE, (uint8_t*)&payload, sizeof(payload));
   }
@@ -267,27 +325,46 @@ public:
                         uint8_t r1, uint8_t g1, uint8_t b1,
                         uint8_t r2, uint8_t g2, uint8_t b2,
                         uint8_t speed) {
-    if (_syncMode != SYNC_MIRROR || !hasPairedPeer()) return;
+    editLocalShow([idx, type, r1, g1, b1, r2, g2, b2, speed](SyncShowState& show) {
+      show.mode = 2;
+      show.index = idx;
+      show.patternIndex = idx;
+      show.patternType = type;
+      show.r1 = r1;
+      show.g1 = g1;
+      show.b1 = b1;
+      show.r2 = r2;
+      show.g2 = g2;
+      show.b2 = b2;
+      show.speed = speed;
+      show.hasPattern = 1;
+    });
+    if (_syncMode != SYNC_MIRROR || !hasOnlinePeer()) return;
     PatternPayload payload = { idx, type, r1, g1, b1, r2, g2, b2, speed };
     broadcastToPeers(MSG_SET_PATTERN, (uint8_t*)&payload, sizeof(payload));
   }
 
   void broadcastBrightness(uint8_t brightness) {
-    if (_syncMode != SYNC_MIRROR || !hasPairedPeer()) return;
-    BrightnessPayload payload = { brightness };
+    uint8_t clamped = clampBrightness(brightness);
+    editLocalShow([clamped](SyncShowState& show) {
+      show.brightness = clamped;
+    });
+    if (_syncMode != SYNC_MIRROR || !hasOnlinePeer()) return;
+    BrightnessPayload payload = { clamped };
     broadcastToPeers(MSG_SET_BRIGHTNESS, (uint8_t*)&payload, sizeof(payload));
   }
 
   void broadcastFrameRate(uint16_t fps) {
-    if (_syncMode != SYNC_MIRROR || !hasPairedPeer()) return;
+    editLocalShow([fps](SyncShowState& show) {
+      show.fps = fps;
+    });
+    if (_syncMode != SYNC_MIRROR || !hasOnlinePeer()) return;
     FrameRatePayload payload = { fps };
     broadcastToPeers(MSG_SET_FRAMERATE, (uint8_t*)&payload, sizeof(payload));
   }
 
-  // Send command to a specific peer (for independent mode)
   void sendPeerModeChange(int peerIndex, uint8_t mode, uint8_t index) {
-    if (peerIndex < 0 || peerIndex >= _peerCount) return;
-    if (_peers[peerIndex].state != PEER_PAIRED) return;
+    if (!pairedIndex(peerIndex)) return;
     ModePayload payload = { mode, index };
     sendMessage(_peers[peerIndex].mac, MSG_SET_MODE, (uint8_t*)&payload, sizeof(payload));
   }
@@ -296,27 +373,23 @@ public:
                        uint8_t r1, uint8_t g1, uint8_t b1,
                        uint8_t r2, uint8_t g2, uint8_t b2,
                        uint8_t speed) {
-    if (peerIndex < 0 || peerIndex >= _peerCount) return;
-    if (_peers[peerIndex].state != PEER_PAIRED) return;
+    if (!pairedIndex(peerIndex)) return;
     PatternPayload payload = { idx, type, r1, g1, b1, r2, g2, b2, speed };
     sendMessage(_peers[peerIndex].mac, MSG_SET_PATTERN, (uint8_t*)&payload, sizeof(payload));
   }
 
   void sendPeerBrightness(int peerIndex, uint8_t brightness) {
-    if (peerIndex < 0 || peerIndex >= _peerCount) return;
-    if (_peers[peerIndex].state != PEER_PAIRED) return;
-    BrightnessPayload payload = { brightness };
+    if (!pairedIndex(peerIndex)) return;
+    BrightnessPayload payload = { clampBrightness(brightness) };
     sendMessage(_peers[peerIndex].mac, MSG_SET_BRIGHTNESS, (uint8_t*)&payload, sizeof(payload));
   }
 
   void sendPeerFrameRate(int peerIndex, uint16_t fps) {
-    if (peerIndex < 0 || peerIndex >= _peerCount) return;
-    if (_peers[peerIndex].state != PEER_PAIRED) return;
+    if (!pairedIndex(peerIndex)) return;
     FrameRatePayload payload = { fps };
     sendMessage(_peers[peerIndex].mac, MSG_SET_FRAMERATE, (uint8_t*)&payload, sizeof(payload));
   }
 
-  // Register callbacks for when this device receives commands from a peer
   void onModeChange(SyncModeChangeCallback cb) { _onModeChange = cb; }
   void onPattern(SyncPatternCallback cb) { _onPattern = cb; }
   void onBrightness(SyncBrightnessCallback cb) { _onBrightness = cb; }
@@ -324,8 +397,8 @@ public:
   void onSyncTime(SyncTimeCallback cb) { _onSyncTime = cb; }
   void onPeerUpdate(SyncPeerUpdateCallback cb) { _onPeerUpdate = cb; }
 
-  // Getters
   int getPeerCount() const { return _peerCount; }
+
   bool hasPairedPeer() const {
     for (int i = 0; i < _peerCount; i++) {
       if (_peers[i].state == PEER_PAIRED && _peers[i].online) return true;
@@ -339,10 +412,8 @@ public:
   }
 
   int32_t getTimeOffset() const { return _timeOffset; }
-
   void setAutoPair(bool enabled) { _autoPairEnabled = enabled; }
   bool getAutoPair() const { return _autoPairEnabled; }
-
   const uint8_t* getLocalMac() const { return _localMac; }
   const char* getLocalName() const { return _localName; }
 
@@ -351,16 +422,64 @@ public:
     _localName[sizeof(_localName) - 1] = '\0';
   }
 
-  // Set local state for heartbeat reporting
+  // Kept so older callers still compile. The canonical show is updated by
+  // the broadcast helpers and by an adopted leader heartbeat, not by this
+  // periodic copy of the sketch defaults.
   void setLocalState(uint8_t mode, uint8_t index, uint8_t brightness, uint16_t fps) {
-    _localMode = mode;
-    _localIndex = index;
-    _localBrightness = brightness;
-    _localFps = fps;
+    (void)mode;
+    (void)index;
+    (void)brightness;
+    (void)fps;
+  }
+
+  bool isLeader() const { return leaderUnlocked(); }
+
+  const char* roleName() const {
+    if (!hasPairedSlot()) return "solo";
+    return leaderUnlocked() ? "leader" : "follower";
+  }
+
+  bool sendsClock() const {
+    return _syncMode == SYNC_MIRROR && hasPairedSlot() && leaderUnlocked();
+  }
+
+  uint32_t getStateSeq() const { return _show.stateSeq; }
+  uint32_t getLastAppliedSeq() const { return _lastAppliedSeq; }
+  const SyncShowState& getShow() const { return _show; }
+
+  bool pairingWindowOpen() const {
+    return pairingWindowIsOpen(millis(), _windowDeadline, _windowArmed);
+  }
+
+  uint32_t pairingWindowRemainingMs() const {
+    return ::pairingWindowRemainingMs(millis(), _windowDeadline, _windowArmed);
   }
 
 private:
   static ESPNowSync* _instance;
+
+  enum ApplyKind : uint8_t {
+    APPLY_MODE = 1,
+    APPLY_PATTERN = 2,
+    APPLY_BRIGHTNESS = 3,
+    APPLY_FRAMERATE = 4,
+    APPLY_TIME = 5,
+    APPLY_SHOW = 6
+  };
+
+  struct ApplyEvent {
+    ApplyKind kind;
+    SyncShowState show;
+    int32_t timeOffset;
+  };
+
+  struct OutPacket {
+    uint8_t mac[6];
+    uint8_t type;
+    uint8_t len;
+    uint8_t data[64];
+    bool broadcast;
+  };
 
   SyncPeer _peers[MAX_SYNC_PEERS];
   int _peerCount;
@@ -370,16 +489,27 @@ private:
   unsigned long _lastTimeSync;
   uint8_t _localMac[6];
   char _localName[32];
-  int32_t _timeOffset;  // Offset to align with peer's millis()
+  int32_t _timeOffset;
   bool _autoPairEnabled;
+  SyncShowState _show;
+  uint32_t _nextEditId = 1;
+  uint32_t _lastAppliedSeq = 0;
+  bool _authoritative = false;
+  bool _windowArmed = false;
+  uint32_t _windowDeadline = 0;
+  bool _roleWasLeader = false;
+  bool _timeSyncSoon = false;
+  bool _persistRequested = false;
+  SyncRttAverage _rtt;
+  portMUX_TYPE _mux;
 
-  // Local state for heartbeat
-  uint8_t _localMode = 0;
-  uint8_t _localIndex = 0;
-  uint8_t _localBrightness = 128;
-  uint16_t _localFps = 50;
+  ApplyEvent _applyQ[8];
+  int _applyHead = 0;
+  int _applyCount = 0;
+  OutPacket _outQ[12];
+  int _outHead = 0;
+  int _outCount = 0;
 
-  // Callbacks
   SyncModeChangeCallback _onModeChange;
   SyncPatternCallback _onPattern;
   SyncBrightnessCallback _onBrightness;
@@ -387,25 +517,234 @@ private:
   SyncTimeCallback _onSyncTime;
   SyncPeerUpdateCallback _onPeerUpdate;
 
-  // Send a message to a specific MAC
+  bool leaderUnlocked() const {
+    for (int i = 0; i < _peerCount; i++) {
+      if (_peers[i].state != PEER_PAIRED) continue;
+      if (syncMacCompare(_peers[i].mac, _localMac) < 0) return false;
+    }
+    return true;
+  }
+
+  bool senderIsLeaderUnlocked(const uint8_t* sender) const {
+    uint8_t macs[MAX_SYNC_PEERS * 6];
+    uint8_t paired[MAX_SYNC_PEERS];
+    for (int i = 0; i < _peerCount; i++) {
+      memcpy(macs + (i * 6), _peers[i].mac, 6);
+      paired[i] = _peers[i].state == PEER_PAIRED ? 1 : 0;
+    }
+    return syncSenderIsClockLeader(sender, _localMac, macs, paired, _peerCount);
+  }
+
+  bool hasPairedSlot() const {
+    for (int i = 0; i < _peerCount; i++) {
+      if (_peers[i].state == PEER_PAIRED) return true;
+    }
+    return false;
+  }
+
+  bool hasOnlinePeer() const { return hasPairedPeer(); }
+
+  bool pairedIndex(int index) const {
+    return index >= 0 && index < _peerCount && _peers[index].state == PEER_PAIRED;
+  }
+
+  void clearClock() {
+    _timeOffset = 0;
+    if (_onSyncTime) _onSyncTime(0);
+  }
+
+  void fillPairPayload(PairPayload* payload, uint8_t accepted) {
+    memcpy(payload->mac, _localMac, 6);
+    syncCopyName(payload->name, (int)sizeof(payload->name), _localName);
+    payload->accepted = accepted;
+  }
+
+  void fillHeartbeat(HeartbeatPayload* payload, bool authoritative) {
+    memset(payload, 0, sizeof(*payload));
+    payload->version = kSyncHeartbeatVersion;
+    payload->flags = authoritative ? kSyncHeartbeatFlagAuthoritative : 0;
+    payload->mode = _show.mode;
+    payload->index = _show.index;
+    payload->brightness = clampBrightness(_show.brightness);
+    payload->fps = _show.fps;
+    payload->stateSeq = _show.stateSeq;
+    payload->patternIndex = _show.patternIndex;
+    payload->patternType = _show.patternType;
+    payload->r1 = _show.r1;
+    payload->g1 = _show.g1;
+    payload->b1 = _show.b1;
+    payload->r2 = _show.r2;
+    payload->g2 = _show.g2;
+    payload->b2 = _show.b2;
+    payload->speed = _show.speed;
+    payload->hasPattern = _show.hasPattern ? 1 : 0;
+    payload->syncMode = (uint8_t)_syncMode;
+    payload->uptimeMs = millis();
+    syncCopyName(payload->name, (int)sizeof(payload->name), _localName);
+  }
+
+  void showFromHeartbeat(const HeartbeatPayload* hb, SyncShowState* show) {
+    memset(show, 0, sizeof(*show));
+    show->mode = hb->mode;
+    show->index = hb->index;
+    show->brightness = clampBrightness(hb->brightness);
+    show->fps = hb->fps;
+    show->stateSeq = hb->stateSeq;
+    show->patternIndex = hb->patternIndex;
+    show->patternType = hb->patternType;
+    show->r1 = hb->r1;
+    show->g1 = hb->g1;
+    show->b1 = hb->b1;
+    show->r2 = hb->r2;
+    show->g2 = hb->g2;
+    show->b2 = hb->b2;
+    show->speed = hb->speed;
+    show->hasPattern = hb->hasPattern ? 1 : 0;
+  }
+
+  // The mutator runs while the show lock is held. It may only write the show.
+  template <typename Mutator>
+  void editLocalShow(Mutator mutate) {
+    HeartbeatPayload hb;
+    ShowProposePayload proposePayload;
+    bool sendHb = false;
+    bool propose = false;
+    uint8_t macs[MAX_SYNC_PEERS][6];
+    int macCount = 0;
+    portENTER_CRITICAL(&_mux);
+    mutate(_show);
+    syncClampShowBrightness(&_show);
+    _authoritative = true;
+    if (leaderUnlocked()) {
+      if (_show.stateSeq != 0xFFFFFFFFu) _show.stateSeq++;
+      sendHb = _syncMode == SYNC_MIRROR && hasPairedSlot();
+      if (sendHb) fillHeartbeat(&hb, true);
+    } else {
+      _nextEditId++;
+      if (_nextEditId == 0) _nextEditId = 1;
+      propose = _syncMode == SYNC_MIRROR && hasPairedSlot();
+      if (propose) {
+        fillPropose(&proposePayload, _nextEditId);
+        macCount = copyPairedMacs(macs);
+      }
+    }
+    portEXIT_CRITICAL(&_mux);
+    savePersisted();
+    if (sendHb) {
+      uint8_t broadcastAddr[6];
+      memset(broadcastAddr, 0xFF, 6);
+      sendMessage(broadcastAddr, MSG_HEARTBEAT, (uint8_t*)&hb, sizeof(hb));
+    } else if (propose) {
+      for (int i = 0; i < macCount; i++) {
+        enqueueOut(macs[i], MSG_SHOW_PROPOSE, (uint8_t*)&proposePayload, sizeof(proposePayload), false);
+      }
+    }
+  }
+
+  void fillPropose(ShowProposePayload* payload, uint32_t editId) {
+    memset(payload, 0, sizeof(*payload));
+    payload->editId = editId;
+    payload->mode = _show.mode;
+    payload->index = _show.index;
+    payload->brightness = _show.brightness;
+    payload->fps = _show.fps;
+    payload->patternIndex = _show.patternIndex;
+    payload->patternType = _show.patternType;
+    payload->r1 = _show.r1;
+    payload->g1 = _show.g1;
+    payload->b1 = _show.b1;
+    payload->r2 = _show.r2;
+    payload->g2 = _show.g2;
+    payload->b2 = _show.b2;
+    payload->speed = _show.speed;
+    payload->hasPattern = _show.hasPattern ? 1 : 0;
+  }
+
+  int copyPairedMacs(uint8_t macs[MAX_SYNC_PEERS][6]) {
+    int n = 0;
+    for (int i = 0; i < _peerCount && n < MAX_SYNC_PEERS; i++) {
+      if (_peers[i].state != PEER_PAIRED) continue;
+      memcpy(macs[n], _peers[i].mac, 6);
+      n++;
+    }
+    return n;
+  }
+
+  void sendPropose(uint32_t editId) {
+    ShowProposePayload payload;
+    uint8_t macs[MAX_SYNC_PEERS][6];
+    int macCount = 0;
+    portENTER_CRITICAL(&_mux);
+    fillPropose(&payload, editId);
+    macCount = copyPairedMacs(macs);
+    portEXIT_CRITICAL(&_mux);
+    for (int i = 0; i < macCount; i++) {
+      enqueueOut(macs[i], MSG_SHOW_PROPOSE, (uint8_t*)&payload, sizeof(payload), false);
+    }
+  }
+
+  // peerIdx < 0 is a direct SET from a peer. A propose passes the peer slot
+  // and its edit id, and a repeat of that id is ignored so it cannot revert
+  // a newer local edit.
+  template <typename Patch>
+  void leaderPatch(Patch patch, int peerIdx, uint32_t editId) {
+    HeartbeatPayload payload;
+    SyncShowState applied;
+    bool applyLocal = false;
+    bool share = false;
+    portENTER_CRITICAL(&_mux);
+    if (_syncMode != SYNC_MIRROR || !leaderUnlocked()) {
+      portEXIT_CRITICAL(&_mux);
+      return;
+    }
+    if (peerIdx >= 0) {
+      if (peerIdx >= _peerCount || !leaderAdoptsFollowerEdit(editId, _peers[peerIdx].lastEditId)) {
+        portEXIT_CRITICAL(&_mux);
+        return;
+      }
+      _peers[peerIdx].lastEditId = editId;
+    }
+    SyncShowState next = _show;
+    patch(next);
+    next.brightness = clampBrightness(next.brightness);
+    next.stateSeq = _show.stateSeq;
+    bool contentChanged = !syncShowContentEqual(next, _show);
+    if (contentChanged) {
+      _show = next;
+      applied = _show;
+      applyLocal = true;
+    }
+    if (contentChanged || peerIdx >= 0) {
+      if (_show.stateSeq != 0xFFFFFFFFu) _show.stateSeq++;
+      _persistRequested = true;
+      fillHeartbeat(&payload, true);
+      share = true;
+    }
+    portEXIT_CRITICAL(&_mux);
+    if (applyLocal) enqueueShowApply(applied);
+    if (share) {
+      uint8_t broadcastAddr[6];
+      memset(broadcastAddr, 0xFF, 6);
+      enqueueOut(broadcastAddr, MSG_HEARTBEAT, (uint8_t*)&payload, sizeof(payload), true);
+    }
+  }
+
   void sendMessage(const uint8_t* mac, uint8_t msgType, const uint8_t* payload, uint8_t payloadLen) {
     uint8_t buf[250];
     buf[0] = SYNC_MAGIC_0;
     buf[1] = SYNC_MAGIC_1;
     buf[2] = msgType;
     buf[3] = _seq++;
-    if (payload && payloadLen > 0) {
-      memcpy(buf + 4, payload, min((int)payloadLen, 246));
-    }
-    uint8_t totalLen = 4 + payloadLen;
-
-    esp_err_t result = esp_now_send(mac, buf, totalLen);
+    int n = payloadLen;
+    if (n < 0) n = 0;
+    if (n > 246) n = 246;
+    if (payload && n > 0) memcpy(buf + 4, payload, (size_t)n);
+    esp_err_t result = esp_now_send(mac, buf, (size_t)(4 + n));
     if (result != ESP_OK) {
       Serial.printf("[SYNC] Send failed (type 0x%02X): %d\n", msgType, result);
     }
   }
 
-  // Broadcast to all paired peers
   void broadcastToPeers(uint8_t msgType, const uint8_t* payload, uint8_t payloadLen) {
     for (int i = 0; i < _peerCount; i++) {
       if (_peers[i].state == PEER_PAIRED && _peers[i].online) {
@@ -414,99 +753,221 @@ private:
     }
   }
 
+  bool enqueueOut(const uint8_t* mac, uint8_t type, const uint8_t* payload, uint8_t len, bool broadcast) {
+    if (len > sizeof(_outQ[0].data)) return false;
+    portENTER_CRITICAL(&_mux);
+    if (_outCount >= (int)(sizeof(_outQ) / sizeof(_outQ[0]))) {
+      portEXIT_CRITICAL(&_mux);
+      Serial.println("[SYNC] Outbound queue full");
+      return false;
+    }
+    int idx = (_outHead + _outCount) % (int)(sizeof(_outQ) / sizeof(_outQ[0]));
+    OutPacket* pkt = &_outQ[idx];
+    memcpy(pkt->mac, mac, 6);
+    pkt->type = type;
+    pkt->len = len;
+    pkt->broadcast = broadcast;
+    if (len > 0 && payload) memcpy(pkt->data, payload, len);
+    _outCount++;
+    portEXIT_CRITICAL(&_mux);
+    return true;
+  }
+
+  void drainOut() {
+    for (;;) {
+      OutPacket pkt;
+      portENTER_CRITICAL(&_mux);
+      if (_outCount == 0) {
+        portEXIT_CRITICAL(&_mux);
+        break;
+      }
+      pkt = _outQ[_outHead];
+      _outHead = (_outHead + 1) % (int)(sizeof(_outQ) / sizeof(_outQ[0]));
+      _outCount--;
+      portEXIT_CRITICAL(&_mux);
+      sendMessage(pkt.mac, pkt.type, pkt.data, pkt.len);
+    }
+  }
+
+  bool enqueueApply(const ApplyEvent& ev) {
+    portENTER_CRITICAL(&_mux);
+    int cap = (int)(sizeof(_applyQ) / sizeof(_applyQ[0]));
+    if (ev.kind == APPLY_SHOW || ev.kind == APPLY_TIME) {
+      for (int n = 0; n < _applyCount; n++) {
+        int idx = (_applyHead + n) % cap;
+        if (_applyQ[idx].kind == ev.kind) {
+          _applyQ[idx] = ev;
+          portEXIT_CRITICAL(&_mux);
+          return true;
+        }
+      }
+    }
+    if (_applyCount >= cap) {
+      portEXIT_CRITICAL(&_mux);
+      return false;
+    }
+    int idx = (_applyHead + _applyCount) % cap;
+    _applyQ[idx] = ev;
+    _applyCount++;
+    portEXIT_CRITICAL(&_mux);
+    return true;
+  }
+
+  bool enqueueShowApply(const SyncShowState& show) {
+    ApplyEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.kind = APPLY_SHOW;
+    ev.show = show;
+    ev.show.brightness = clampBrightness(show.brightness);
+    return enqueueApply(ev);
+  }
+
+  void drainApply() {
+    for (;;) {
+      ApplyEvent ev;
+      portENTER_CRITICAL(&_mux);
+      if (_applyCount == 0) {
+        portEXIT_CRITICAL(&_mux);
+        break;
+      }
+      ev = _applyQ[_applyHead];
+      _applyHead = (_applyHead + 1) % (int)(sizeof(_applyQ) / sizeof(_applyQ[0]));
+      _applyCount--;
+      portEXIT_CRITICAL(&_mux);
+      dispatchApply(ev);
+    }
+  }
+
+  void dispatchApply(const ApplyEvent& ev) {
+    switch (ev.kind) {
+      case APPLY_MODE:
+        if (_onModeChange) _onModeChange(ev.show.mode, ev.show.index);
+        break;
+      case APPLY_PATTERN:
+        if (_onPattern) {
+          _onPattern(ev.show.patternIndex, ev.show.patternType,
+                     ev.show.r1, ev.show.g1, ev.show.b1,
+                     ev.show.r2, ev.show.g2, ev.show.b2, ev.show.speed);
+        }
+        break;
+      case APPLY_BRIGHTNESS:
+        if (_onBrightness) _onBrightness(ev.show.brightness);
+        break;
+      case APPLY_FRAMERATE:
+        if (_onFrameRate) _onFrameRate(ev.show.fps);
+        break;
+      case APPLY_TIME:
+        if (_onSyncTime) _onSyncTime(ev.timeOffset);
+        break;
+      case APPLY_SHOW:
+        if (ev.show.hasPattern && _onPattern) {
+          _onPattern(ev.show.patternIndex, ev.show.patternType,
+                     ev.show.r1, ev.show.g1, ev.show.b1,
+                     ev.show.r2, ev.show.g2, ev.show.b2, ev.show.speed);
+        }
+        if (_onModeChange) _onModeChange(ev.show.mode, ev.show.index);
+        if (_onBrightness) _onBrightness(ev.show.brightness);
+        if (_onFrameRate && ev.show.fps > 0) _onFrameRate(ev.show.fps);
+        break;
+      default:
+        break;
+    }
+  }
+
   void sendHeartbeat() {
     HeartbeatPayload payload;
-    payload.mode = _localMode;
-    payload.index = _localIndex;
-    payload.brightness = _localBrightness;
-    payload.fps = _localFps;
-    payload.uptimeMs = millis();
-    payload.syncMode = (uint8_t)_syncMode;
-    strncpy(payload.name, _localName, sizeof(payload.name) - 1);
-    payload.name[sizeof(payload.name) - 1] = '\0';
-
-    // Broadcast heartbeat (so unpaired devices can also discover us)
+    portENTER_CRITICAL(&_mux);
+    bool authoritative = _syncMode == SYNC_MIRROR && _show.stateSeq > 0 &&
+                         hasPairedSlot() && leaderUnlocked();
+    fillHeartbeat(&payload, authoritative);
+    portEXIT_CRITICAL(&_mux);
     uint8_t broadcastAddr[6];
     memset(broadcastAddr, 0xFF, 6);
     sendMessage(broadcastAddr, MSG_HEARTBEAT, (uint8_t*)&payload, sizeof(payload));
   }
 
+  void sendTimePing() {
+    TimePingPayload payload;
+    payload.token = millis();
+    broadcastToPeers(MSG_TIME_PING, (uint8_t*)&payload, sizeof(payload));
+  }
+
   void sendTimeSync() {
     SyncTimePayload payload;
     payload.masterMillis = millis();
+    payload.rttHalfMs = rttAverageHalfMs(&_rtt);
     broadcastToPeers(MSG_SYNC_TIME, (uint8_t*)&payload, sizeof(payload));
   }
 
   void checkPeerTimeouts() {
     unsigned long now = millis();
+    uint8_t dropMacs[MAX_SYNC_PEERS][6];
+    int dropCount = 0;
+    SyncPeer updates[MAX_SYNC_PEERS];
+    int updateCount = 0;
     for (int i = 0; i < _peerCount; i++) {
       if (_peers[i].state == PEER_PAIRED) {
         bool wasOnline = _peers[i].online;
-        _peers[i].online = (now - _peers[i].lastSeen < 10000);  // 10s timeout
+        bool heard = _peers[i].lastSeen != 0 &&
+                     (now - _peers[i].lastSeen < kSyncPeerTimeoutMs);
+        _peers[i].online = heard;
         if (wasOnline && !_peers[i].online) {
           Serial.printf("[SYNC] Peer '%s' went offline\n", _peers[i].name);
-          if (_onPeerUpdate) _onPeerUpdate(&_peers[i]);
+          updates[updateCount++] = _peers[i];
         }
       }
-      // Clean up stale discovery peers (not yet paired, older than 30s)
-      if (_peers[i].state == PEER_PAIR_SENT && now - _peers[i].lastSeen > 30000) {
-        esp_now_del_peer(_peers[i].mac);
-        for (int j = i; j < _peerCount - 1; j++) {
-          _peers[j] = _peers[j + 1];
-        }
+      if (_peers[i].state == PEER_PAIR_SENT && now - _peers[i].lastSeen > kSyncPairingWindowMs) {
+        memcpy(dropMacs[dropCount], _peers[i].mac, 6);
+        dropCount++;
+        for (int j = i; j < _peerCount - 1; j++) _peers[j] = _peers[j + 1];
         _peerCount--;
         memset(&_peers[_peerCount], 0, sizeof(SyncPeer));
-        i--;  // Recheck this index
+        i--;
       }
+    }
+    for (int i = 0; i < dropCount; i++) esp_now_del_peer(dropMacs[i]);
+    for (int i = 0; i < updateCount; i++) {
+      if (_onPeerUpdate) _onPeerUpdate(&updates[i]);
     }
   }
 
-  // Find peer by MAC
-  int findPeer(const uint8_t* mac) {
+  int findPeer(const uint8_t* mac) const {
     for (int i = 0; i < _peerCount; i++) {
       if (memcmp(_peers[i].mac, mac, 6) == 0) return i;
     }
     return -1;
   }
 
-  // Add or get a peer slot
   int addPeerSlot(const uint8_t* mac) {
     int idx = findPeer(mac);
     if (idx >= 0) return idx;
     if (_peerCount >= MAX_SYNC_PEERS) return -1;
     idx = _peerCount++;
+    memset(&_peers[idx], 0, sizeof(SyncPeer));
     memcpy(_peers[idx].mac, mac, 6);
     return idx;
   }
 
-  // Register peer with ESP-NOW
   void registerESPNowPeer(const uint8_t* mac) {
-    // Check if already registered
     if (esp_now_is_peer_exist(mac)) return;
-
     esp_now_peer_info_t peerInfo;
     memset(&peerInfo, 0, sizeof(peerInfo));
     memcpy(peerInfo.peer_addr, mac, 6);
     peerInfo.channel = 0;
     peerInfo.encrypt = false;
-
     if (esp_now_add_peer(&peerInfo) != ESP_OK) {
       Serial.println("[SYNC] Failed to register ESP-NOW peer");
     }
   }
 
-  // Handle incoming message
   void handleMessage(const uint8_t* mac, const uint8_t* data, int len) {
     if (len < 4) return;
     if (data[0] != SYNC_MAGIC_0 || data[1] != SYNC_MAGIC_1) return;
+    if (memcmp(mac, _localMac, 6) == 0) return;
 
     uint8_t msgType = data[2];
-    // uint8_t seq = data[3];  // Available for dedup if needed
     const uint8_t* payload = data + 4;
     int payloadLen = len - 4;
-
-    // Skip messages from ourselves
-    if (memcmp(mac, _localMac, 6) == 0) return;
 
     switch (msgType) {
       case MSG_PAIR_REQUEST:
@@ -533,187 +994,423 @@ private:
       case MSG_HEARTBEAT:
         handleHeartbeat(mac, payload, payloadLen);
         break;
+      case MSG_SHOW_PROPOSE:
+        handleShowPropose(mac, payload, payloadLen);
+        break;
       case MSG_SYNC_TIME:
         handleSyncTime(mac, payload, payloadLen);
         break;
+      case MSG_TIME_PING:
+        handleTimePing(mac, payload, payloadLen);
+        break;
+      case MSG_TIME_PONG:
+        handleTimePong(mac, payload, payloadLen);
+        break;
       default:
-        Serial.printf("[SYNC] Unknown message type: 0x%02X\n", msgType);
         break;
     }
   }
 
+  void rememberPeer(int idx, const char* name) {
+    syncCopyName(_peers[idx].name, (int)sizeof(_peers[idx].name), name);
+    _peers[idx].state = PEER_PAIRED;
+    _peers[idx].lastSeen = millis();
+    _peers[idx].online = true;
+  }
+
   void handlePairRequest(const uint8_t* mac, const uint8_t* payload, int len) {
     if (len < (int)sizeof(PairPayload)) return;
-    PairPayload* req = (PairPayload*)payload;
+    PairPayload req;
+    memcpy(&req, payload, sizeof(req));
+    req.name[sizeof(req.name) - 1] = '\0';
 
-    Serial.printf("[SYNC] Pair request from '%s' (%02X:%02X:%02X:%02X:%02X:%02X)\n",
-      req->name, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
-
-    if (!_autoPairEnabled) {
-      Serial.println("[SYNC] Auto-pair disabled, ignoring");
+    bool already = false;
+    int existing = findPeer(mac);
+    if (existing >= 0 && _peers[existing].state == PEER_PAIRED) already = true;
+    bool window = pairingWindowIsOpen(millis(), _windowDeadline, _windowArmed);
+    if (!acceptPairRequest(already, window, _autoPairEnabled)) {
+      Serial.printf("[SYNC] Pair request from '%s' rejected (window closed)\n", req.name);
       return;
     }
 
-    // Auto-accept: register peer and send response
     registerESPNowPeer(mac);
-
     int idx = addPeerSlot(mac);
     if (idx < 0) {
       Serial.println("[SYNC] No peer slots available");
       return;
     }
+    rememberPeer(idx, req.name);
+    _persistRequested = true;
+    _timeSyncSoon = leaderUnlocked() && _syncMode == SYNC_MIRROR;
 
-    strncpy(_peers[idx].name, req->name, sizeof(_peers[idx].name) - 1);
-    _peers[idx].name[sizeof(_peers[idx].name) - 1] = '\0';
-    _peers[idx].state = PEER_PAIRED;
-    _peers[idx].lastSeen = millis();
-    _peers[idx].online = true;
-
-    // Send pair response
     PairPayload resp;
-    memcpy(resp.mac, _localMac, 6);
-    strncpy(resp.name, _localName, sizeof(resp.name) - 1);
-    resp.name[sizeof(resp.name) - 1] = '\0';
-    resp.accepted = 1;
-    sendMessage(mac, MSG_PAIR_RESPONSE, (uint8_t*)&resp, sizeof(resp));
-
+    fillPairPayload(&resp, 1);
+    enqueueOut(mac, MSG_PAIR_RESPONSE, (uint8_t*)&resp, sizeof(resp), false);
     Serial.printf("[SYNC] Paired with '%s'\n", _peers[idx].name);
-    if (_onPeerUpdate) _onPeerUpdate(&_peers[idx]);
+    if (_onPeerUpdate) {
+      SyncPeer copy = _peers[idx];
+      _onPeerUpdate(&copy);
+    }
   }
 
   void handlePairResponse(const uint8_t* mac, const uint8_t* payload, int len) {
     if (len < (int)sizeof(PairPayload)) return;
-    PairPayload* resp = (PairPayload*)payload;
-
-    if (!resp->accepted) {
-      Serial.printf("[SYNC] Pair rejected by '%s'\n", resp->name);
+    PairPayload resp;
+    memcpy(&resp, payload, sizeof(resp));
+    resp.name[sizeof(resp.name) - 1] = '\0';
+    if (!resp.accepted) {
+      Serial.printf("[SYNC] Pair rejected by '%s'\n", resp.name);
+      return;
+    }
+    bool window = pairingWindowIsOpen(millis(), _windowDeadline, _windowArmed);
+    int existing = findPeer(mac);
+    bool already = existing >= 0 && _peers[existing].state == PEER_PAIRED;
+    if (!acceptPairRequest(already, window, _autoPairEnabled)) {
+      Serial.println("[SYNC] Pair response ignored (window closed)");
       return;
     }
 
     registerESPNowPeer(mac);
-
     int idx = addPeerSlot(mac);
     if (idx < 0) return;
-
-    strncpy(_peers[idx].name, resp->name, sizeof(_peers[idx].name) - 1);
-    _peers[idx].name[sizeof(_peers[idx].name) - 1] = '\0';
-    _peers[idx].state = PEER_PAIRED;
-    _peers[idx].lastSeen = millis();
-    _peers[idx].online = true;
-
+    rememberPeer(idx, resp.name);
+    _persistRequested = true;
+    _timeSyncSoon = leaderUnlocked() && _syncMode == SYNC_MIRROR;
     Serial.printf("[SYNC] Pair accepted by '%s'\n", _peers[idx].name);
-    if (_onPeerUpdate) _onPeerUpdate(&_peers[idx]);
+    if (_onPeerUpdate) {
+      SyncPeer copy = _peers[idx];
+      _onPeerUpdate(&copy);
+    }
   }
 
   void handleUnpair(const uint8_t* mac) {
     int idx = findPeer(mac);
     if (idx < 0) return;
-
     Serial.printf("[SYNC] Unpair from '%s'\n", _peers[idx].name);
     esp_now_del_peer(mac);
-
-    for (int i = idx; i < _peerCount - 1; i++) {
-      _peers[i] = _peers[i + 1];
-    }
+    for (int i = idx; i < _peerCount - 1; i++) _peers[i] = _peers[i + 1];
     _peerCount--;
     memset(&_peers[_peerCount], 0, sizeof(SyncPeer));
+    _persistRequested = true;
+    if (!hasPairedSlot()) {
+      _timeOffset = 0;
+      ApplyEvent ev;
+      memset(&ev, 0, sizeof(ev));
+      ev.kind = APPLY_TIME;
+      ev.timeOffset = 0;
+      enqueueApply(ev);
+    }
+  }
+
+  bool senderPaired(const uint8_t* mac, int* idxOut) {
+    int idx = findPeer(mac);
+    if (idx < 0 || _peers[idx].state != PEER_PAIRED) return false;
+    _peers[idx].lastSeen = millis();
+    _peers[idx].online = true;
+    if (idxOut) *idxOut = idx;
+    return true;
   }
 
   void handleSetMode(const uint8_t* mac, const uint8_t* payload, int len) {
-    int idx = findPeer(mac);
-    if (idx < 0 || _peers[idx].state != PEER_PAIRED) return;
+    int idx = 0;
+    if (!senderPaired(mac, &idx)) return;
     if (len < (int)sizeof(ModePayload)) return;
+    ModePayload incoming;
+    memcpy(&incoming, payload, sizeof(incoming));
+    _peers[idx].currentMode = incoming.mode;
+    _peers[idx].currentIndex = incoming.index;
 
-    ModePayload* p = (ModePayload*)payload;
-    Serial.printf("[SYNC] Mode from '%s': mode=%d index=%d\n", _peers[idx].name, p->mode, p->index);
-
-    _peers[idx].currentMode = p->mode;
-    _peers[idx].currentIndex = p->index;
-
-    if (_onModeChange) _onModeChange(p->mode, p->index);
+    if (_syncMode == SYNC_MIRROR && leaderUnlocked()) {
+      uint8_t mode = incoming.mode;
+      uint8_t index = incoming.index;
+      leaderPatch([mode, index](SyncShowState& show) {
+        show.mode = mode;
+        show.index = index;
+      }, -1, 0);
+      return;
+    }
+    ApplyEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.kind = APPLY_MODE;
+    ev.show.mode = incoming.mode;
+    ev.show.index = incoming.index;
+    enqueueApply(ev);
   }
 
   void handleSetPattern(const uint8_t* mac, const uint8_t* payload, int len) {
-    int idx = findPeer(mac);
-    if (idx < 0 || _peers[idx].state != PEER_PAIRED) return;
+    int idx = 0;
+    if (!senderPaired(mac, &idx)) return;
     if (len < (int)sizeof(PatternPayload)) return;
-
-    PatternPayload* p = (PatternPayload*)payload;
-    Serial.printf("[SYNC] Pattern from '%s': type=%d\n", _peers[idx].name, p->type);
-
-    if (_onPattern) _onPattern(p->index, p->type, p->r1, p->g1, p->b1, p->r2, p->g2, p->b2, p->speed);
+    PatternPayload incoming;
+    memcpy(&incoming, payload, sizeof(incoming));
+    if (_syncMode == SYNC_MIRROR && leaderUnlocked()) {
+      PatternPayload fields = incoming;
+      leaderPatch([fields](SyncShowState& show) {
+        show.mode = 2;
+        show.index = fields.index;
+        show.patternIndex = fields.index;
+        show.patternType = fields.type;
+        show.r1 = fields.r1;
+        show.g1 = fields.g1;
+        show.b1 = fields.b1;
+        show.r2 = fields.r2;
+        show.g2 = fields.g2;
+        show.b2 = fields.b2;
+        show.speed = fields.speed;
+        show.hasPattern = 1;
+      }, -1, 0);
+      return;
+    }
+    ApplyEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.kind = APPLY_PATTERN;
+    ev.show.patternIndex = incoming.index;
+    ev.show.patternType = incoming.type;
+    ev.show.r1 = incoming.r1;
+    ev.show.g1 = incoming.g1;
+    ev.show.b1 = incoming.b1;
+    ev.show.r2 = incoming.r2;
+    ev.show.g2 = incoming.g2;
+    ev.show.b2 = incoming.b2;
+    ev.show.speed = incoming.speed;
+    enqueueApply(ev);
   }
 
   void handleSetBrightness(const uint8_t* mac, const uint8_t* payload, int len) {
-    int idx = findPeer(mac);
-    if (idx < 0 || _peers[idx].state != PEER_PAIRED) return;
+    int idx = 0;
+    if (!senderPaired(mac, &idx)) return;
     if (len < (int)sizeof(BrightnessPayload)) return;
-
-    BrightnessPayload* p = (BrightnessPayload*)payload;
-    Serial.printf("[SYNC] Brightness from '%s': %d\n", _peers[idx].name, p->brightness);
-
-    _peers[idx].brightness = p->brightness;
-    if (_onBrightness) _onBrightness(p->brightness);
+    uint8_t brightness = clampBrightness(payload[0]);
+    _peers[idx].brightness = brightness;
+    if (_syncMode == SYNC_MIRROR && leaderUnlocked()) {
+      leaderPatch([brightness](SyncShowState& show) {
+        show.brightness = brightness;
+      }, -1, 0);
+      return;
+    }
+    ApplyEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.kind = APPLY_BRIGHTNESS;
+    ev.show.brightness = brightness;
+    enqueueApply(ev);
   }
 
   void handleSetFrameRate(const uint8_t* mac, const uint8_t* payload, int len) {
-    int idx = findPeer(mac);
-    if (idx < 0 || _peers[idx].state != PEER_PAIRED) return;
+    int idx = 0;
+    if (!senderPaired(mac, &idx)) return;
     if (len < (int)sizeof(FrameRatePayload)) return;
+    FrameRatePayload incoming;
+    memcpy(&incoming, payload, sizeof(incoming));
+    if (_syncMode == SYNC_MIRROR && leaderUnlocked()) {
+      uint16_t fps = incoming.fps;
+      leaderPatch([fps](SyncShowState& show) {
+        show.fps = fps;
+      }, -1, 0);
+      return;
+    }
+    ApplyEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.kind = APPLY_FRAMERATE;
+    ev.show.fps = incoming.fps;
+    enqueueApply(ev);
+  }
 
-    FrameRatePayload* p = (FrameRatePayload*)payload;
-    Serial.printf("[SYNC] FrameRate from '%s': %d FPS\n", _peers[idx].name, p->fps);
-
-    if (_onFrameRate) _onFrameRate(p->fps);
+  void handleShowPropose(const uint8_t* mac, const uint8_t* payload, int len) {
+    int idx = 0;
+    if (!senderPaired(mac, &idx)) return;
+    if (len < (int)sizeof(ShowProposePayload)) return;
+    if (_syncMode != SYNC_MIRROR || !leaderUnlocked()) return;
+    ShowProposePayload incoming;
+    memcpy(&incoming, payload, sizeof(incoming));
+    ShowProposePayload fields = incoming;
+    leaderPatch([fields](SyncShowState& show) {
+      show.mode = fields.mode;
+      show.index = fields.index;
+      show.brightness = fields.brightness;
+      show.fps = fields.fps;
+      show.patternIndex = fields.patternIndex;
+      show.patternType = fields.patternType;
+      show.r1 = fields.r1;
+      show.g1 = fields.g1;
+      show.b1 = fields.b1;
+      show.r2 = fields.r2;
+      show.g2 = fields.g2;
+      show.b2 = fields.b2;
+      show.speed = fields.speed;
+      show.hasPattern = fields.hasPattern ? 1 : 0;
+    }, idx, fields.editId);
   }
 
   void handleHeartbeat(const uint8_t* mac, const uint8_t* payload, int len) {
     if (len < (int)sizeof(HeartbeatPayload)) return;
-    HeartbeatPayload* hb = (HeartbeatPayload*)payload;
+    HeartbeatPayload hb;
+    memcpy(&hb, payload, sizeof(hb));
+    hb.name[sizeof(hb.name) - 1] = '\0';
+    if (hb.version != kSyncHeartbeatVersion) return;
 
     int idx = findPeer(mac);
     if (idx >= 0) {
-      // Update existing peer
       _peers[idx].lastSeen = millis();
       bool wasOffline = !_peers[idx].online;
       _peers[idx].online = true;
-      _peers[idx].currentMode = hb->mode;
-      _peers[idx].currentIndex = hb->index;
-      _peers[idx].brightness = hb->brightness;
-      strncpy(_peers[idx].name, hb->name, sizeof(_peers[idx].name) - 1);
-      _peers[idx].name[sizeof(_peers[idx].name) - 1] = '\0';
-
+      _peers[idx].currentMode = hb.mode;
+      _peers[idx].currentIndex = hb.index;
+      _peers[idx].brightness = clampBrightness(hb.brightness);
+      syncCopyName(_peers[idx].name, (int)sizeof(_peers[idx].name), hb.name);
       if (wasOffline) {
         Serial.printf("[SYNC] Peer '%s' back online\n", _peers[idx].name);
-        if (_onPeerUpdate) _onPeerUpdate(&_peers[idx]);
+        if (leaderUnlocked() && _syncMode == SYNC_MIRROR) _timeSyncSoon = true;
+        if (_onPeerUpdate) {
+          SyncPeer copy = _peers[idx];
+          _onPeerUpdate(&copy);
+        }
       }
     }
-    // If we get a heartbeat from an unknown device and auto-pair is on,
-    // we don't auto-pair from heartbeats - only from explicit pair requests.
-    // But we note the device exists for the web UI to show as "discoverable".
+
+    if (idx < 0 || _peers[idx].state != PEER_PAIRED) return;
+    if ((hb.flags & kSyncHeartbeatFlagAuthoritative) == 0) return;
+    if (_syncMode != SYNC_MIRROR) return;
+    if (!senderIsLeaderUnlocked(mac)) return;
+
+    SyncShowState incoming;
+    showFromHeartbeat(&hb, &incoming);
+    SyncShowDecision decision = SYNC_SHOW_IGNORE;
+    uint32_t resendEdit = 0;
+    uint32_t previousApplied = 0;
+    portENTER_CRITICAL(&_mux);
+    bool differs = !syncShowContentEqual(incoming, _show);
+    decision = syncDecideShowHeartbeat(
+        true, true, incoming.stateSeq, _lastAppliedSeq, differs);
+    if (decision == SYNC_SHOW_RESEND_LOCAL && _nextEditId == 0) decision = SYNC_SHOW_APPLY;
+    if (decision == SYNC_SHOW_APPLY) {
+      previousApplied = _lastAppliedSeq;
+      _show = incoming;
+      _lastAppliedSeq = incoming.stateSeq;
+      _authoritative = true;
+      _persistRequested = true;
+      incoming = _show;
+    } else if (decision == SYNC_SHOW_RESEND_LOCAL) {
+      resendEdit = _nextEditId;
+    }
+    portEXIT_CRITICAL(&_mux);
+    if (decision == SYNC_SHOW_APPLY && !enqueueShowApply(incoming)) {
+      portENTER_CRITICAL(&_mux);
+      if (_lastAppliedSeq == incoming.stateSeq && syncShowContentEqual(_show, incoming)) {
+        _lastAppliedSeq = previousApplied;
+      }
+      portEXIT_CRITICAL(&_mux);
+    } else if (decision == SYNC_SHOW_RESEND_LOCAL && resendEdit != 0) {
+      sendPropose(resendEdit);
+    }
   }
 
   void handleSyncTime(const uint8_t* mac, const uint8_t* payload, int len) {
-    int idx = findPeer(mac);
-    if (idx < 0 || _peers[idx].state != PEER_PAIRED) return;
+    int idx = 0;
+    if (!senderPaired(mac, &idx)) return;
+    if (_syncMode != SYNC_MIRROR) return;
+    if (!senderIsLeaderUnlocked(mac)) return;
     if (len < (int)sizeof(SyncTimePayload)) return;
-
-    SyncTimePayload* p = (SyncTimePayload*)payload;
-
-    // Calculate time offset: positive means peer is ahead of us
-    _timeOffset = (int32_t)p->masterMillis - (int32_t)millis();
-
-    if (_onSyncTime) _onSyncTime(_timeOffset);
+    SyncTimePayload incoming;
+    memcpy(&incoming, payload, sizeof(incoming));
+    _timeOffset = followerClockOffsetMs(incoming.masterMillis, millis(), incoming.rttHalfMs);
+    ApplyEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.kind = APPLY_TIME;
+    ev.timeOffset = _timeOffset;
+    enqueueApply(ev);
   }
 
-  // Static callbacks (ESP-NOW requires C-style function pointers)
+  void handleTimePing(const uint8_t* mac, const uint8_t* payload, int len) {
+    int idx = 0;
+    if (!senderPaired(mac, &idx)) return;
+    if (len < (int)sizeof(TimePingPayload)) return;
+    if (leaderUnlocked()) return;
+    TimePingPayload incoming;
+    memcpy(&incoming, payload, sizeof(incoming));
+    enqueueOut(mac, MSG_TIME_PONG, (uint8_t*)&incoming, sizeof(incoming), false);
+  }
+
+  void handleTimePong(const uint8_t* mac, const uint8_t* payload, int len) {
+    int idx = 0;
+    if (!senderPaired(mac, &idx)) return;
+    if (!leaderUnlocked()) return;
+    if (len < (int)sizeof(TimePingPayload)) return;
+    TimePingPayload incoming;
+    memcpy(&incoming, payload, sizeof(incoming));
+    uint32_t now = millis();
+    if (!rttSampleAcceptable(incoming.token, now)) return;
+    rttAveragePush(&_rtt, (uint16_t)(now - incoming.token));
+  }
+
+  void loadPersisted() {
+    Preferences prefs;
+    if (!prefs.begin("poi_sync", true)) return;
+    uint8_t buf[kSyncPersistSize];
+    size_t got = prefs.getBytes("blob", buf, sizeof(buf));
+    prefs.end();
+    if (got != kSyncPersistSize) return;
+
+    SyncPersistImage image;
+    if (!syncPersistUnpack(buf, got, &image)) {
+      Serial.println("[SYNC] Saved pairing ignored (bad version)");
+      return;
+    }
+    if (image.syncMode > SYNC_INDEPENDENT) image.syncMode = SYNC_MIRROR;
+    _syncMode = (SyncMode)image.syncMode;
+    _show = image.show;
+    _show.stateSeq = image.stateSeq;
+    _show.brightness = clampBrightness(_show.brightness);
+    _nextEditId = image.nextEditId == 0 ? 1 : image.nextEditId;
+    _peerCount = 0;
+    memset(_peers, 0, sizeof(_peers));
+    for (uint8_t i = 0; i < image.peerCount && i < MAX_SYNC_PEERS; i++) {
+      int idx = addPeerSlot(image.peers[i].mac);
+      if (idx < 0) break;
+      rememberPeer(idx, image.peers[i].name);
+      _peers[idx].online = false;
+      _peers[idx].lastSeen = 0;
+      registerESPNowPeer(image.peers[i].mac);
+    }
+    Serial.printf("[SYNC] Restored %d paired peer(s), seq %lu\n",
+      _peerCount, (unsigned long)_show.stateSeq);
+  }
+
+  void savePersisted() {
+    SyncPersistImage image;
+    memset(&image, 0, sizeof(image));
+    portENTER_CRITICAL(&_mux);
+    image.syncMode = (uint8_t)_syncMode;
+    image.stateSeq = _show.stateSeq;
+    image.nextEditId = _nextEditId;
+    image.show = _show;
+    for (int i = 0; i < _peerCount && image.peerCount < kSyncMaxPeers; i++) {
+      if (_peers[i].state != PEER_PAIRED) continue;
+      SyncPersistPeer* peer = &image.peers[image.peerCount];
+      memcpy(peer->mac, _peers[i].mac, 6);
+      syncCopyName(peer->name, kSyncPeerNameLen, _peers[i].name);
+      image.peerCount++;
+    }
+    portEXIT_CRITICAL(&_mux);
+    image.show.brightness = clampBrightness(image.show.brightness);
+    uint8_t buf[kSyncPersistSize];
+    if (!syncPersistPack(buf, sizeof(buf), image)) return;
+    Preferences prefs;
+    if (!prefs.begin("poi_sync", false)) {
+      Serial.println("[SYNC] Preferences open failed");
+      return;
+    }
+    prefs.putBytes("blob", buf, sizeof(buf));
+    prefs.end();
+  }
+
   static void onSendStatic(const uint8_t* mac_addr, esp_now_send_status_t status) {
-    // Could log delivery failures here if needed
+    (void)mac_addr;
+    (void)status;
   }
 
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 0, 0)
   static void onRecvStatic(const esp_now_recv_info_t* info, const uint8_t* data, int len) {
-    if (_instance) _instance->handleMessage(info->src_addr, data, len);
+    if (_instance && info) _instance->handleMessage(info->src_addr, data, len);
   }
 #else
   static void onRecvStatic(const uint8_t* mac_addr, const uint8_t* data, int len) {
@@ -722,7 +1419,6 @@ private:
 #endif
 };
 
-// Singleton instance pointer (defined in .cpp or at bottom of include)
 ESPNowSync* ESPNowSync::_instance = nullptr;
 
-#endif // ESPNOW_SYNC_H
+#endif

@@ -572,16 +572,32 @@ Behavior and its limits are in [POI_PAIRING.md](POI_PAIRING.md). The HTTP surfac
   "localName": "POV Poi EE:FF",
   "localMac": "AA:BB:CC:DD:EE:FF",
   "hasPairedPeer": false,
-  "autoPair": true,
+  "autoPair": false,
+  "role": "solo",
+  "isLeader": true,
+  "sendsClock": false,
+  "stateSeq": 0,
+  "lastAppliedSeq": 0,
+  "pairingWindowMs": 30000,
+  "pairingWindowOpen": false,
+  "pairingWindowRemainingMs": 0,
+  "showMode": 0,
+  "showIndex": 0,
+  "showBrightness": 128,
+  "showFps": 50,
   "peers": []
 }
 ```
 
-`syncMode` is `"mirror"` or `"independent"`. `hasPairedPeer` is true only when a peer is both paired and online (seen within 10 s). `autoPair` is the in-RAM flag; nothing in the sketch turns it off, and this API cannot set it. Each peer has `name`, `mac`, `state` (0 none, 1 discovering, 2 pair-sent, 3 paired — only 3 is assigned by the pairer), `online`, `mode`, `index`, `brightness`.
+`syncMode` is `"mirror"` or `"independent"`. `hasPairedPeer` is true only when a peer is both paired and online (a heartbeat within 10 s). `autoPair` defaults to false. `role` is `solo` (no saved peer), `leader` (lowest MAC), or `follower`. `sendsClock` is true only for the leader in mirror mode with a saved peer. `stateSeq` is the leader's show sequence. `lastAppliedSeq` is the last leader sequence this poi applied (0 after boot until a heartbeat arrives). `showBrightness` is at most 199.
+
+These fields are the future sync-screen controls. The page is not built in this firmware. See [POI_PAIRING.md](POI_PAIRING.md).
+
+Each peer has `name`, `mac`, `state` (0 none, 1 discovering, 2 pair-sent, 3 paired — only 3 is assigned by the pairer), `online`, `mode`, `index`, `brightness`.
 
 ### POST `/api/multipoi/pair`
 
-No body. Broadcasts a pair request. **200** `{"status":"ok","message":"Pair request broadcast"}`. The response does not mean a peer answered.
+No body. Opens a 30 second pairing window and broadcasts a pair request. **200** `{"status":"ok","message":"Pairing window open","windowMs":30000}`. The other poi accepts a new MAC only while its window is also open. The response does not mean a peer answered.
 
 ### POST `/api/multipoi/unpair`
 
@@ -591,7 +607,7 @@ Optional `{"index": 0}` unpairs that peer and returns `{"status":"ok"}`. No body
 
 `{"mode": "mirror"}` or `{"mode": "independent"}`. Numeric `0` and `1` are also accepted. Missing body: **400** `{"error":"No data"}`. Missing mode: **400** `{"error":"Missing mode"}`. Anything else: **400** `{"error":"Invalid mode (use mirror or independent)"}`.
 
-Success: `{"status":"ok","syncMode":"mirror"}`. The mode is RAM-only.
+Success: `{"status":"ok","syncMode":"mirror"}`. The mode is saved in ESP32 Preferences. Independent mode clears the Teensy clock offset.
 
 ### POST `/api/multipoi/peercmd`
 

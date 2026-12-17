@@ -44,6 +44,7 @@ Current issue tracker aligned to the present repository structure.
 - 2026-12-12: FIX-012 — Image uploads scale to 32 rows before the Teensy, and receiveImage() refuses a frame that does not fit the 400×32 array. BUG-012.
 - 2026-12-13: FIX-013 — Uploads and POV1 files place the bottom row on LED 0. Height stays 32 unless the width cap shrinks it. Teensy auto-saves still load. ADR-021. BUG-013.
 - 2026-12-13: FIX-014 — Colour strobe tiles hold a whole number of palette cycles (60×32, 12 flashes, for the complementary and triadic images). BUG-014.
+- 2026-12-17: FEATURE — ESP-NOW pairing is saved, a new peer needs a 30 s window on both poi, and the lowest MAC rebroadcasts the show about once a second and is the only clock leader. ADR-022. BUG-015.
 
 ---
 
@@ -69,7 +70,7 @@ Current issue tracker aligned to the present repository structure.
 - 🐛 BLE `CC_SET_PATTERN` (`0x04`) is forwarded as Teensy `0x03` with the payload unchanged, so a type-first body is one field early (`slot` gets the type byte). Not fixed in this docs pass.
 - 🐛 `CC_SET_PATTERN_ALL` sends pattern index `0xFF`. The Teensy clears the LEDs. Auto-cycle is not implemented.
 - 🐛 `POST /api/sync/push` acknowledges JSON and does not apply it. `POST /api/sync/execute` still reports `settingsUpdated: true`.
-- 🐛 ESP-NOW pairing is RAM-only. Mirror mode does not copy images or sequences. Incoming commands are applied even in independent mode.
+- 🐛 Mirror mode does not copy images or sequences. Independent mode still applies paired `MSG_SET_*` (that is `peercmd`). Show heartbeats and the clock are ignored in independent mode.
 - 🐛 Image slots 128–199 exist in the Teensy array and are not reachable from the ESP32 API or from sequence playback.
 
 ---

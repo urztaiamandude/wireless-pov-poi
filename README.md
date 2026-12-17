@@ -143,8 +143,8 @@ python3 -m pytest test_*.py -v
 
 ## What is already in the firmware
 
-Images, patterns 0–18 (including music-reactive 11–15 when a mic is fitted), sequences, brightness, frame rate, SD image and pattern files, BLE, a REST API, live frames, and multi-poi sync code. The Teensy PSRAM array is 200 images. The ESP32 API and sequence playback only reach slots 0–127. Sync is experimental until it is tried on two real poi: ESP-NOW pairing is not saved across reboot, mirror mode does not copy images, and the older HTTP sync route does not apply what it receives. OTA updates are not implemented. Battery monitoring reads the INA219, warns with a brightness cap, and can latch the D24V50F5 off through its EN pin. Image column timing can follow a GY-521 gyro so a bitmap keeps a constant angular width; with no gyro, or below the minimum spin rate, columns stay on the fixed frame delay.
+Images, patterns 0–18 (including music-reactive 11–15 when a mic is fitted), sequences, brightness, frame rate, SD image and pattern files, BLE, a REST API, live frames, and multi-poi sync code. The Teensy PSRAM array is 200 images. The ESP32 API and sequence playback only reach slots 0–127. Sync is experimental until it is tried on two real poi. ESP-NOW pairing is saved across reboot, a new peer needs a 30 second pairing window on both poi, and the lowest MAC rebroadcasts the show about once a second and is the only clock leader. Mirror mode still does not copy images, and the older HTTP sync route does not apply what it receives. OTA updates are not implemented. Battery monitoring reads the INA219, warns with a brightness cap, and can latch the D24V50F5 off through its EN pin. Image column timing can follow a GY-521 gyro so a bitmap keeps a constant angular width; with no gyro, or below the minimum spin rate, columns stay on the fixed frame delay.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE). Reference projects, and what this tree takes from each, are in [CREDITS.md](CREDITS.md).

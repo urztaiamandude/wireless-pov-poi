@@ -1,0 +1,176 @@
+#include <unity.h>
+
+#include "sync_logic.h"
+
+static void macSet(uint8_t out[6], uint8_t a0) {
+  out[0] = a0;
+  out[1] = 0x11;
+  out[2] = 0x22;
+  out[3] = 0x33;
+  out[4] = 0x44;
+  out[5] = 0x55;
+}
+
+void testHeartbeatIsAboutOneSecond() {
+  TEST_ASSERT_EQUAL_UINT32(1000, kSyncHeartbeatMs);
+  TEST_ASSERT_EQUAL_UINT32(30000, kSyncPairingWindowMs);
+  TEST_ASSERT_EQUAL_UINT8(199, MAX_BRIGHTNESS);
+}
+
+void testLowestMacIsLeader() {
+  uint8_t self[6];
+  uint8_t peers[12];
+  uint8_t paired[2];
+  macSet(self, 0x20);
+  macSet(peers, 0x10);
+  macSet(peers + 6, 0x30);
+  paired[0] = 1;
+  paired[1] = 1;
+  TEST_ASSERT_FALSE(syncSelfIsLeader(self, peers, paired, 2));
+  TEST_ASSERT_TRUE(syncSenderIsClockLeader(peers, self, peers, paired, 2));
+  TEST_ASSERT_FALSE(syncSenderIsClockLeader(peers + 6, self, peers, paired, 2));
+
+  paired[0] = 0;
+  TEST_ASSERT_TRUE(syncSelfIsLeader(self, peers, paired, 2));
+  TEST_ASSERT_TRUE(syncSelfIsLeader(self, peers, paired, 0));
+}
+
+void testPairingWindowRejectsStrangers() {
+  TEST_ASSERT_FALSE(pairingWindowIsOpen(1000, 0, false));
+  TEST_ASSERT_TRUE(pairingWindowIsOpen(1000, 1000 + kSyncPairingWindowMs, true));
+  TEST_ASSERT_EQUAL_UINT32(500, pairingWindowRemainingMs(1000, 1500, true));
+  TEST_ASSERT_FALSE(pairingWindowIsOpen(1500, 1500, true));
+  TEST_ASSERT_EQUAL_UINT32(0, pairingWindowRemainingMs(1500, 1500, true));
+
+  TEST_ASSERT_FALSE(acceptPairRequest(false, false, false));
+  TEST_ASSERT_TRUE(acceptPairRequest(false, true, false));
+  TEST_ASSERT_TRUE(acceptPairRequest(true, false, false));
+  TEST_ASSERT_TRUE(acceptPairRequest(false, false, true));
+}
+
+void testShowHeartbeatCatchUp() {
+  TEST_ASSERT_EQUAL_INT(SYNC_SHOW_IGNORE,
+                        syncDecideShowHeartbeat(true, true, 0, 0, true));
+  TEST_ASSERT_EQUAL_INT(SYNC_SHOW_IGNORE,
+                        syncDecideShowHeartbeat(false, true, 4, 0, true));
+  TEST_ASSERT_EQUAL_INT(SYNC_SHOW_IGNORE,
+                        syncDecideShowHeartbeat(true, false, 4, 0, true));
+  TEST_ASSERT_EQUAL_INT(SYNC_SHOW_APPLY,
+                        syncDecideShowHeartbeat(true, true, 4, 0, true));
+  TEST_ASSERT_EQUAL_INT(SYNC_SHOW_APPLY,
+                        syncDecideShowHeartbeat(true, true, 5, 4, false));
+  TEST_ASSERT_EQUAL_INT(SYNC_SHOW_IGNORE,
+                        syncDecideShowHeartbeat(true, true, 4, 4, false));
+  TEST_ASSERT_EQUAL_INT(SYNC_SHOW_RESEND_LOCAL,
+                        syncDecideShowHeartbeat(true, true, 4, 4, true));
+  TEST_ASSERT_EQUAL_INT(SYNC_SHOW_IGNORE,
+                        syncDecideShowHeartbeat(true, true, 3, 4, true));
+}
+
+void testFollowerEditAdoptedOnce() {
+  TEST_ASSERT_FALSE(leaderAdoptsFollowerEdit(0, 0));
+  TEST_ASSERT_TRUE(leaderAdoptsFollowerEdit(1, 0));
+  TEST_ASSERT_FALSE(leaderAdoptsFollowerEdit(1, 1));
+  TEST_ASSERT_TRUE(leaderAdoptsFollowerEdit(2, 1));
+}
+
+void testClockOffsetUsesOneLeaderAndRtt() {
+  TEST_ASSERT_EQUAL_INT32(1002, followerClockOffsetMs(10000, 9000, 2));
+  TEST_ASSERT_EQUAL_INT32(-998, followerClockOffsetMs(9000, 10000, 2));
+  TEST_ASSERT_TRUE(rttSampleAcceptable(1000, 1000 + kSyncMaxRttMs));
+  TEST_ASSERT_FALSE(rttSampleAcceptable(1000, 1001 + kSyncMaxRttMs));
+
+  SyncRttAverage avg;
+  memset(&avg, 0, sizeof(avg));
+  TEST_ASSERT_EQUAL_UINT16(0, rttAverageHalfMs(&avg));
+  rttAveragePush(&avg, 10);
+  rttAveragePush(&avg, 20);
+  rttAveragePush(&avg, 30);
+  TEST_ASSERT_EQUAL_UINT16(10, rttAverageHalfMs(&avg));
+  rttAveragePush(&avg, 4);
+  TEST_ASSERT_EQUAL_UINT8(3, avg.count);
+  TEST_ASSERT_EQUAL_UINT16(9, rttAverageHalfMs(&avg));
+}
+
+void testShowBrightnessStaysAt199() {
+  SyncShowState show;
+  memset(&show, 0, sizeof(show));
+  show.brightness = 200;
+  syncClampShowBrightness(&show);
+  TEST_ASSERT_EQUAL_UINT8(199, show.brightness);
+  show.brightness = 199;
+  syncClampShowBrightness(&show);
+  TEST_ASSERT_EQUAL_UINT8(199, show.brightness);
+  show.brightness = 0;
+  syncClampShowBrightness(&show);
+  TEST_ASSERT_EQUAL_UINT8(0, show.brightness);
+}
+
+void testPersistRoundTrip() {
+  SyncPersistImage image;
+  memset(&image, 0, sizeof(image));
+  image.syncMode = 1;
+  image.peerCount = 1;
+  image.stateSeq = 0x01020304;
+  image.nextEditId = 7;
+  image.show.mode = 2;
+  image.show.index = 9;
+  image.show.brightness = 250;
+  image.show.fps = 1000;
+  image.show.patternIndex = 4;
+  image.show.patternType = 3;
+  image.show.r1 = 1;
+  image.show.g1 = 2;
+  image.show.b1 = 3;
+  image.show.r2 = 4;
+  image.show.g2 = 5;
+  image.show.b2 = 6;
+  image.show.speed = 40;
+  image.show.hasPattern = 1;
+  image.peers[0].mac[0] = 0xAA;
+  image.peers[0].mac[5] = 0x11;
+  syncCopyName(image.peers[0].name, kSyncPeerNameLen, "left-poi");
+
+  uint8_t buf[kSyncPersistSize];
+  TEST_ASSERT_TRUE(syncPersistPack(buf, sizeof(buf), image));
+  TEST_ASSERT_EQUAL_UINT8(kSyncPersistMagic, buf[0]);
+  TEST_ASSERT_EQUAL_UINT8(kSyncPersistVersion, buf[1]);
+  TEST_ASSERT_EQUAL_UINT8(199, buf[14]);
+
+  SyncPersistImage out;
+  TEST_ASSERT_TRUE(syncPersistUnpack(buf, sizeof(buf), &out));
+  TEST_ASSERT_EQUAL_UINT8(1, out.syncMode);
+  TEST_ASSERT_EQUAL_UINT8(1, out.peerCount);
+  TEST_ASSERT_EQUAL_UINT32(0x01020304, out.stateSeq);
+  TEST_ASSERT_EQUAL_UINT32(7, out.nextEditId);
+  TEST_ASSERT_EQUAL_UINT8(2, out.show.mode);
+  TEST_ASSERT_EQUAL_UINT8(9, out.show.index);
+  TEST_ASSERT_EQUAL_UINT8(199, out.show.brightness);
+  TEST_ASSERT_EQUAL_UINT16(1000, out.show.fps);
+  TEST_ASSERT_EQUAL_UINT8(1, out.show.hasPattern);
+  TEST_ASSERT_EQUAL_UINT8(6, out.show.b2);
+  TEST_ASSERT_EQUAL_UINT8(0xAA, out.peers[0].mac[0]);
+  TEST_ASSERT_EQUAL_UINT8(0x11, out.peers[0].mac[5]);
+  TEST_ASSERT_EQUAL_STRING("left-poi", out.peers[0].name);
+
+  buf[1] = 99;
+  TEST_ASSERT_FALSE(syncPersistUnpack(buf, sizeof(buf), &out));
+  TEST_ASSERT_FALSE(syncPersistUnpack(buf, 10, &out));
+  image.peerCount = 7;
+  TEST_ASSERT_FALSE(syncPersistPack(buf, sizeof(buf), image));
+}
+
+int main(int argc, char** argv) {
+  (void)argc;
+  (void)argv;
+  UNITY_BEGIN();
+  RUN_TEST(testHeartbeatIsAboutOneSecond);
+  RUN_TEST(testLowestMacIsLeader);
+  RUN_TEST(testPairingWindowRejectsStrangers);
+  RUN_TEST(testShowHeartbeatCatchUp);
+  RUN_TEST(testFollowerEditAdoptedOnce);
+  RUN_TEST(testClockOffsetUsesOneLeaderAndRtt);
+  RUN_TEST(testShowBrightnessStaysAt199);
+  RUN_TEST(testPersistRoundTrip);
+  return UNITY_END();
+}

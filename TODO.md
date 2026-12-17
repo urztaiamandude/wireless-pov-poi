@@ -85,11 +85,11 @@ No `/api/ota/esp32` or `/api/ota/teensy` handler. The React OTA screen was remov
 
 ### Multi-poi sync
 
-ESP-NOW pairing, sync mode, and auto-pair are RAM-only. Nothing is tried on two poi yet. Detail is in [docs/POI_PAIRING.md](docs/POI_PAIRING.md).
+ESP-NOW pairing and sync mode are saved. The lowest MAC is the leader. Nothing is tried on two poi yet. Detail is in [docs/POI_PAIRING.md](docs/POI_PAIRING.md).
 
-- [ ] Persist pairing across reboot.
+- [x] Persist pairing across reboot.
 - [ ] In mirror mode, copy images (and sequences), not only mode, pattern, brightness, frame rate, and the time sync.
-- [ ] In independent mode, ignore incoming `MSG_SET_*` / time-sync from the other poi. Today a paired sender is applied either way.
+- [ ] In independent mode, ignore incoming `MSG_SET_*` from the other poi. Time sync and the show heartbeat are already ignored there. `peercmd` still uses `MSG_SET_*`, so those unicasts are applied.
 - [ ] Replace or remove the legacy HTTP routes. `POST /api/sync/push` acks and does not apply the body. `POST /api/sync/execute` reports `settingsUpdated: true` even when nothing was sent.
 - [ ] Run the ESP-NOW path on two real poi before treating sync as more than experimental.
 
