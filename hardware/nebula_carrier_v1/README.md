@@ -2,7 +2,7 @@
 
 **Status:** planned first prototype after breadboard debugging (Jordan, Dec 16, 2026). The breadboard build in [docs/BREADBOARD_WIRING.md](../../docs/BREADBOARD_WIRING.md) stays the wiring for the breadboard stage. Pair-level parts and the carrier notes are in [docs/HARDWARE_BOM.md](../../docs/HARDWARE_BOM.md) and [docs/WIRING.md](../../docs/WIRING.md).
 
-> **Firmware note:** the Teensy firmware has a compile-time board mode for the cutoff on pin 2. Build this board with `pio run -e teensy41_carrier` (`POI_BOARD_CARRIER_V1`): pin 2 is an output driven LOW at boot, and at cutoff it goes HIGH to latch the buck off. The default build, `pio run -e teensy41`, is breadboard mode: pin 2 starts high-Z and is driven LOW at cutoff. A default breadboard build on this board never cuts the buck off, because the latch needs pin 2 HIGH. Do not flash the carrier build on a breadboard wired pin 2 straight to EN, where driving pin 2 HIGH would put 3.3 V on a node pulled up to pack voltage.
+> **Firmware note:** the Teensy firmware has a compile-time board mode for the cutoff on pin 2. Build this board with `pio run -e teensy41_carrier` (`POI_BOARD_CARRIER_V1`) when the strips are APA102, or `pio run -e teensy41_sk9822_carrier` when they are SK9822. Pin 2 is an output driven LOW at boot, and at cutoff it goes HIGH to latch the buck off. The breadboard builds, `pio run -e teensy41` and `pio run -e teensy41_sk9822`, start pin 2 high-Z and drive it LOW at cutoff. A breadboard build on this board never cuts the buck off, because the latch needs pin 2 HIGH. Do not flash a carrier build on a breadboard wired pin 2 straight to EN, where driving pin 2 HIGH would put 3.3 V on a node pulled up to pack voltage.
 
 A 50 x 90 mm two-layer board that holds one poi's electronics: the Teensy 4.1 and ESP32-S3-DevKitC-1 plug into female headers, and the buffer, INA219 battery monitor, I2C pull-ups, EN latch and GY-521 gyro are soldered to it. The buck regulator, XT60, switch and LED strips connect by wire.
 
@@ -39,7 +39,7 @@ Strip power: 18 AWG from the buck VOUT/GND terminals to each strip, with a 1000 
 
 ## Firmware change for the on-board latch
 
-Same as latch board v1, and what the `teensy41_carrier` build does. Pin 2 starts as an output driven LOW and goes HIGH to latch the buck off. Never drive it HIGH in the self-test. After a cutoff, switch the pack off for about 5 s to reset.
+Same as latch board v1, and what `teensy41_carrier` (APA102) and `teensy41_sk9822_carrier` (SK9822) do. Pin 2 starts as an output driven LOW and goes HIGH to latch the buck off. Never drive it HIGH in the self-test. After a cutoff, switch the pack off for about 5 s to reset.
 
 ## Build order
 

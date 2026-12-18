@@ -33,7 +33,7 @@ This is the rebuild Jordan is building. Treat it as current even where an older 
 - Teensy 4.1 with two 8 MB PSRAM chips soldered on. The sketch halts if PSRAM is missing.
 - ESP32-S3 DevKitC-1 N16R8 (16 MB flash, 8 MB PSRAM). WiFi/BLE and the web UI only. It does not drive the LEDs.
 - UART, 115200: Teensy RX1 pin 0 and TX1 pin 1 ↔ ESP32 GPIO16 (RX) and GPIO17 (TX). This is the only link between the two chips, including SD access.
-- Two APA102 strips, 144 LEDs/m, 5050, 32 LEDs each, mounted back to back. They share Teensy pin 11 (data) and pin 13 (clock), so both show the same 32 frames. `NUM_LEDS` stays 32. The back side is a horizontal mirror, so text reads backwards there; a second data pin would be required to fix that. Keep the split off the shared clock and data lines short. Uncapped full white is 64 × 60 mA, about 3.84 A, before the boards. `MAX_BRIGHTNESS` is 199, so that case is 2996 mA. `LED_MAX_CURRENT_MA` is 3000. FastLED is given half of that (`FASTLED_BUDGET_MILLIAMPS`, 1500) because it only counts the 32 frames it clocks.
+- Two clocked strips, 144 LEDs/m, 5050, 32 LEDs each, mounted back to back. They share Teensy pin 11 (data) and pin 13 (clock), so both show the same 32 frames. `NUM_LEDS` stays 32. The back side is a horizontal mirror, so text reads backwards there; a second data pin would be required to fix that. Keep the split off the shared clock and data lines short. Uncapped full white is 64 × 60 mA, about 3.84 A, before the boards. `MAX_BRIGHTNESS` is 199, so that case is 2996 mA. `LED_MAX_CURRENT_MA` is 3000. FastLED is given half of that (`FASTLED_BUDGET_MILLIAMPS`, 1500) because it only counts the 32 frames it clocks. The default chipset is APA102 (`pio run -e teensy41`). SK9822 is `POI_LED_SK9822` in `firmware/teensy_firmware/LedChipset.h`: `pio run -e teensy41_sk9822` on the breadboard, `pio run -e teensy41_sk9822_carrier` on the carrier. Same pins, same 60 mA model, same cap of 199. APA102's FastLED clock stays the template default (6 MHz). SK9822 passes 12 MHz. Defining `POI_LED_APA102` and `POI_LED_SK9822` together is an `#error`. Do not hand-edit `LED_TYPE` in the sketch to switch strips.
 - Level shift: one SN74AHCT125 quad buffer per poi (14-pin DIP or SOIC, VCC = 5 V). It replaces the two SN74AHCT1G125 single-gate buffers, which are unavailable. Breadboard stage: two of its four channels, data (Teensy pin 11) and clock (pin 13), each output split to both strips; the other two tied off. Carrier v1 (planned first prototype after breadboard debugging): all four channels, strip A data 1A/1Y, strip A clock 2A/2Y, strip B data 3A/3Y, strip B clock 4A/4Y, all four OE to GND. Pinouts: [docs/HARDWARE_BOM.md](docs/HARDWARE_BOM.md).
 - Carrier board: [hardware/nebula_carrier_v1/](hardware/nebula_carrier_v1/README.md) is the planned first prototype after breadboard debugging. The breadboard docs stay valid for the breadboard stage. On the carrier, Teensy pin 2 drives an on-board EN latch that turns the D24V50F5 off when pin 2 goes HIGH, and the latch resets when the pack is switched off for about 5 s. The firmware picks the pin 2 behavior at compile time: breadboard mode (`POI_BOARD_BREADBOARD`, the default, built by `pio run -e teensy41`) and carrier mode (`POI_BOARD_CARRIER_V1`, built by `pio run -e teensy41_carrier`). Carrier mode drives pin 2 LOW at boot and HIGH at cutoff. Defining both is an `#error`. Do not flash the carrier build on a breadboard wired pin 2 straight to EN, because driving pin 2 HIGH there is unsafe.
 - Sacrificial LED count default is 0, and it stays configurable. The MOSFET-plus-sacrificial-LED chain is an alternative, not the default build.
@@ -82,7 +82,7 @@ After a bug fix or a hardware decision, add the bug or ADR entry and a line in `
 
 - Docs land in the same PR as the code or hardware change. The README is part of that, not a follow-up.
 - Both PlatformIO builds compile when firmware or build config changes:
-  - Teensy, from the repo root: `pio run -e teensy41`. The root `platformio.ini` is the Teensy project (`src_dir = firmware/teensy_firmware`).
+  - Teensy, from the repo root: `pio run -e teensy41` (APA102, breadboard). Also build `teensy41_carrier`, `teensy41_sk9822`, and `teensy41_sk9822_carrier` when the change touches the chipset flag, the board flag, or a shared Teensy source those envs compile. The root `platformio.ini` is the Teensy project (`src_dir = firmware/teensy_firmware`). Native checks: `pio test -e native` and `pio test -e native_sk9822`.
   - ESP32-S3, only from `firmware/esp32_firmware`: `pio run -e esp32s3`. That `platformio.ini` pins `platform = espressif32@6.9.0` (Arduino-ESP32 2.0.17) and `memory_type = qio_opi`. Do not bump the pin without a successful compile of this sketch. An unpinned install resolves to 8.x and does not compile. The board JSON name still prints "DevKitC-1-N8, No PSRAM"; the image is the 16 MB OPI build.
 - A protocol change updates `docs/PROTOCOLS.md` and both sides of the link: the Teensy parser and the ESP32 sender, plus `firmware/esp32_firmware/webui/` when the React app sends that command. The on-device page in the ESP32 sketch uses the same REST API.
 
@@ -112,7 +112,7 @@ Do not add a second document for a topic that already has a page. Edit that page
 ## Known gotchas
 
 - The Teensy sketch halts when the PSRAM chips are not soldered on. There is no supported 10-image fallback on this board.
-- `COLOR_ORDER` is `BGR`. On first power-up, check it against a known red. Many APA102 strips are `BRG`.
+- `COLOR_ORDER` is `BGR`. On first power-up, check it against a known red. Many APA102 and SK9822 strips are `BRG`.
 - A Teensy with EEPROM magic `0xA5` at address 0, or an ESP32 that already saved `hw_sacLeds`, keeps that saved sacrificial count. The compile-time default does not erase that store.
 - The INA219 warning caps brightness and blinks. In the default breadboard mode, the cutoff drives Teensy pin 2 low into the D24V50F5 EN pin and latches until a power cycle. Pin 2 stays high-Z (`INPUT_DISABLE`) at boot so the regulator's 100 kΩ pull-up to VIN holds EN on. In carrier mode (`teensy41_carrier`), pin 2 starts as an output LOW and the cutoff drives it HIGH into the carrier's EN latch. Do not add a pull-down on EN, and do not drive the pin high: EN sits at pack voltage. There is no BMS. A 0.1 Ω shunt is assumed; a different shunt makes the current reading wrong. A reading under 6 V does not warn and does not shut the buck off.
 - A missing GY-521, or a spin under the saved minimum rate, leaves column timing on `frameDelay`. Speed-sync settings persist at EEPROM address 32 (magic `0xC6`). A `0xC5` degrees-per-image record is ignored. The record is separate from the battery record at 16. The spin axis is `GYRO_SPIN_AXIS` in `SpinSensor.h`, not a runtime field. LED pitch is `GYRO_LED_PITCH_MM` (144 LEDs/m, 1000/144 mm). ±2000 deg/s is the full scale.
@@ -126,7 +126,11 @@ Build and test commands that work in the cloud environment, with no hardware att
 
 | What | Command |
 |---|---|
-| Teensy firmware | `pio run -e teensy41` from the repo root |
+| Teensy firmware (APA102, breadboard) | `pio run -e teensy41` from the repo root |
+| Teensy firmware (APA102, carrier) | `pio run -e teensy41_carrier` |
+| Teensy firmware (SK9822, breadboard) | `pio run -e teensy41_sk9822` |
+| Teensy firmware (SK9822, carrier) | `pio run -e teensy41_sk9822_carrier` |
+| Teensy native tests | `pio test -e native` and `pio test -e native_sk9822` |
 | ESP32-S3 firmware | `cd firmware/esp32_firmware && pio run -e esp32s3` |
 | Web UI typecheck | `cd firmware/esp32_firmware/webui && npx tsc --noEmit` |
 | Web UI build | `cd firmware/esp32_firmware/webui && npm run build` |

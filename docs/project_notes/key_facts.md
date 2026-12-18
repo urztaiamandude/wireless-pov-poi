@@ -15,10 +15,10 @@ Leash poi. The rotation center is the performer's hand, not LED 0 and not the mi
 | Project name | Nebula POV Poi (`wireless-pov-poi`) |
 | Main controller | Teensy 4.1 @ 600 MHz |
 | Co-processor | ESP32-S3 DevKitC-1 N16R8 (16 MB flash, 8 MB PSRAM). WiFi, BLE, and the web UI only |
-| LED strips | Two APA102, 144 LEDs/m, 5050, 32 LEDs each, back to back, shared data and clock. Firmware clocks 32 frames. The back strip is a horizontal mirror. |
+| LED strips | Two clocked strips, 144 LEDs/m, 5050, 32 LEDs each, back to back, shared data and clock. Firmware clocks 32 frames. The back strip is a horizontal mirror. Default chipset is APA102 (`pio run -e teensy41`, carrier `teensy41_carrier`). SK9822 is `pio run -e teensy41_sk9822` (carrier `teensy41_sk9822_carrier`). Same pins, same cap of 199. |
 | Default display LEDs | 32 (sacrificial count defaults to 0; still configurable) |
 | Level shift | 1× SN74AHCT125 quad buffer (14-pin), VCC 5 V, used OE to GND. Breadboard: 2 of 4 channels, outputs split to both strips. Carrier v1: all 4 channels, one data and one clock driver per strip |
-| Carrier board | Nebula POI carrier board v1 in hardware/nebula_carrier_v1/, planned first prototype after breadboard debugging. GY-521 (MPU-6050), INA219 0x40 with 0.1 Ω shunt. EN latch: pin 2 HIGH turns the buck off. Build with `pio run -e teensy41_carrier` (`POI_BOARD_CARRIER_V1`); default `teensy41` is breadboard mode |
+| Carrier board | Nebula POI carrier board v1 in hardware/nebula_carrier_v1/, planned first prototype after breadboard debugging. GY-521 (MPU-6050), INA219 0x40 with 0.1 Ω shunt. EN latch: pin 2 HIGH turns the buck off. APA102: `pio run -e teensy41_carrier`. SK9822: `pio run -e teensy41_sk9822_carrier`. Both set `POI_BOARD_CARRIER_V1`. Default `teensy41` is APA102 breadboard mode |
 | PSRAM | Required, 2× 8 MB. Firmware halts without it |
 | Color order | `COLOR_ORDER BGR` in the Teensy sketch. Verify on first power-up |
 | Bring-up power | 5 V 4 A bench. Uncapped full white is 3.84 A. The brightness cap keeps that case at 2996 mA, under the supply and under the INA219 0.1 Ω full scale of about 3.2 A. |
@@ -33,8 +33,8 @@ Leash poi. The rotation center is the performer's hand, not LED 0 and not the mi
 
 | Pin | Function |
 |-----|----------|
-| 11 | APA102 DATA (DI) |
-| 13 | APA102 CLOCK (CI) |
+| 11 | Strip DATA (DI). APA102 or SK9822 |
+| 13 | Strip CLOCK (CI). APA102 or SK9822 |
 | 0 (RX1) | UART RX ← ESP32 TX |
 | 1 (TX1) | UART TX → ESP32 RX |
 | 2 | D24V50F5 EN. `BUCK_EN_PIN`. Breadboard mode (default): high-Z at boot, driven low to latch the buck off. Carrier mode: output low at boot, driven high to latch the buck off |
@@ -102,7 +102,7 @@ Leash poi. The rotation center is the performer's hand, not LED 0 and not the mi
 
 ## Notes
 
-- Teensy is the only controller physically driving APA102 LEDs.
+- Teensy is the only controller physically driving the LED strips (APA102 by default, SK9822 when that env is built).
 - The ESP32-S3 hosts WiFi, BLE, and the web UI, and forwards control data over UART.
 - `POST /api/pattern` clamps pattern index and type to 0–18. `POST /api/hardware/leds` rejects `numLeds` outside 2–32.
 - ESP-NOW peers, sync mode, the last show, and removed-MAC receive counters are stored in one Preferences blob, namespace `poi_sync`, version 4. A version 2 blob is ignored. A version 3 blob still loads. The lowest MAC is the show and clock leader. A new peer needs a 30 s pairing window on both poi. Removing a peer, including the last one, keeps that MAC's receive counter. Pairing it again drops that entry. Legacy `POST /api/sync/push` does not apply its body.

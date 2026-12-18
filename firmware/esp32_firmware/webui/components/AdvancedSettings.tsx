@@ -113,7 +113,7 @@ const LEDHardwareConfig: React.FC<LEDHardwareConfigProps> = ({ setLedCount }) =>
               onChange={e => setNumLeds(Math.max(2, Math.min(32, parseInt(e.target.value) || 2)))}
               className="bg-slate-950 border border-slate-700 rounded-lg px-4 py-2 text-white font-mono w-full focus:ring-1 focus:ring-cyan-500 outline-none transition-all"
             />
-            <p className="text-[10px] text-slate-500">Number of APA102 LEDs on the physical strip (2–32, Teensy firmware maximum).</p>
+            <p className="text-[10px] text-slate-500">Number of LEDs on the physical strip, APA102 or SK9822 (2–32, Teensy firmware maximum).</p>
           </div>
 
           <div className="space-y-2">
@@ -594,6 +594,7 @@ const AdvancedSettings: React.FC<AdvancedSettingsProps> = ({ ledCount, setLedCou
               <div className="text-cyan-400">#define NUM_LEDS 32</div>
               <div className="text-cyan-400">CRGB leds[NUM_LEDS];</div>
               <div className="text-purple-400">FastLED.addLeds&lt;APA102, 11, 13&gt;(leds, NUM_LEDS);</div>
+              <div className="text-slate-500">// SK9822 build uses SK9822 at the same pins</div>
               <div className="text-slate-300 mt-2">// Configured in Teensy firmware (not via ESP32)</div>
             </div>
           </div>

@@ -49,7 +49,10 @@ jobs:
         run: pip install platformio
 
       - name: Build Teensy 4.1 firmware
-        run: pio run -e teensy41
+        run: pio run -e teensy41 -e teensy41_carrier -e teensy41_sk9822 -e teensy41_sk9822_carrier
+
+      - name: Test Teensy host checks
+        run: pio test -e native -e native_sk9822
 
       - name: Build ESP32-S3 firmware
         run: cd firmware/esp32_firmware && pio run -e esp32s3
@@ -61,6 +64,9 @@ jobs:
           name: firmware-build-artifacts
           path: |
             .pio/build/teensy41/
+            .pio/build/teensy41_carrier/
+            .pio/build/teensy41_sk9822/
+            .pio/build/teensy41_sk9822_carrier/
             firmware/esp32_firmware/.pio/build/esp32s3/
           if-no-files-found: ignore
 

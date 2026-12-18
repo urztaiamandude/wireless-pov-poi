@@ -1,5 +1,7 @@
 /*
- * LED current budget for two APA102 strips on one data/clock pair.
+ * LED current budget for two clocked strips on one data/clock pair.
+ * APA102 is the default chipset. SK9822 uses this same 60 mA full-white
+ * figure, so MAX_BRIGHTNESS stays 199. See LedChipset.h.
  *
  * NUM_LEDS stays 32. PHYSICAL_STRIP_COUNT is 2, so a full-white frame
  * draws twice what FastLED sees. The web UI copies MAX_BRIGHTNESS in
@@ -14,7 +16,8 @@
 // Strips wired in parallel on the same clock and data. Not the frame count.
 static const uint8_t PHYSICAL_STRIP_COUNT = 2;
 static const uint8_t LEDS_PER_STRIP = 32;
-// APA102 datasheet figure used by the power docs: 20 mA per channel.
+// 20 mA per channel, the figure the power docs use for these strips.
+// Shared by the APA102 and SK9822 builds.
 static const uint16_t MA_PER_LED_FULL_WHITE = 60;
 // Real 5 V budget for both strips together. Under the 4 A bench supply
 // and under the INA219 0.1 ohm full scale (about 3.2 A).

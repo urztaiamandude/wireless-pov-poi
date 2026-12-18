@@ -1,5 +1,6 @@
 #include <unity.h>
 
+#include "LedChipset.h"
 #include "SpinGeometry.h"
 
 void testPitchIs144LedsPerMeter() {
@@ -21,10 +22,10 @@ void testColumnTimeIsDegreesOverRate() {
   TEST_ASSERT_UINT32_WITHIN(1, 917, us);
   TEST_ASSERT_TRUE(us > kSpinColumnMinUs);
   TEST_ASSERT_EQUAL_UINT32(us, columnPeriodUsFor(degrees, -720.0f));
-  // FastLED APA102 default is 6 MHz. 32 LEDs are 140 bytes on the wire.
-  const uint32_t spiUs = (140u * 8u * 1000000u) / 6000000u;
-  TEST_ASSERT_EQUAL_UINT32(186, spiUs);
-  TEST_ASSERT_TRUE(spiUs * 4u < us);
+  // 140 bytes on the wire. APA102 at 6 MHz is 186 µs. The active
+  // chipset (APA102 here, SK9822 when that flag is set) also fits.
+  TEST_ASSERT_EQUAL_UINT32(186, ledShiftMicrosAt(kApa102SpiMhz));
+  TEST_ASSERT_TRUE(ledShiftMicros() * 4u < us);
 }
 
 void testColumnTimeDoesNotStretchToOneRevolution() {

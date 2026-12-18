@@ -157,7 +157,8 @@ inline uint16_t gyroColumnCentidegForRadius(uint8_t radiusCm) {
   return columnCentidegForRadius(radiusCm);
 }
 
-// APA102 clock-out for 32 LEDs needs a few hundred microseconds.
+// A 32-LED clocked frame needs a few hundred microseconds (about 187 µs
+// at 6 MHz, about 93 µs at 12 MHz). See LedChipset.h.
 // 500 µs is the fastest column. 50 ms is the slowest while tracking,
 // so a narrow image near the minimum rate cannot freeze the strip.
 static const uint32_t GYRO_COLUMN_MIN_US = kSpinColumnMinUs;

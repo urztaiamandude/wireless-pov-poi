@@ -22,7 +22,7 @@ These match [AGENTS.md](../AGENTS.md).
 
 - One Teensy sketch, `firmware/teensy_firmware/teensy_firmware.ino`. PlatformIO builds it. There is no second Teensy tree.
 - UART is Teensy `Serial1` pins 0/1 ↔ ESP32 `Serial2` GPIO16/17 at 115200.
-- Two 32-LED APA102 strips (144/m, 5050) share clock and data. `NUM_LEDS` stays 32. The back strip is a horizontal mirror. Sacrificial count default is 0 and stays configurable.
+- Two 32-LED clocked strips (144/m, 5050) share clock and data. APA102 is the default (`pio run -e teensy41`). SK9822 is `pio run -e teensy41_sk9822` or, on the carrier, `pio run -e teensy41_sk9822_carrier`. Do not edit `LED_TYPE` in the sketch. `NUM_LEDS` stays 32. The back strip is a horizontal mirror. Sacrificial count default is 0 and stays configurable. `MAX_BRIGHTNESS` stays 199.
 - PSRAM is required. Large Teensy buffers are `EXTMEM`. The sketch halts without the chips.
 - LED library is FastLED. Serial frames are `0xFF … 0xFE` only. `SD_SUPPORT` is already on (`/poi_images`, `/poi_patterns`).
 - BLE is the Nordic UART Service. Multi-poi sync is peer-to-peer.

@@ -1111,7 +1111,7 @@ static const char rootPage[] PROGMEM = R"rawliteral(
                     <div>WiFi SSID: <span style="color:#06b6d4">POV-POI-WiFi</span></div>
                     <div>IP Address: <span style="color:#06b6d4">192.168.4.1</span></div>
                     <div>Serial Baud: <span style="color:#06b6d4">115200</span></div>
-                    <div>LEDs: <span style="color:#06b6d4">32x APA102 (SPI)</span></div>
+                    <div>LEDs: <span style="color:#06b6d4">32x APA102 or SK9822 (SPI)</span></div>
                     <div>UART TX: <span style="color:#06b6d4">GPIO17</span> | RX: <span style="color:#06b6d4">GPIO16</span></div>
                     <div id="cfg-device-id" style="color:#64748b">Device ID: --</div>
                 </div>
@@ -1124,6 +1124,7 @@ static const char rootPage[] PROGMEM = R"rawliteral(
                     <div style="color:#06b6d4">#define NUM_LEDS 32</div>
                     <div style="color:#06b6d4">CRGB leds[NUM_LEDS];</div>
                     <div style="color:#a855f7">FastLED.addLeds&lt;APA102, 11, 13&gt;(leds, NUM_LEDS);</div>
+                    <div style="color:#475569">// SK9822 build uses SK9822 at the same pins</div>
                     <div style="color:#475569">// Modes: 0=Idle 1=Image 2=Pattern 3=Sequence 4=Live</div>
                     <div style="color:#475569">// Patterns: 0-10 Basic | 11-15 Audio | 16-17 Advanced</div>
                 </div>

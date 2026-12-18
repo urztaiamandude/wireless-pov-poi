@@ -55,11 +55,11 @@ The PlatformIO environment is `esp32s3` in `firmware/esp32_firmware`. An origina
 
 ---
 
-## LED Strip: APA102
+## LED Strip: APA102 (SK9822 optional)
 
 ### Specification
 
-**Type:** APA102 (Dotstar compatible), 144 LEDs/m, 5050
+**Type:** APA102 (Dotstar compatible), 144 LEDs/m, 5050. SK9822 is the same wiring and the same 32-frame clock-out, selected with `pio run -e teensy41_sk9822` (breadboard) or `pio run -e teensy41_sk9822_carrier` (carrier). APA102 remains the default (`pio run -e teensy41`).
 - **Count:** two strips of 32 LEDs, back to back, shared data and clock
 - **Display:** firmware clocks 32 LEDs (LED 0-31). The back strip repeats that frame and reads as a horizontal mirror
 - **Level shifter:** one SN74AHCT125 quad buffer, VCC 5 V, used channels' OE to GND. Breadboard: 2 of 4 channels (data on Teensy pin 11, clock on pin 13), keep the split to the two strips short. Carrier v1: all 4 channels, one data and one clock driver per strip
@@ -74,7 +74,7 @@ The PlatformIO environment is `esp32s3` in `firmware/esp32_firmware`. An origina
 **Protocol:**
 - **Type:** SPI-like (2-wire)
 - **Clock:** Independent of data
-- **Speed:** FastLED APA102 default is 6 MHz. 32 frames are 140 bytes, about 187 µs
+- **Speed:** FastLED APA102 default is 6 MHz. The SK9822 build passes 12 MHz, FastLED's SK9822 default. 32 frames are 140 bytes either way, about 187 µs at 6 MHz and about 93 µs at 12 MHz
 - **Timing:** A 0.66 degree column at 720 deg/s is about 917 µs, so the shift fits in the column
 
 **Advantages over WS2812:**

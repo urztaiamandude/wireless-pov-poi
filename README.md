@@ -2,7 +2,7 @@
 
 For coding agents: see [AGENTS.md](AGENTS.md).
 
-Wireless persistence-of-vision (POV) poi. A Teensy 4.1 clocks 32 APA102 frames onto two strips that share data and clock. An ESP32-S3 hosts WiFi, BLE, and the control UIs, and talks to the Teensy over a binary UART protocol.
+Wireless persistence-of-vision (POV) poi. A Teensy 4.1 clocks 32 frames onto two strips that share data and clock. The default chipset is APA102. SK9822 is a compile-time build (`pio run -e teensy41_sk9822`). An ESP32-S3 hosts WiFi, BLE, and the control UIs, and talks to the Teensy over a binary UART protocol.
 
 This README is the source of truth for the current rebuild. If another document disagrees with this file or with the firmware, trust this file and the code. The hardware is being rebuilt from scratch and has not been fully validated end to end.
 
@@ -18,11 +18,11 @@ Open work: [TODO.md](TODO.md).
 |---|---|
 | POV engine | Teensy 4.1. **2× 8 MB PSRAM must be soldered on.** The firmware halts if PSRAM is missing. |
 | Co-processor | ESP32-S3 DevKitC-1 (N16R8: 16 MB flash, 8 MB PSRAM) |
-| LEDs | Two APA102 strips, 144 LEDs/m, 5050, 32 LEDs each, back to back on the same data and clock. Firmware still clocks 32 frames. The back side is a horizontal mirror. All 32 indexes are display pixels. |
+| LEDs | Two clocked strips, 144 LEDs/m, 5050, 32 LEDs each, back to back on the same data and clock. Firmware still clocks 32 frames. The back side is a horizontal mirror. All 32 indexes are display pixels. **APA102 is the default build** (`pio run -e teensy41`). **SK9822** uses the same pins and the same brightness cap: `pio run -e teensy41_sk9822` on the breadboard, `pio run -e teensy41_sk9822_carrier` on the carrier. The flag is `POI_LED_SK9822` in `firmware/teensy_firmware/LedChipset.h`. |
 | Level shift | **1× SN74AHCT125** quad buffer per poi (14-pin), VCC = 5 V, OE pins of the used channels tied to GND, Teensy 3.3 V in, 5 V out to the strips. **Breadboard:** 2 of its 4 channels, data and clock, each split to both strips. **Carrier v1** (planned first prototype after breadboard debugging): all 4 channels, one data and one clock driver per strip. Replaces the 2× SN74AHCT1G125, which is unavailable. Wiring: [docs/HARDWARE_BOM.md](docs/HARDWARE_BOM.md). |
 | Carrier board | **Nebula POI carrier board v1**, a 50 × 90 mm board per poi that sockets the Teensy and ESP32 and carries the buffer, INA219 and shunt, I2C pull-ups, a D24V50F5 EN latch and the GY-521. Planned first prototype after breadboard debugging. Files: [hardware/nebula_carrier_v1/](hardware/nebula_carrier_v1/README.md). Its EN latch turns the buck off when Teensy pin 2 goes **high**. Flash it with the carrier build, `pio run -e teensy41_carrier`; the default `teensy41` build is breadboard mode and drives pin 2 **low** at cutoff. See [docs/WIRING.md](docs/WIRING.md#carrier-v1-en-latch). |
 | Sacrificial LEDs | **Default 0.** Still configurable at runtime (web UI → Advanced Settings → LED hardware, stored on the Teensy in EEPROM). A sacrificial LED plus a MOSFET shifter is only a fallback if the buffer is not fitted. |
-| Color order | Firmware `COLOR_ORDER` is **BGR**. On first power-up, light a known red. If red and blue are swapped, change it to `BRG` in `firmware/teensy_firmware/teensy_firmware.ino` and reflash. Many APA102 strips are BRG. |
+| Color order | Firmware `COLOR_ORDER` is **BGR**. On first power-up, light a known red. If red and blue are swapped, change it to `BRG` in `firmware/teensy_firmware/teensy_firmware.ino` and reflash. Many APA102 and SK9822 strips are BRG. |
 | Bring-up power | 5 V, 4 A bench supply. Uncapped full white is about 3.84 A. Brightness stops at 199, which is 2996 mA for both strips at full white. |
 | Portable power | 3S 1300 mAh drone LiPo, XT60, quick-swap pod on the spin axis. **No BMS.** Balance-charge the pack off the poi. Pololu **D24V50F5** (5 V, 5 A) buck. INA219 on the **handle side** of the XT60. 10 A switch in the battery positive. |
 | Microphone | Optional MAX9814, powered from 3.3 V, output to Teensy **A0**. |
@@ -52,7 +52,7 @@ ESP32-S3  (web server, BLE, REST)
 Teensy 4.1  (POV, FastLED, SD, PSRAM)
     │  pin 11 data, pin 13 clock, through SN74AHCT125
     ▼
-APA102 × 2 strips of 32, same data and clock
+APA102 (default) or SK9822 × 2 strips of 32, same data and clock
 ```
 
 The Teensy is the only chip wired to the LEDs. `POST /api/brightness` clamps to 199. `POST /api/power/mode` can lower that brightness (`powersave` 180, `ultrasave` 80). `POST /api/pattern` clamps pattern index and type to 0–18. `POST /api/hardware/leds` accepts `numLeds` from 2 to 32 only when the sacrificial count is lower than that.
@@ -99,6 +99,16 @@ Teensy 4.1, from the repository root (this `platformio.ini` has `src_dir = firmw
 ```bash
 pio run -e teensy41
 ```
+
+That default env is APA102 with breadboard buck cutoff. The other Teensy envs are the same sketch:
+
+```bash
+pio run -e teensy41_carrier          # APA102, carrier EN latch
+pio run -e teensy41_sk9822           # SK9822, breadboard buck cutoff
+pio run -e teensy41_sk9822_carrier   # SK9822, carrier EN latch
+```
+
+`MAX_BRIGHTNESS` stays 199 in every env. A build with no chipset flag stays APA102. A build with no board flag stays breadboard mode (`POI_BOARD_BREADBOARD`). Do not define both chipset flags, or both board flags. Arduino IDE opens the same sketch and builds APA102 breadboard mode unless you define `POI_LED_SK9822` (and `POI_BOARD_CARRIER_V1` for the carrier) before the build.
 
 ESP32-S3, from its own project. Do not build it from the root `platformio.ini`. That file's source directory is the Teensy tree.
 

@@ -13,8 +13,9 @@
  * kSpinLedPitchMm is 1000/144 mm (144 LEDs/m, 5050). At a 60 cm radius
  * that is 0.663 degrees, stored as 66 centidegrees (0.66 deg), about
  * 545 columns per revolution. The column index still wraps at the
- * bitmap width. FastLED's APA102 default is 6 MHz, and 32 frames are
- * about 187 µs, inside a 0.92 ms column at 720 deg/s.
+ * bitmap width. A 32-LED frame is 140 bytes. APA102 at 6 MHz is about
+ * 187 µs and SK9822 at 12 MHz is about 93 µs, both inside a 0.92 ms
+ * column at 720 deg/s. The clocks live in LedChipset.h.
  */
 
 #ifndef SPIN_GEOMETRY_H

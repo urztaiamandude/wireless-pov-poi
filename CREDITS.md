@@ -63,3 +63,19 @@ The gap analysis uses it for angle-integrated columns, rest and spin gestures, a
 - License: European Union Public Licence v1.2 or later (EUPL-1.2).
 
 The gap analysis uses it for audio analysis, presets, deep sleep, the battery usermod, and the POV Image effect. This sync change does not use those. No EUPL source is copied.
+
+## FastLED
+
+- https://github.com/FastLED/FastLED
+- Author: Daniel Garcia, named in `library.properties` (`Daniel Garcia`). The SK9822 build selects his `SK9822Controller` template. No FastLED source is copied into this tree.
+- The 12 MHz SK9822 default, and the 6 MHz APA102 default this repo already follows, are the FastLED 3.7.6 clock change. The release notes around that version are from the period Zach Vorhies (GitHub `zackees`) was maintaining FastLED.
+- License: MIT. The repository LICENSE is the MIT license, copyright Daniel Garcia and contributors.
+
+`firmware/teensy_firmware/LedChipset.h` names the controller and the clock. The APA102 `addLeds` call still omits an explicit rate. The SK9822 call passes 12 MHz so a later library default cannot move it.
+
+## Paul Stoffregen
+
+- https://www.pjrc.com/why-apa102-leds-have-trouble-at-24-mhz/
+- Author: Paul Stoffregen, PJRC.
+
+FastLED's 3.7.6 clock note cites that page for why an APA102 strip should not be clocked at 24 MHz by default. This firmware does not copy the article. The SK9822 build stays at 12 MHz, the rate FastLED chose after that note, instead of the older 24 MHz SK9822 default.
