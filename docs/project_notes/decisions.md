@@ -339,3 +339,18 @@ The axis, bus, filter, minimum rate, and fixed-timing fallback below still stand
 **Consequences**: ADR-006's "no clock leader" rule is superseded. A solo poi is `solo` and keeps its own show. After a pair, the lower MAC's saved show is what the follower converges to. Images and sequences are still not copied. Independent mode ignores the heartbeat and the clock, and still applies `peercmd`. The React app does not grow a sync screen in this change; the new status fields are listed in [POI_PAIRING.md](../POI_PAIRING.md).
 
 ---
+
+### ADR-023: SK9822 is a compile-time LED option; APA102 stays the default
+
+**Date**: 2026-12-18
+**Status**: Active
+
+**Context**: Breadboard bring-up is using SK9822 strips in place of APA102. Both are 4-wire clocked LEDs on the same data and clock pins (Teensy 11 and 13, through the SN74AHCT125). FastLED 3.10's `SK9822Controller` uses the same start frame, LED frame, and end frame as APA102 and defaults to 12 MHz. APA102 defaults to 6 MHz. `MAX_BRIGHTNESS` is 199 from the shared 60 mA full-white model. The buck cutoff mode is a separate compile flag and stays breadboard unless a carrier env sets it. ADR-018's pitch and current budget still hold.
+
+**Decision**: `LedChipset.h` selects the chipset. No flag, or `POI_LED_APA102`, is APA102, and that `addLeds` call does not pass a clock. `POI_LED_SK9822` uses FastLED's SK9822 template at `DATA_RATE_MHZ(12)`. Defining both chipset flags is an `#error`. PlatformIO: `teensy41` and `teensy41_carrier` stay APA102. `teensy41_sk9822` is SK9822 with breadboard buck mode. `teensy41_sk9822_carrier` is SK9822 plus `POI_BOARD_CARRIER_V1`. `MAX_BRIGHTNESS` stays 199. `POI_BOARD_BREADBOARD` stays the default when no board flag is set. Pins, `NUM_LEDS`, and `COLOR_ORDER` do not change.
+
+**Alternatives**: Edit `LED_TYPE` in the sketch by hand. Rejected: that is easy to flash onto the wrong board and does not compose with the carrier flag. A runtime chipset switch. Rejected: the strips are soldered, and FastLED's controller is a template. Drive SK9822 with the APA102 template at 6 MHz. Rejected: FastLED already has an SK9822 controller whose 12 MHz default still finishes inside a column. Raise the brightness cap because some SK9822 datasheets quote less than 60 mA. Rejected: the cap stays 199 until a measured current says the budget can move.
+
+**Consequences**: An APA102 `teensy41` build keeps the previous `addLeds` call. SK9822 builds pass 12 MHz. The 140-byte frame and the 3000 mA budget are shared. Flash `teensy41_sk9822` for SK9822 strips on the breadboard. A carrier with SK9822 strips needs `teensy41_sk9822_carrier`, not `teensy41_carrier`. The controller selection follows FastLED (Daniel Garcia; the 12 MHz default is the FastLED 3.7.6 clock, Zach Vorhies, citing Paul Stoffregen). No source from those projects is copied. See [CREDITS.md](../../CREDITS.md).
+
+---

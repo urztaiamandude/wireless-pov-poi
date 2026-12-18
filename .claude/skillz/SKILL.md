@@ -77,7 +77,7 @@ Facts that are current (verify against AGENTS.md before copying them elsewhere):
 - Firmware trees: `firmware/teensy_firmware/` and `firmware/esp32_firmware/`. There is one Teensy sketch.
 - Preferred build: PlatformIO, commands in AGENTS.md. Arduino IDE is the other flashing path. ESP32 platform pin is `espressif32@6.9.0`.
 - UART: Teensy `Serial1` pins 0/1 ↔ ESP32 `Serial2` GPIO16/17, 115200.
-- 32 APA102 LEDs. Sacrificial count default is 0 and stays configurable.
+- 32 clocked LEDs. APA102 is the default build. SK9822 is `POI_LED_SK9822` (`pio run -e teensy41_sk9822`). Sacrificial count default is 0 and stays configurable. `MAX_BRIGHTNESS` stays 199.
 - Level shift is two SN74AHCT1G125 buffers.
 - PSRAM on the Teensy is required. Large Teensy buffers in the sketch use `EXTMEM`.
 - The ESP32 sources do not call `ps_malloc()`. Do not rewrite allocations just to match an old note.

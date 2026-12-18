@@ -1,8 +1,9 @@
 /*
  * Nebula Poi - Teensy 4.1 Firmware
  * 
- * This firmware clocks 32 APA102 frames. Two 144 LEDs/m strips share
- * data and clock, so both show that same frame. The back strip is a
+ * This firmware clocks 32 frames. Two 144 LEDs/m strips share
+ * data and clock, so both show that same frame. APA102 is the default
+ * chipset. POI_LED_SK9822 selects SK9822 (see LedChipset.h). The back strip is a
  * horizontal mirror. See AGENTS.md.
  * Level shift is one SN74AHCT125 quad buffer (two channels, data and clock), so the default
  * sacrificial-LED count is 0 and all 32 LEDs display. The count stays
@@ -12,9 +13,10 @@
  *
  * Hardware:
  * - Teensy 4.1 with 2x 8MB PSRAM soldered. setup() halts if PSRAM is missing.
- * - Two APA102 strips, 144 LEDs/m, 5050, 32 LEDs each, tied to the same
- *   data and clock. COLOR_ORDER BGR (verify on first power-up;
- *   many strips are BRG — if a known red looks blue, change COLOR_ORDER)
+ * - Two clocked strips, 144 LEDs/m, 5050, 32 LEDs each, tied to the same
+ *   data and clock. APA102 unless POI_LED_SK9822 is set. COLOR_ORDER BGR
+ *   (verify on first power-up; many strips are BRG — if a known red looks
+ *   blue, change COLOR_ORDER)
  * - Optional MAX9814 on A0, powered from 3.3V
  * - ESP32-S3 on Serial1 (RX1=0, TX1=1)
  * - INA219 on I2C0 (SDA pin 18, SCL pin 19, address 0x40)
@@ -57,7 +59,14 @@
 static_assert(NUM_LEDS == 32, "NUM_LEDS must be 32 — one frame, two parallel strips");
 #define DATA_PIN 11
 #define CLOCK_PIN 13
-#define LED_TYPE APA102
+#include "LedChipset.h"
+#if defined(POI_LED_SK9822)
+static_assert(kLedChipset == kLedChipsetSk9822, "SK9822 build selects the SK9822 controller");
+static_assert(kLedSpiMhz == kSk9822SpiMhz, "SK9822 build uses the SK9822 clock");
+#else
+static_assert(kLedChipset == kLedChipsetApa102, "default build selects APA102");
+static_assert(kLedSpiMhz == kApa102SpiMhz, "default build keeps the APA102 clock");
+#endif
 // BGR is the FastLED channel order for this build. Confirm with a solid red
 // on first power-up. Swap to BRG if red and blue are exchanged.
 #define COLOR_ORDER BGR
@@ -82,13 +91,13 @@ static_assert(BATTERY_I2C_SDA_PIN == 18, "INA219 SDA stays on Teensy pin 18");
 static_assert(BATTERY_I2C_SCL_PIN == 19, "INA219 SCL stays on Teensy pin 19");
 static_assert(GYRO_I2C_SDA_PIN == BATTERY_I2C_SDA_PIN, "GY-521 shares I2C0 SDA with the INA219");
 static_assert(GYRO_I2C_SCL_PIN == BATTERY_I2C_SCL_PIN, "GY-521 shares I2C0 SCL with the INA219");
-// D24V50F5 EN. Pin 2 is free: not UART (0/1), not APA102 data/clock (11/13),
+// D24V50F5 EN. Pin 2 is free: not UART (0/1), not strip data/clock (11/13),
 // not the SPI MISO that sits with that clock (12), not I2C (18/19), not A0.
 // The SD socket uses the back pads (42-47), not this pin.
 #define BUCK_EN_PIN 2
 static_assert(BUCK_EN_PIN != 0 && BUCK_EN_PIN != 1, "buck EN must not use the ESP32 UART");
-static_assert(BUCK_EN_PIN != DATA_PIN && BUCK_EN_PIN != CLOCK_PIN, "buck EN must not use the APA102 pins");
-static_assert(BUCK_EN_PIN != 12, "buck EN must not use SPI MISO next to the APA102 clock");
+static_assert(BUCK_EN_PIN != DATA_PIN && BUCK_EN_PIN != CLOCK_PIN, "buck EN must not use the LED data or clock pins");
+static_assert(BUCK_EN_PIN != 12, "buck EN must not use SPI MISO next to the LED clock");
 static_assert(BUCK_EN_PIN != BATTERY_I2C_SDA_PIN && BUCK_EN_PIN != BATTERY_I2C_SCL_PIN, "buck EN must not use I2C");
 static_assert(BUCK_EN_PIN != 14, "buck EN must not use the MAX9814 input");
 // Caps applied on top of the requested brightness. Not a pack disconnect.
@@ -636,12 +645,19 @@ void setup() {
   
   // Initialize FastLED
   loadLEDConfig();
-  // APA102 template default is DATA_RATE_MHZ(6). 32 LEDs are 140 bytes
-  // (start + 32 frames + end), about 187 µs. A 0.66 deg column at
-  // 720 deg/s is about 917 µs, so the shift finishes inside the column.
+  // 32 LEDs are 140 bytes (start + 32 frames + end). APA102 leaves the
+  // clock off this call, so FastLED's APA102 default (6 MHz, about 187 µs)
+  // still applies. SK9822 passes 12 MHz (about 93 µs), FastLED's SK9822
+  // default. A 0.66 deg column at 720 deg/s is about 917 µs, so either
+  // shift finishes inside the column. See LedChipset.h.
+#if defined(POI_LED_SK9822)
+  FastLED.addLeds<LED_TYPE, DATA_PIN, CLOCK_PIN, COLOR_ORDER, DATA_RATE_MHZ(kSk9822SpiMhz)>(leds, NUM_LEDS);
+#else
   FastLED.addLeds<LED_TYPE, DATA_PIN, CLOCK_PIN, COLOR_ORDER>(leds, NUM_LEDS);
-  // Default FastLED model is 16/11/15 mA (about 42 mA white). These APA102s
-  // are 20 mA per channel, 60 mA white, which is 100 mW per channel at 5 V.
+#endif
+  // Default FastLED model is 16/11/15 mA (about 42 mA white). APA102 and
+  // SK9822 builds both use 20 mA per channel, 60 mA white, which is 100 mW
+  // per channel at 5 V. MAX_BRIGHTNESS stays 199.
   // Dark current stays 5 mW (1 mA). FASTLED_BUDGET_MILLIAMPS is half of
   // LED_MAX_CURRENT_MA because show() only counts the 32 frames it clocks
   // and both strips draw that frame. FastLED also holds back its Teensy

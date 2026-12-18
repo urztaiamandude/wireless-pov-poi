@@ -32,8 +32,8 @@ const WiringGuide: React.FC = () => {
           icon={<Layers className="text-purple-400" />}
           title="LED Interface"
           details={[
-            { from: "Teensy SCK (Pin 13)", to: "APA102 CLK" },
-            { from: "Teensy MOSI (Pin 11)", to: "APA102 DATA" }
+            { from: "Teensy SCK (Pin 13)", to: "Strip CLK (APA102 or SK9822)" },
+            { from: "Teensy MOSI (Pin 11)", to: "Strip DATA (APA102 or SK9822)" }
           ]}
         />
       </div>
@@ -65,7 +65,7 @@ const WiringGuide: React.FC = () => {
       <div className="bg-slate-900 border border-slate-800 rounded-xl p-6">
         <h4 className="text-red-400 font-bold mb-2">CRITICAL SAFETY:</h4>
         <p className="text-slate-400 text-sm">
-          High-density APA102 LED strips can pull significant amperage. <strong>Do not power the LEDs directly from the Teensy 5V pin.</strong>
+          High-density APA102 or SK9822 strips can pull significant amperage. <strong>Do not power the LEDs directly from the Teensy 5V pin.</strong>
           Bring-up uses a 5 V, 4 A bench supply. Portable power is a 3S LiPo on an XT60 quick-swap pod with a Pololu D24V50F5 5 V buck. Share ground with both boards.
         </p>
       </div>

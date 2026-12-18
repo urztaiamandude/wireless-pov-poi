@@ -1,6 +1,6 @@
 # Wiring Diagram
 
-Current build: one SN74AHCT125 quad buffer per poi, two 32-LED APA102 strips (144/m, 5050) on the same data and clock, sacrificial count defaults to 0. The breadboard stage uses 2 of the 4 channels (one for data and one for clock, each split to both strips). The [carrier v1](#carrier-v1), the planned first prototype after breadboard debugging, uses all 4 channels, one data and one clock driver per strip. Power and parts: [HARDWARE_BOM.md](HARDWARE_BOM.md). The [repository README](../README.md) wins if this page drifts.
+Current build: one SN74AHCT125 quad buffer per poi, two 32-LED clocked strips (144/m, 5050) on the same data and clock, sacrificial count defaults to 0. APA102 is the default firmware (`pio run -e teensy41`). SK9822 uses the same DI and CI pins (`pio run -e teensy41_sk9822` on this breadboard wiring, `pio run -e teensy41_sk9822_carrier` when the strips are on the carrier). The breadboard stage uses 2 of the 4 channels (one for data and one for clock, each split to both strips). The [carrier v1](#carrier-v1), the planned first prototype after breadboard debugging, uses all 4 channels, one data and one clock driver per strip. Power and parts: [HARDWARE_BOM.md](HARDWARE_BOM.md). The [repository README](../README.md) wins if this page drifts.
 
 ## ESP32 Variant Compatibility
 
@@ -116,9 +116,11 @@ All variants use the same GPIO pins - **no wiring changes needed between variant
 | GND | Ground | Common Ground | Shared with Teensy and power |
 | VIN/5V | Power Input | 5V Power Supply | 5V input or USB power |
 
-### APA102 LED Strip Connections
+### LED strip connections (APA102 or SK9822)
 
-| APA102 Pin | Function | Connects To | Notes |
+SK9822 uses this same connector. The firmware clock is the only difference, and it is a build flag, not a wiring change.
+
+| Strip pin | Function | Connects To | Notes |
 |------------|----------|-------------|-------|
 | DI (Data In) | Data Signal | Teensy Pin 11, both strips | Short split after the data buffer. Same 32 frames on both strips |
 | CI (Clock In) | Clock Signal | Teensy Pin 13, both strips | Short split after the clock buffer. Do not run a long stub to the second strip |
@@ -453,7 +455,7 @@ The carrier puts a two-transistor latch between Teensy pin 2 and the D24V50F5 EN
 - After a cutoff, switch the pack off for about **5 s** to reset the latch.
 - Keep the D24V50F5's own pull-up on EN. Do not add a pull-down.
 
-**Firmware board mode:** the Teensy sketch selects the pin 2 behavior at compile time in `firmware/teensy_firmware/BuckBoardMode.h`. The default, `POI_BOARD_BREADBOARD` (`pio run -e teensy41`), leaves pin 2 high-Z at boot and drives it **LOW** at cutoff. Carrier mode, `POI_BOARD_CARRIER_V1` (`pio run -e teensy41_carrier`), drives pin 2 LOW at boot and **HIGH** at cutoff. A default breadboard build on the carrier never turns the buck off. Do not flash the carrier build on a breadboard wired pin 2 straight to EN, because driving pin 2 HIGH there puts 3.3 V on a node pulled up to pack voltage. Defining both modes fails the build. The self-test never drives pin 2 in either mode.
+**Firmware board mode:** the Teensy sketch selects the pin 2 behavior at compile time in `firmware/teensy_firmware/BuckBoardMode.h`. The default, `POI_BOARD_BREADBOARD` (`pio run -e teensy41`, or `pio run -e teensy41_sk9822` for SK9822 strips), leaves pin 2 high-Z at boot and drives it **LOW** at cutoff. Carrier mode, `POI_BOARD_CARRIER_V1` (`pio run -e teensy41_carrier` for APA102, `pio run -e teensy41_sk9822_carrier` for SK9822), drives pin 2 LOW at boot and **HIGH** at cutoff. A breadboard build on the carrier never turns the buck off. Do not flash a carrier build on a breadboard wired pin 2 straight to EN, because driving pin 2 HIGH there puts 3.3 V on a node pulled up to pack voltage. Defining both board modes fails the build. The chipset flag does not change pin 2. The self-test never drives pin 2 in either mode.
 
 ### Build and safety notes
 

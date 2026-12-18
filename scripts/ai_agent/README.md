@@ -98,7 +98,7 @@ The scripts are wired to `.github/workflows/ai-agent-automation.yml`:
 
 | Job | Trigger | Script |
 |-----|---------|--------|
-| `platformio_build` | push / PR | `pio run -e teensy41` + `pio run -e esp32s3` (dedicated build gate) |
+| `platformio_build` | push / PR | `pio run -e teensy41 -e teensy41_carrier -e teensy41_sk9822 -e teensy41_sk9822_carrier`, `pio test -e native -e native_sk9822`, and `pio run -e esp32s3` (dedicated build gate) |
 | `AI Agent Dispatcher` | push to main / schedule | `agent_dispatcher.py` |
 | `AI Code Analysis` | push / PR | `analyze_code.py` |
 | `Error Detection` | push / PR | `detect_errors.py` |
@@ -116,6 +116,11 @@ and use `continue-on-error: true` so findings are always captured.
 
 ```bash
 pio run -e teensy41
+pio run -e teensy41_carrier
+pio run -e teensy41_sk9822
+pio run -e teensy41_sk9822_carrier
+pio test -e native
+pio test -e native_sk9822
 ```
 
 Uses `platformio.ini` at the repo root with `src_dir = teensy_firmware`.

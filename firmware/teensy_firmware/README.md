@@ -6,12 +6,20 @@ This directory is the only Teensy firmware. `teensy_firmware.ino` is the sketch.
 pio run -e teensy41
 ```
 
-Arduino IDE opens the same `.ino` (board Teensy 4.1, USB type Serial, 600 MHz). There is no `firmware/teensy41/` tree.
+That is APA102 with breadboard buck cutoff. The other environments are the same sketch:
+
+```bash
+pio run -e teensy41_carrier          # APA102, carrier EN latch
+pio run -e teensy41_sk9822           # SK9822, breadboard buck cutoff
+pio run -e teensy41_sk9822_carrier   # SK9822, carrier EN latch
+```
+
+Chipset selection is `firmware/teensy_firmware/LedChipset.h`. No chipset flag means APA102. `POI_LED_SK9822` means SK9822. Defining both fails the build. `MAX_BRIGHTNESS` stays 199. Buck mode stays breadboard unless the env also sets `POI_BOARD_CARRIER_V1`. Arduino IDE opens the same `.ino` (board Teensy 4.1, USB type Serial, 600 MHz) and builds the APA102 breadboard default unless those defines are set for the build. There is no `firmware/teensy41/` tree.
 
 ## What the sketch actually does
 
 - Requires 2× 8 MB PSRAM. `setup()` halts if none is detected.
-- Clocks 32 APA102 frames. Two 144 LEDs/m strips share data and clock and show the same frame. `DEFAULT_SACRIFICIAL_LEDS` is 0, so all 32 indexes display. The count is still configurable (command `0x09`, stored in EEPROM). A saved EEPROM record overrides the default.
+- Clocks 32 frames. Two 144 LEDs/m strips share data and clock and show the same frame. The default chipset is APA102 at FastLED's 6 MHz template clock. `pio run -e teensy41_sk9822` selects SK9822 at 12 MHz. `DEFAULT_SACRIFICIAL_LEDS` is 0, so all 32 indexes display. The count is still configurable (command `0x09`, stored in EEPROM). A saved EEPROM record overrides the default.
 - `COLOR_ORDER` is `BGR`. On first power-up, show a known red. If it looks blue, change the define to `BRG`.
 - `SD_SUPPORT` is defined. Images are `/poi_images/*.pov`. Pattern presets are `/poi_patterns/*.pat`.
 - The PSRAM array is `MAX_IMAGES` 200, each up to 400 columns by 32 rows. Slots the ESP32 can upload, load, or put in a sequence are 0–127 (web uploads use 5–127). Sequence playback keeps 7 bits of image index, so slots 128–199 are not reachable from the ESP32. The boot log still prints `MAX_IMAGES` (200).

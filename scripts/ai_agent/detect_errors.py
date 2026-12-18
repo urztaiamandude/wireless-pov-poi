@@ -120,6 +120,9 @@ def _run_pio_builds() -> Tuple[List[Dict], bool]:
 
     builds = [
         ("teensy41", REPO_ROOT),
+        ("teensy41_carrier", REPO_ROOT),
+        ("teensy41_sk9822", REPO_ROOT),
+        ("teensy41_sk9822_carrier", REPO_ROOT),
         ("esp32s3", REPO_ROOT / "firmware" / "esp32_firmware"),
     ]
 

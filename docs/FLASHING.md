@@ -26,7 +26,7 @@ On a Raspberry Pi, or any machine where the GUI loader is a poor fit, build the 
 pio run -e teensy41 && ~/.platformio/packages/tool-teensy/teensy_reboot -s; ~/.platformio/packages/tool-teensy/teensy_loader_cli --mcu=TEENSY41 -w -s -v .pio/build/teensy41/firmware.hex
 ```
 
-For the carrier board, use `teensy41_carrier` in both places.
+For an APA102 carrier board, use `teensy41_carrier` in both places. For SK9822 strips on the breadboard, use `teensy41_sk9822` and `.pio/build/teensy41_sk9822/firmware.hex`. For SK9822 strips on the carrier, use `teensy41_sk9822_carrier` and `.pio/build/teensy41_sk9822_carrier/firmware.hex`. `MAX_BRIGHTNESS` is 199 in each of those builds. The default `teensy41` image is APA102 with breadboard buck cutoff.
 
 ### Arduino IDE
 

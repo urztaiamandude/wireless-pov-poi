@@ -4,7 +4,7 @@ One poi on the bench. The pin numbers below are the `#define`s in `firmware/teen
 
 This page is the breadboard stage, and its two-channel buffer wiring stays valid for it. The planned first prototype after breadboard debugging is the [Nebula POI carrier board v1](../hardware/nebula_carrier_v1/README.md), which uses all four buffer channels and an EN latch on pin 2; see [WIRING.md](WIRING.md#carrier-v1).
 
-The firmware clocks 32 APA102 frames. Two 32-LED strips (144 LEDs/m, 5050) sit back to back and share that clock and data, so both faces show the same picture. The back face is a horizontal mirror. `MAX_BRIGHTNESS` is 199, which holds full white on both strips to 2996 mA (`3840 × 199 / 255`). The 5 V 4 A bench supply covers one poi at that cap. Uncapped full white would be 64 × 60 mA = 3.84 A. A short is not limited by the brightness cap.
+The firmware clocks 32 frames. Two 32-LED strips (144 LEDs/m, 5050) sit back to back and share that clock and data, so both faces show the same picture. The back face is a horizontal mirror. APA102 is the default image (`pio run -e teensy41`). SK9822 strips on this breadboard use `pio run -e teensy41_sk9822`. Same DI, CI, 5 V, and GND either way. Do not flash `teensy41_carrier` or `teensy41_sk9822_carrier` here. `MAX_BRIGHTNESS` is 199 in both chipset builds, which holds full white on both strips to 2996 mA (`3840 × 199 / 255`). The 5 V 4 A bench supply covers one poi at that cap. Uncapped full white would be 64 × 60 mA = 3.84 A. A short is not limited by the brightness cap.
 
 ## Pin-by-pin
 
@@ -31,7 +31,7 @@ The firmware clocks 32 APA102 frames. Two 32-LED strips (144 LEDs/m, 5050) sit b
 | INA219 | GND, GY-521 GND | Common ground | GND | |
 | INA219 | Vin+ | Pack side of the shunt |  | Header comment: Vin+ on the battery side, Vin- toward the D24V50F5, so positive current is current leaving the pack. |
 | INA219 | Vin- | D24V50F5 VIN |  | High-side shunt, on the handle side of the XT60, after the 10 A switch. The sketch does not name the XT60 or the switch. |
-| Teensy 4.1 | pin 2 | D24V50F5 | EN | `BUCK_EN_PIN`. Leave the module's 100 kΩ pull-up to VIN. Do not add a pull-down. Do not drive the pin high. The sketch starts it as `INPUT_DISABLE`. This is the default breadboard build (`pio run -e teensy41`); do not flash the `teensy41_carrier` build on the breadboard. |
+| Teensy 4.1 | pin 2 | D24V50F5 | EN | `BUCK_EN_PIN`. Leave the module's 100 kΩ pull-up to VIN. Do not add a pull-down. Do not drive the pin high. The sketch starts it as `INPUT_DISABLE`. This is the default breadboard build (`pio run -e teensy41`, or `pio run -e teensy41_sk9822` when the strips are SK9822). Do not flash `teensy41_carrier` or `teensy41_sk9822_carrier` on the breadboard. |
 | Teensy 4.1 | onboard microSD | short extension | microSD | `SD.begin(BUILTIN_SDCARD)`. The ribbon extends that socket. It is not a rewire onto other GPIO. |
 | Teensy 4.1 | USB micro-B | Adafruit 4056 | micro-USB male | Panel-mount USB-C female on the other end. Host cable is USB-A to USB-C. |
 | Teensy 4.1 | VIN | 5 V rail | 5 V | Board power. |
@@ -95,7 +95,7 @@ The D24V50F5 EN pin has a 100 kΩ pull-up to VIN on the module. EN left open mea
 
 ## Strips
 
-`NUM_LEDS` is 32. `DATA_PIN` is 11 and `CLOCK_PIN` is 13. Both strips see the same 32 frames. Keep the wires from each buffer output to the two strip inputs short. `COLOR_ORDER` is `BGR`. On first light, show a known red. Many APA102 strips are `BRG`, and the sketch says to swap the define if red and blue trade places.
+`NUM_LEDS` is 32. `DATA_PIN` is 11 and `CLOCK_PIN` is 13. Both strips see the same 32 frames. Keep the wires from each buffer output to the two strip inputs short. `COLOR_ORDER` is `BGR`. On first light, show a known red. Many APA102 and SK9822 strips are `BRG`, and the sketch says to swap the define if red and blue trade places.
 
 `DEFAULT_SACRIFICIAL_LEDS` is 0. A Teensy with EEPROM magic `0xA5` at address 0 keeps a saved sacrificial count, and those first LEDs stay dark in normal playback. The wires are still the same.
 

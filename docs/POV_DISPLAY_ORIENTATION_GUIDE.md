@@ -89,7 +89,7 @@ Do not flip a file and also rely on the scaler. That shows the picture upside do
 | Image height | 32 pixels (rows 0-31) |
 | Brightness range | 0-199 (`MAX_BRIGHTNESS`) |
 | Frame rate range | 10-1000 FPS (Teensy hardware limit; validate on hardware) |
-| LED type | APA102 |
+| LED type | APA102 by default. SK9822 with `pio run -e teensy41_sk9822` (carrier: `teensy41_sk9822_carrier`) |
 
 ## Spin rate and column width
 
