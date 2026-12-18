@@ -100,6 +100,10 @@ The AP password is `povpoi123`. Routes have no auth.
 - [ ] Optional WiFi or API authentication.
 - [ ] Tighten `server.enableCORS(true)` in `esp32_firmware.ino` (open CORS on every route).
 
+### Patterns and visual modes
+
+- [ ] Spinning-fire emulation mode: simulate fire poi being spun (flickering flame at rest, reactive flame trail and ember intensity driven by GY-521 spin speed while spinning). Keep `MAX_BRIGHTNESS` ≤ 199; any new mode settings are a UI prerequisite for the full web UI.
+
 ### Embedded PROGMEM page
 
 `rootPage` in `esp32_firmware.ino` is what `http://192.168.4.1` serves when SPIFFS has no `/index.html`. It is a second UI on the same REST API (pattern speed slider already 1–255, image upload, basic control).
