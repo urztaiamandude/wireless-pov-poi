@@ -4,7 +4,7 @@ Entries are reverse-chronological. Search this file before debugging any recurri
 
 ---
 
-### 2026-12-20 — BUG-019: UART frames could interleave, and a dropped byte desynced the next command
+### 2026-12-20 — BUG-020: UART frames could interleave, and a dropped byte desynced the next command
 
 **Issue**: BLE callbacks and HTTP handlers could both write the ESP32 `Serial2` link, so two frames interleaved. Most HTTP routes answered `{"status":"ok"}` as soon as the bytes left the ESP32, even when the Teensy never acked. A dropped `0xFF`, payload byte, or trailer left the Teensy parser waiting on a length that no longer matched the next frame.
 
@@ -13,6 +13,18 @@ Entries are reverse-chronological. Search this file before debugging any recurri
 **Solution**: `g_teensyUart` is the only ESP32 writer. BLE queues frames for the Arduino loop, which forwards the Teensy reply as `0xD0 AA D1` (or the matching status, battery, or list payload). The forwarded reply must be the ack, reject, or data marker for the command just sent. A full queue or a missing reply notifies `0xD0 AB D1`, and a queue-full reject waits until earlier queued replies have been sent. Self-test holds the UART session across every `0xB4` report. List replies use a 4100-byte buffer, matching the UART parser cap. Command routes wait for `0xAA` or return 504/503. After a timeout the writer discards a late matching ack for 150 ms. `POST /api/live` still returns after the write because `0x05` has no ack. `UartFrame.h` times out a partial frame after 50 ms and resyncs on the next `0xFF` after a bad length or trailer. The wire format is unchanged.
 
 **Prevention**: Do not write `Serial2` except through `g_teensyUart`. Size every reply by its marker. Keep the BLE notify as `0xD0 AA D1`. `test_uart_frame` covers dropped start, payload, and trailer bytes, idle timeout, invalid length, ack matching, command-to-reply matching, a list reply longer than 1024 bytes, BLE notify translation, and late-ack discard.
+
+---
+
+### 2026-12-20 — BUG-019: Frame-rate delay overflow, unreachable PSRAM slots, RAM-only sequences, SD load into demo slot 0
+
+**Issue**: `POST /api/framerate` stored any `uint16` and wrote `cachedFrameDelay` as `(uint8_t)(1000 / frameRate)`, which overflows below 10 FPS. The Teensy PSRAM array held 200 images while sequence items and the ESP32 API only address slots 0–127, so boot auto-load could fill slots 128–199 that nothing could play. Sequences lived only in RAM. `POST /api/sd/load` defaulted a missing `slot` to 0 and overwrote the demo image.
+
+**Root Cause**: The HTTP route did not share the UI's 10–1000 FPS range. `MAX_IMAGES` was sized for PSRAM capacity rather than the 7-bit sequence index. `receiveSequence()` never wrote the SD card. The SD load handler treated a missing slot as 0.
+
+**Solution**: Clamp FPS to 10–1000 on the ESP32 and the Teensy (`FrameRate.h`). Set `MAX_IMAGES` to 128 and stop auto-load at slot 127 (`ImageSlots.h`). Validate and persist sequences to `/poi_sequences/default.seq` (`SequenceStore.h`) and reload them on boot. A later save writes `/poi_sequences/default.tmp` first, because Teensy `FILE_WRITE` appends, and replaces `default.seq` only after that write is complete. Boot reload accepts only a file whose size is exactly one SEQ1 record. An omitted SD load slot uses the next user slot 5–127.
+
+**Prevention**: Keep slot counts, sequence item encoding, and API bounds in the same headers the host tests compile. Do not default a load into a demo slot.
 
 ---
 

@@ -12,10 +12,9 @@ export const RETRO_STROBE_PATTERN_ID = 18;
 
 /**
  * Frame rate sent to POST /api/framerate.
- * The ESP32 handler stores a uint16 and does not clamp. The Teensy sets
- * frameDelay = 1000 / fps and raises a zero delay to 1 ms, so 1000 FPS is
- * the fastest rate it runs. The on-device page and docs/API.md use 10–1000.
- * Below 10, the ESP32's uint8 cachedFrameDelay (1000/fps) overflows.
+ * The ESP32 and the Teensy clamp to 10–1000 FPS. The Teensy sets
+ * frameDelay = 1000 / fps, so 1000 FPS is 1 ms, the fastest delay it runs.
+ * Below 10, the ESP32's uint8 cachedFrameDelay (1000/fps) would overflow.
  */
 export const FRAME_RATE_MIN_FPS = 10;
 export const FRAME_RATE_MAX_FPS = 1000;

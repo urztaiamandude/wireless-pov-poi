@@ -34,6 +34,9 @@
 #include "PovImageScale.h"
 #include "LedPower.h"
 #include "SelfTestLogic.h"
+#include "FrameRate.h"
+#include "ImageSlots.h"
+#include "SequenceStore.h"
 #include "SyncClock.h"
 #include "UartFrame.h"
 #include "src/teensy_uart.h"
@@ -302,7 +305,7 @@ void setup() {
   state.currentIndex = 0;
   state.brightness = 128;
   state.frameRate = 50;
-  state.cachedFrameDelay = 1000 / 50;  // Pre-calculate frame delay
+  state.cachedFrameDelay = cachedFrameDelayFromFps(state.frameRate);
   state.connected = false;
   state.lastSync = 0;
   state.lastDiscovery = 0;
@@ -1773,7 +1776,7 @@ static const char rootPage[] PROGMEM = R"rawliteral(
     async function loadSDImage(f){
         try{
             const res=await fetch('/api/sd/load',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({filename:f})});
-            if(res.ok){showToast('Loaded: '+f);document.getElementById('mode-select').value='1';await changeMode();updateStatus()}
+            if(res.ok){const d=await res.json();showToast('Loaded: '+f+(typeof d.slot==='number'?' (slot '+d.slot+')':''));document.getElementById('mode-select').value='1';if(typeof d.slot==='number'){const idx=document.getElementById('content-index');if(idx)idx.value=String(d.slot);}await changeMode();updateStatus()}
             else showToast('Load failed');
         }catch(e){showToast('Error: '+e.message)}
     }
@@ -2661,10 +2664,11 @@ void handleSetFrameRate() {
       server.send(400, "application/json", "{\"error\":\"Invalid data\"}");
       return;
     }
-    state.frameRate = doc["framerate"].as<uint16_t>();
-    state.cachedFrameDelay = state.frameRate > 0 ? (uint8_t)(1000 / state.frameRate) : 20;
+    const int requested = doc["framerate"].as<int>();
+    state.frameRate = clampFrameRateFps(requested);
+    state.cachedFrameDelay = cachedFrameDelayFromFps(state.frameRate);
 
-    // Send FPS to Teensy via 2-byte protocol (Teensy computes its own delay)
+    // Send FPS to Teensy via 2-byte protocol (Teensy clamps again)
     uint16_t fps = state.frameRate;
     uint8_t payload[2] = {(uint8_t)(fps >> 8), (uint8_t)(fps & 0xFF)};
     if (!teensyAckOrFail(0x07, payload, 2)) return;
@@ -2674,7 +2678,14 @@ void handleSetFrameRate() {
       espNowSync.broadcastFrameRate(state.frameRate);
     }
 
-    server.send(200, "application/json", "{\"status\":\"ok\"}");
+    JsonDocument resp;
+    resp["status"] = "ok";
+    resp["framerate"] = (int)state.frameRate;
+    resp["requested"] = requested;
+    resp["clamped"] = requested != (int)state.frameRate;
+    String respStr;
+    serializeJson(resp, respStr);
+    server.send(200, "application/json", respStr);
     return;
   }
   server.send(400, "application/json", "{\"error\":\"Invalid data\"}");
@@ -2713,8 +2724,8 @@ void handlePowerMode() {
 
       setCpuFrequencyMhz(cpuMhz);
 
-      state.frameRate = fpsLimit;
-      state.cachedFrameDelay = state.frameRate > 0 ? (uint8_t)(1000 / state.frameRate) : 20;
+      state.frameRate = clampFrameRateFps(fpsLimit);
+      state.cachedFrameDelay = cachedFrameDelayFromFps(state.frameRate);
       // Send FPS to Teensy via 2-byte protocol
       uint16_t fps = state.frameRate;
       uint8_t fpsPayload[2] = {(uint8_t)(fps >> 8), (uint8_t)(fps & 0xFF)};
@@ -2831,7 +2842,7 @@ void handleUploadSequence() {
     server.send(400, "application/json", "{\"error\":\"index 0 is reserved for the demo sequence\"}");
     return;
   }
-  if (seqIndex >= 5) {                   // Teensy MAX_SEQUENCES = 5 (valid: 1-4)
+  if (seqIndex >= kMaxSequences) {       // Teensy MAX_SEQUENCES = 5 (valid: 1-4)
     server.send(400, "application/json", "{\"error\":\"index out of range (1-4)\"}");
     return;
   }
@@ -2845,7 +2856,7 @@ void handleUploadSequence() {
   }
 
   uint8_t itemCount = 0;
-  const uint8_t kMaxSeqItems = 10;
+  const uint8_t kMaxSeqItems = kMaxSequenceItems;
   uint8_t itemBytes[kMaxSeqItems];
   uint8_t durHi[kMaxSeqItems];
   uint8_t durLo[kMaxSeqItems];
@@ -2857,7 +2868,7 @@ void handleUploadSequence() {
     // Parse index as signed int to catch negative values and values > 255 before casting.
     int idx = item["index"] | 0;
     uint16_t dur = item["duration"] | 2000;
-    if (dur < 100) dur = 100;   // minimum 100 ms per item
+    if (dur < kSequenceDurationMinMs) dur = kSequenceDurationMinMs;
 
     uint8_t itemByte;
     if (kind == "pattern") {
@@ -2870,7 +2881,7 @@ void handleUploadSequence() {
     } else {
       // Image index must fit in 7 bits (0-127); bit 7 is reserved for the kind flag.
       // Upload slots are also capped at 127 to match this constraint.
-      if (idx < 0 || idx > 127) {
+      if (!imageSlotIsValid(idx)) {
         server.send(400, "application/json", "{\"error\":\"image index out of range (0-127)\"}");
         return;
       }
@@ -3010,9 +3021,9 @@ void handleUploadImage() {
     // Slots 0-4 are reserved for preloaded demo images; user uploads start at 5.
     // Image indices are limited to 127 because the Teensy sequence protocol packs
     // the kind flag into bit 7 of the item byte, leaving only 7 bits (0-127) for the index.
-    uint8_t assignedSlot = state.nextImageSlot;
+    uint8_t assignedSlot = defaultSdLoadSlot(state.nextImageSlot);
     // Advance to next slot; wrap back to 5 (preserving demo images 0-4)
-    state.nextImageSlot = (state.nextImageSlot < 127) ? (state.nextImageSlot + 1) : 5;
+    state.nextImageSlot = nextUserImageSlot(assignedSlot);
     
     if (!g_teensyUart.beginSession(2000)) {
       server.send(503, "application/json", "{\"error\":\"Teensy UART is busy\"}");
@@ -3385,11 +3396,22 @@ void handleSDLoad() {
     size_t rawLen = filename.length();
     uint8_t filenameLen = (uint8_t)min(rawLen, (size_t)MAX_SD_FILENAME_LEN);
 
-    // Optional target PSRAM slot; defaults to 0 for backwards compatibility
-    uint8_t targetSlot = 0;
-    if (doc["slot"].is<int>()) {
+    // Optional target PSRAM slot. Omitted slot uses the next user slot
+    // (5–127) and never silently overwrites demo slot 0.
+    uint8_t targetSlot = defaultSdLoadSlot(state.nextImageSlot);
+    if (!doc["slot"].isNull()) {
+      if (!doc["slot"].is<int>()) {
+        server.send(400, "application/json", "{\"error\":\"slot must be an integer 0-127\"}");
+        return;
+      }
       int reqSlot = doc["slot"].as<int>();
-      if (reqSlot >= 0 && reqSlot <= 127) targetSlot = (uint8_t)reqSlot;
+      if (!imageSlotIsValid(reqSlot)) {
+        server.send(400, "application/json", "{\"error\":\"slot out of range (0-127)\"}");
+        return;
+      }
+      targetSlot = (uint8_t)reqSlot;
+    } else {
+      state.nextImageSlot = nextUserImageSlot(targetSlot);
     }
 
     // Teensy protocol: 0x24 = load SD image into slot
@@ -3799,11 +3821,9 @@ void applyBrightnessToTeensy(uint8_t brightness) {
 
 void applyFrameRateToTeensy(uint16_t fps) {
   _syncCommandInProgress = true;
-  // Update both frameRate and cached delay
-  if (fps > 0) {
-    state.frameRate = fps;
-    state.cachedFrameDelay = (uint8_t)(1000 / fps);
-  }
+  state.frameRate = clampFrameRateFps((int32_t)fps);
+  state.cachedFrameDelay = cachedFrameDelayFromFps(state.frameRate);
+  fps = state.frameRate;
   // Send FPS to Teensy via 2-byte protocol
   uint8_t payload[2] = {(uint8_t)(fps >> 8), (uint8_t)(fps & 0xFF)};
   g_teensyUart.commandAck(0x07, payload, 2);
@@ -4008,7 +4028,7 @@ void handleMultiPoiPeerCmd() {
     espNowSync.sendPeerBrightness(peerIdx, brightness);
   }
   else if (cmd == "framerate") {
-    uint16_t fps = doc["framerate"] | 50;
+    uint16_t fps = clampFrameRateFps(doc["framerate"] | 50);
     espNowSync.sendPeerFrameRate(peerIdx, fps);
   }
   else {
