@@ -354,3 +354,18 @@ The axis, bus, filter, minimum rate, and fixed-timing fallback below still stand
 **Consequences**: An APA102 `teensy41` build keeps the previous `addLeds` call. SK9822 builds pass 12 MHz. The 140-byte frame and the 3000 mA budget are shared. Flash `teensy41_sk9822` for SK9822 strips on the breadboard. A carrier with SK9822 strips needs `teensy41_sk9822_carrier`, not `teensy41_carrier`. The controller selection follows FastLED (Daniel Garcia; the 12 MHz default is the FastLED 3.7.6 clock, Zach Vorhies, citing Paul Stoffregen). No source from those projects is copied. See [CREDITS.md](../../CREDITS.md).
 
 ---
+
+### ADR-024: One ESP32 UART writer, ack before HTTP success, length-sized resync
+
+**Date**: 2026-12-20
+**Status**: Active
+
+**Context**: BLE callbacks and HTTP handlers could write `Serial2` at the same time. Most routes answered `"status":"ok"` before the Teensy ack. Length-sized frames stopped a payload `0xFE` from ending a command early, but a dropped byte could still desync the next frame. ADR-008 still holds: the link is 115200 UART.
+
+**Decision**: `g_teensyUart` is the only ESP32 writer. HTTP, BLE, ESP-NOW apply paths, and the status poll take its recursive mutex for the whole request/response exchange. BLE callbacks queue a frame; the Arduino loop sends it. Command routes wait for `0xAA` or return 504/503. `POST /api/live` returns after the write because `0x05` has no ack. The wire format stays `0xFF CMD LEN DATA 0xFE` with no checksum byte. A partial frame times out after 50 ms. A bad length or trailer resets the parser and hunts for the next `0xFF`.
+
+**Alternatives**: Add a CRC byte. Rejected: that would break existing tools and `docs/PROTOCOLS.md`. Wait for an ack on live frames. Rejected: the Teensy does not send one, and live draw is high-rate. Let BLE keep writing `Serial2` from the callback. Rejected: that is the interleave.
+
+**Consequences**: A UI that already checks `res.ok` now sees a Teensy timeout as a failed request. Live draw stays responsive. `test_uart_frame` covers dropped bytes, timeout, invalid length, and ack matching.
+
+---

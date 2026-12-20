@@ -4,6 +4,18 @@ Entries are reverse-chronological. Search this file before debugging any recurri
 
 ---
 
+### 2026-12-20 — BUG-019: UART frames could interleave, and a dropped byte desynced the next command
+
+**Issue**: BLE callbacks and HTTP handlers could both write the ESP32 `Serial2` link, so two frames interleaved. Most HTTP routes answered `{"status":"ok"}` as soon as the bytes left the ESP32, even when the Teensy never acked. A dropped `0xFF`, payload byte, or trailer left the Teensy parser waiting on a length that no longer matched the next frame.
+
+**Root Cause**: There was no single UART owner. Ack waits existed only on a few SD and config paths. Length-sized frames fixed a payload `0xFE`, but a missing byte still left a partial frame in `cmdBuffer` with no idle timeout.
+
+**Solution**: `g_teensyUart` is the only ESP32 writer. BLE queues frames for the Arduino loop. Command routes wait for `0xAA` or return 504/503. `POST /api/live` still returns after the write because `0x05` has no ack. `UartFrame.h` times out a partial frame after 50 ms and resyncs on the next `0xFF` after a bad length or trailer. The wire format is unchanged.
+
+**Prevention**: Do not write `Serial2` except through `g_teensyUart`. Size every reply by its marker. `test_uart_frame` covers dropped start, payload, and trailer bytes, idle timeout, invalid length, and ack matching.
+
+---
+
 ### 2026-12-20 — BUG-018: `CC_SET_PATTERN_ALL` blanked the strip
 
 **Issue**: BLE `CC_SET_PATTERN_ALL` (`0x06`) sent UART mode 2 with index `0xFF`. `displayPattern()` treated any index `>= MAX_PATTERNS` as invalid and cleared the LEDs.

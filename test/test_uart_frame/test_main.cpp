@@ -1,8 +1,18 @@
 #include <unity.h>
+#include <string.h>
 
 #include "UartFrame.h"
 
 static const uint32_t kCap = 80000;
+
+static UartParseEvent feedAll(UartCommandParser* parser, const uint8_t* bytes, uint32_t count, uint32_t startMs) {
+  UartParseEvent last = kUartParseNone;
+  for (uint32_t i = 0; i < count; i++) {
+    last = uartParserFeed(parser, bytes[i], startMs + i);
+    if (last == kUartParseReady) return last;
+  }
+  return last;
+}
 
 void testPatternColorFeIsNotTheTrailer() {
   // Blue of color1 is 254. The real trailer is the 13th byte.
@@ -79,6 +89,146 @@ void testImageLongerThanTheBufferIsRejected() {
   TEST_ASSERT_EQUAL(kUartTooBig, uartCommandFrameStatus(frame, 4, 64));
 }
 
+void testDroppedStartByteIsIgnoredUntilNextMarker() {
+  uint8_t buf[32];
+  UartCommandParser parser;
+  uartParserInit(&parser, buf, sizeof(buf), kUartFrameIdleTimeoutMs);
+  const uint8_t junk[] = {0x06, 0x01, 199, 0xFE};
+  TEST_ASSERT_EQUAL(kUartParseNone, feedAll(&parser, junk, sizeof(junk), 0));
+  TEST_ASSERT_EQUAL_UINT32(0, parser.filled);
+
+  const uint8_t frame[] = {0xFF, 0x06, 0x01, 199, 0xFE};
+  TEST_ASSERT_EQUAL(kUartParseReady, feedAll(&parser, frame, sizeof(frame), 10));
+  TEST_ASSERT_EQUAL_UINT8(199, parser.buf[3]);
+}
+
+void testDroppedTrailerRecoversTheNextFrame() {
+  uint8_t buf[32];
+  UartCommandParser parser;
+  uartParserInit(&parser, buf, sizeof(buf), kUartFrameIdleTimeoutMs);
+
+  // Brightness frame missing its trailer, then a complete mode frame.
+  const uint8_t stream[] = {
+      0xFF, 0x06, 0x01, 199,
+      0xFF, 0x01, 0x02, 0x01, 0x05, 0xFE};
+  UartParseEvent event = kUartParseNone;
+  bool sawReady = false;
+  for (uint32_t i = 0; i < sizeof(stream); i++) {
+    event = uartParserFeed(&parser, stream[i], i);
+    if (event == kUartParseReady) {
+      sawReady = true;
+      break;
+    }
+  }
+  TEST_ASSERT_TRUE(sawReady);
+  TEST_ASSERT_EQUAL_UINT8(0x01, parser.buf[1]);
+  TEST_ASSERT_EQUAL_UINT8(0x05, parser.buf[4]);
+}
+
+void testDroppedPayloadByteDoesNotKeepABadFrame() {
+  uint8_t buf[32];
+  UartCommandParser parser;
+  uartParserInit(&parser, buf, sizeof(buf), kUartFrameIdleTimeoutMs);
+
+  // Mode frame missing the index byte. The parser must not treat the
+  // leftover trailer as a finished command.
+  const uint8_t broken[] = {0xFF, 0x01, 0x02, 0x01, 0xFE};
+  UartParseEvent last = feedAll(&parser, broken, sizeof(broken), 0);
+  TEST_ASSERT_NOT_EQUAL(kUartParseReady, last);
+
+  const uint8_t next[] = {0xFF, 0x06, 0x01, 80, 0xFE};
+  TEST_ASSERT_EQUAL(kUartParseReady, feedAll(&parser, next, sizeof(next), 20));
+  TEST_ASSERT_EQUAL_UINT8(0x06, parser.buf[1]);
+  TEST_ASSERT_EQUAL_UINT8(80, parser.buf[3]);
+}
+
+void testIdleTimeoutClearsAPartialFrame() {
+  uint8_t buf[32];
+  UartCommandParser parser;
+  uartParserInit(&parser, buf, sizeof(buf), kUartFrameIdleTimeoutMs);
+  TEST_ASSERT_EQUAL(kUartParseNone, uartParserFeed(&parser, 0xFF, 0));
+  TEST_ASSERT_EQUAL(kUartParseNone, uartParserFeed(&parser, 0x06, 1));
+  TEST_ASSERT_EQUAL(kUartParseTimeout, uartParserIdle(&parser, 1 + kUartFrameIdleTimeoutMs + 1));
+  TEST_ASSERT_EQUAL_UINT32(0, parser.filled);
+
+  const uint8_t frame[] = {0xFF, 0x10, 0x00, 0xFE};
+  TEST_ASSERT_EQUAL(kUartParseReady, feedAll(&parser, frame, sizeof(frame), 100));
+}
+
+void testInvalidLengthResyncsOnTheNextStartMarker() {
+  uint8_t buf[16];
+  UartCommandParser parser;
+  uartParserInit(&parser, buf, sizeof(buf), kUartFrameIdleTimeoutMs);
+  // Length 200 cannot fit in a 16-byte buffer.
+  TEST_ASSERT_EQUAL(kUartParseNone, uartParserFeed(&parser, 0xFF, 0));
+  TEST_ASSERT_EQUAL(kUartParseNone, uartParserFeed(&parser, 0x03, 1));
+  TEST_ASSERT_EQUAL(kUartParseTooBig, uartParserFeed(&parser, 200, 2));
+
+  const uint8_t frame[] = {0xFF, 0x06, 0x01, 40, 0xFE};
+  TEST_ASSERT_EQUAL(kUartParseReady, feedAll(&parser, frame, sizeof(frame), 10));
+}
+
+void testAckAndRejectFramesAreCounted() {
+  TEST_ASSERT_EQUAL_UINT32(4, uartFixedReplyFrameLength(0xAA));
+  TEST_ASSERT_EQUAL_UINT32(4, uartFixedReplyFrameLength(0xAB));
+  TEST_ASSERT_EQUAL_INT(1, uartFixedReplyPayloadLength(0xAA));
+  TEST_ASSERT_TRUE(uartCommandSendsAck(0x06));
+  TEST_ASSERT_FALSE(uartCommandSendsAck(0x05));
+  TEST_ASSERT_FALSE(uartCommandSendsAck(0x11));
+
+  const uint8_t ack[] = {0xFF, 0xAA, 0x06, 0xFE};
+  TEST_ASSERT_TRUE(uartAckMatches(ack, 4, 0x06));
+  TEST_ASSERT_FALSE(uartAckMatches(ack, 4, 0x01));
+  const uint8_t reject[] = {0xFF, 0xAB, 0x13, 0xFE};
+  TEST_ASSERT_TRUE(uartRejectMatches(reject, 4, 0x13));
+}
+
+void testReplyParserKeepsPayloadFe() {
+  uint8_t buf[32];
+  UartReplyParser parser;
+  uartReplyParserInit(&parser, buf, sizeof(buf), kUartFrameIdleTimeoutMs);
+  // Spin report whose deg/s low byte is 0xFE.
+  const uint8_t frame[] = {0xFF, 0xBF, 0x01, 0x02, 0x00, 0xFE, 0x00, 0x10, 0x00, 0x20, 0xFE};
+  UartParseEvent last = kUartParseNone;
+  for (uint32_t i = 0; i < sizeof(frame); i++) {
+    last = uartReplyParserFeed(&parser, frame[i], i);
+  }
+  TEST_ASSERT_EQUAL(kUartParseReady, last);
+  TEST_ASSERT_EQUAL_UINT8(0xFE, parser.buf[5]);
+  TEST_ASSERT_EQUAL_UINT32(11, uartFixedReplyFrameLength(0xBF));
+}
+
+void testReplyParserAckThenStatus() {
+  uint8_t buf[32];
+  UartReplyParser parser;
+  uartReplyParserInit(&parser, buf, sizeof(buf), kUartFrameIdleTimeoutMs);
+  const uint8_t ack[] = {0xFF, 0xAA, 0x06, 0xFE};
+  UartParseEvent last = kUartParseNone;
+  for (uint32_t i = 0; i < sizeof(ack); i++) last = uartReplyParserFeed(&parser, ack[i], i);
+  TEST_ASSERT_EQUAL(kUartParseReady, last);
+  TEST_ASSERT_TRUE(uartAckMatches(parser.buf, parser.filled, 0x06));
+  uartReplyParserReset(&parser);
+
+  const uint8_t status[] = {0xFF, 0xBB, 0x01, 0x02, 0x01, 0xFE};
+  for (uint32_t i = 0; i < sizeof(status); i++) last = uartReplyParserFeed(&parser, status[i], 10 + i);
+  TEST_ASSERT_EQUAL(kUartParseReady, last);
+  TEST_ASSERT_EQUAL_UINT8(0xBB, parser.marker);
+}
+
+void testNameListReplyUsesLengthsNotTheFirstFe() {
+  uint8_t buf[64];
+  UartReplyParser parser;
+  uartReplyParserInit(&parser, buf, sizeof(buf), kUartFrameIdleTimeoutMs);
+  // One name "A\xFE" so a payload 0xFE is not the trailer.
+  const uint8_t frame[] = {0xFF, 0xCC, 0x01, 0x02, 'A', 0xFE, 0xFE};
+  UartParseEvent last = kUartParseNone;
+  for (uint32_t i = 0; i < sizeof(frame); i++) {
+    last = uartReplyParserFeed(&parser, frame[i], i);
+    if (i + 1 < sizeof(frame)) TEST_ASSERT_EQUAL(kUartParseNone, last);
+  }
+  TEST_ASSERT_EQUAL(kUartParseReady, last);
+}
+
 int main(int argc, char** argv) {
   (void)argc;
   (void)argv;
@@ -91,5 +241,14 @@ int main(int argc, char** argv) {
   RUN_TEST(testEmptyStatusFrameIsFourBytes);
   RUN_TEST(testOversizedLengthIsRejected);
   RUN_TEST(testImageLongerThanTheBufferIsRejected);
+  RUN_TEST(testDroppedStartByteIsIgnoredUntilNextMarker);
+  RUN_TEST(testDroppedTrailerRecoversTheNextFrame);
+  RUN_TEST(testDroppedPayloadByteDoesNotKeepABadFrame);
+  RUN_TEST(testIdleTimeoutClearsAPartialFrame);
+  RUN_TEST(testInvalidLengthResyncsOnTheNextStartMarker);
+  RUN_TEST(testAckAndRejectFramesAreCounted);
+  RUN_TEST(testReplyParserKeepsPayloadFe);
+  RUN_TEST(testReplyParserAckThenStatus);
+  RUN_TEST(testNameListReplyUsesLengthsNotTheFirstFe);
   return UNITY_END();
 }

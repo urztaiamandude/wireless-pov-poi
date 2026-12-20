@@ -58,11 +58,11 @@ Wired in. Same Teensy I2C0 bus as the INA219, address `0x68`, AD0 low, VCC 3.3 V
 
 ### UART framing and reliability
 
-The Teensy sends an ack from `parseCommand()`. Most ESP32 routes still answer HTTP `{"status":"ok"}` as soon as the bytes are written. `readTeensyResponse()` is only used on a few SD and status paths. BLE translation can write `Serial2` from the BLE callback while the HTTP handler also writes it.
+The Teensy sends an ack from `parseCommand()`. ESP32 command routes wait for that ack, or return 504/503. Live frames stay on the write-only path because `0x05` has no ack. `g_teensyUart` is the only `Serial2` writer. BLE queues frames for the Arduino loop. Framing uses a 50 ms idle timeout and resyncs on the next `0xFF` after a bad length or trailer. The wire format is unchanged, so there is still no checksum byte.
 
-- [ ] One writer for the Teensy UART.
-- [ ] Wait for the Teensy ack (or a real error) before returning success.
-- [ ] Harden baud and framing so a dropped `0xFF` / `0xFE` cannot desync the parser. Payload `0xFE` no longer ends a command early: every command is sized by its length field, and the ESP32 counts the fixed battery and spin replies. A dropped byte can still desync the next frame.
+- [x] One writer for the Teensy UART.
+- [x] Wait for the Teensy ack (or a real error) before returning success.
+- [x] Harden baud and framing so a dropped `0xFF` / `0xFE` cannot desync the parser. Payload `0xFE` no longer ends a command early: every command is sized by its length field, and the ESP32 counts the fixed battery and spin replies. A dropped byte now times out or resyncs on the next start marker.
 
 ### SD persistence and PSRAM slots
 

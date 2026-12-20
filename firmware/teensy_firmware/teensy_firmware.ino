@@ -271,6 +271,7 @@ uint16_t strobeMicros = 300;
   uint8_t cmdBuffer[CMD_BUFFER_SIZE];
 #endif
 uint32_t cmdBufferIndex = 0;
+UartCommandParser g_uartParser;
 
 // ── LED Config EEPROM Persistence ─────────────────────────────────────────
 // Layout: addr 0 = magic (0xA5), addr 1 = numLeds, addr 2 = sacrificialLeds
@@ -648,6 +649,7 @@ void setup() {
   
   // Initialize ESP32 Serial
   ESP32_SERIAL.begin(SERIAL_BAUD);
+  uartParserInit(&g_uartParser, cmdBuffer, CMD_BUFFER_SIZE, kUartFrameIdleTimeoutMs);
   
   // Initialize FastLED
   loadLEDConfig();
@@ -1075,35 +1077,33 @@ void startupAnimation() {
 }
 
 void processSerialCommands() {
+  const uint32_t now = millis();
+  if (uartParserIdle(&g_uartParser, now) == kUartParseTimeout) {
+    Serial.println("WARNING: UART frame timed out, waiting for 0xFF");
+    cmdBufferIndex = 0;
+  }
+
   while (ESP32_SERIAL.available()) {
-    uint8_t byte = ESP32_SERIAL.read();
+    const uint8_t byte = ESP32_SERIAL.read();
+    const UartParseEvent event = uartParserFeed(&g_uartParser, byte, millis());
+    cmdBufferIndex = g_uartParser.filled;
 
-    // Start of command marker. 0xFF inside a payload is data, not a new frame.
-    if (cmdBufferIndex == 0) {
-      if (byte == kUartFrameStart) cmdBuffer[cmdBufferIndex++] = byte;
+    if (event == kUartParseTooBig) {
+      Serial.println("WARNING: Command frame exceeds buffer, resyncing");
+      cmdBufferIndex = g_uartParser.filled;
       continue;
     }
-
-    if (cmdBufferIndex >= CMD_BUFFER_SIZE) {
-      Serial.println("WARNING: Command buffer overflow, resetting");
-      cmdBufferIndex = 0;
+    if (event == kUartParseResync) {
+      Serial.println("WARNING: UART frame trailer mismatch, resyncing");
+      cmdBufferIndex = g_uartParser.filled;
       continue;
     }
+    if (event != kUartParseReady) continue;
 
-    cmdBuffer[cmdBufferIndex++] = byte;
-
-    // Every command is sized by its length field, including image pixels
-    // and pattern colors. 0xFE is the trailer only after those bytes.
-    const UartFrameStatus status = uartCommandFrameStatus(cmdBuffer, cmdBufferIndex, CMD_BUFFER_SIZE);
-    if (status == kUartNeedMore) continue;
-    if (status == kUartTooBig) {
-      Serial.println("WARNING: Command frame exceeds buffer, resetting");
-      cmdBufferIndex = 0;
-      continue;
-    }
-
-    const uint32_t frameLen = uartCommandFrameLength(cmdBuffer, cmdBufferIndex);
-    if (frameLen > 0 && cmdBuffer[frameLen - 1] == kUartFrameEnd) parseCommand();
+    // receiveImage() still reads cmdBufferIndex as the byte count.
+    cmdBufferIndex = g_uartParser.filled;
+    parseCommand();
+    uartParserReset(&g_uartParser);
     cmdBufferIndex = 0;
   }
 }
