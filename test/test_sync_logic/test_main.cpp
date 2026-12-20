@@ -344,10 +344,128 @@ void testGroupKeyAndReplay() {
   syncAuthTagForSender(keyLow, low, broadcast, frame, sizeof(frame), tagA);
   TEST_ASSERT_TRUE(syncAuthTagForLocalOrBroadcast(
       keyLow, low, other, frame, sizeof(frame), tagA));
+  TEST_ASSERT_EQUAL_INT(SYNC_AUTH_BROADCAST,
+                        syncAuthMatchDest(keyLow, low, other, frame, sizeof(frame), tagA));
+  syncAuthTagForSender(keyLow, low, high, frame, sizeof(frame), tagA);
+  TEST_ASSERT_EQUAL_INT(SYNC_AUTH_UNICAST,
+                        syncAuthMatchDest(keyLow, low, high, frame, sizeof(frame), tagA));
+  TEST_ASSERT_EQUAL_INT(SYNC_AUTH_NONE,
+                        syncAuthMatchDest(keyLow, low, other, frame, sizeof(frame), tagA));
 
   TEST_ASSERT_EQUAL_UINT32(256u, syncSendCounterAfterBoot(0));
   TEST_ASSERT_EQUAL_UINT32(512u, syncSendCounterAfterBoot(256));
   TEST_ASSERT_TRUE(syncCounterNewer(syncSendCounterAfterBoot(0xFFFFFFF0u), 0xFFFFFFF0u));
+}
+
+void testIndependentSetCommandFilter() {
+  TEST_ASSERT_FALSE(syncAcceptSetCommand(false, SYNC_AUTH_UNICAST));
+  TEST_ASSERT_FALSE(syncAcceptSetCommand(false, SYNC_AUTH_BROADCAST));
+  TEST_ASSERT_TRUE(syncAcceptSetCommand(true, SYNC_AUTH_UNICAST));
+  TEST_ASSERT_FALSE(syncAcceptSetCommand(true, SYNC_AUTH_BROADCAST));
+  TEST_ASSERT_FALSE(syncAcceptSetCommand(true, SYNC_AUTH_NONE));
+  TEST_ASSERT_TRUE(syncAcceptMirrorContent(true));
+  TEST_ASSERT_FALSE(syncAcceptMirrorContent(false));
+}
+
+void testMirrorContentChunkRoundTrip() {
+  TEST_ASSERT_EQUAL_UINT8(234, kSyncMaxPayload);
+  TEST_ASSERT_EQUAL_UINT8(230, kSyncChunkDataMax);
+  TEST_ASSERT_EQUAL_UINT32(38400u, kSyncMaxImageBytes);
+  TEST_ASSERT_EQUAL_UINT16(167, syncChunkCount(kSyncMaxImageBytes));
+  TEST_ASSERT_EQUAL_UINT8(230, syncChunkDataLen(kSyncMaxImageBytes, 0));
+  TEST_ASSERT_EQUAL_UINT8(220, syncChunkDataLen(kSyncMaxImageBytes, 166));
+  TEST_ASSERT_EQUAL_UINT8(0, syncChunkDataLen(kSyncMaxImageBytes, 167));
+
+  uint8_t src[500];
+  uint8_t dst[500];
+  for (int i = 0; i < 500; i++) src[i] = (uint8_t)(i * 3);
+  memset(dst, 0, sizeof(dst));
+
+  SyncContentBegin begin;
+  memset(&begin, 0, sizeof(begin));
+  begin.transferId = 7;
+  begin.kind = kSyncContentKindImage;
+  begin.slot = 5;
+  begin.width = 10;
+  begin.height = 10;
+  begin.totalBytes = 300;
+  begin.chunkCount = syncChunkCount(300);
+  begin.crc32 = syncCrc32(src, 300);
+  TEST_ASSERT_EQUAL_UINT16(2, begin.chunkCount);
+  TEST_ASSERT_TRUE(syncContentBeginValid(begin));
+
+  uint8_t packed[kSyncContentBeginLen];
+  syncContentPackBegin(packed, begin);
+  SyncContentBegin unpacked;
+  TEST_ASSERT_TRUE(syncContentUnpackBegin(packed, kSyncContentBeginLen, &unpacked));
+  TEST_ASSERT_EQUAL_UINT16(7, unpacked.transferId);
+  TEST_ASSERT_EQUAL_UINT32(begin.crc32, unpacked.crc32);
+
+  SyncContentRx rx;
+  TEST_ASSERT_TRUE(syncContentRxStart(&rx, unpacked));
+  uint8_t firstLen = syncChunkDataLen(300, 0);
+  TEST_ASSERT_TRUE(syncContentRxTakeChunk(&rx, dst, sizeof(dst), 7, 0, src, firstLen));
+  TEST_ASSERT_FALSE(syncContentRxComplete(&rx, dst));
+  TEST_ASSERT_TRUE(syncContentRxTakeChunk(&rx, dst, sizeof(dst), 7, 0, src, firstLen));
+  uint8_t secondLen = syncChunkDataLen(300, 1);
+  TEST_ASSERT_TRUE(syncContentRxTakeChunk(&rx, dst, sizeof(dst), 7, 1, src + 230, secondLen));
+  TEST_ASSERT_TRUE(syncContentRxComplete(&rx, dst));
+  TEST_ASSERT_EQUAL_UINT8(src[0], dst[0]);
+  TEST_ASSERT_EQUAL_UINT8(src[299], dst[299]);
+
+  dst[10] ^= 0xFF;
+  TEST_ASSERT_FALSE(syncContentRxComplete(&rx, dst));
+
+  uint8_t ack[kSyncContentAckLen];
+  syncContentPackAck(ack, 7, rx.bitmap);
+  uint16_t ackId = 0;
+  uint8_t ackBits[kSyncContentBitmapBytes];
+  TEST_ASSERT_TRUE(syncContentUnpackAck(ack, kSyncContentAckLen, &ackId, ackBits));
+  TEST_ASSERT_EQUAL_UINT16(7, ackId);
+  TEST_ASSERT_TRUE(syncBitmapComplete(ackBits, kSyncContentBitmapBytes, 2));
+
+  begin.totalBytes = 299;
+  TEST_ASSERT_FALSE(syncContentBeginValid(begin));
+  begin.slot = 200;
+  begin.totalBytes = 300;
+  TEST_ASSERT_FALSE(syncContentBeginValid(begin));
+}
+
+void testMirrorSequenceFitsOneChunk() {
+  uint8_t seq[9] = {1, 2, 1, 5, 0x07, 0xD0, 0x80 | 3, 0x03, 0xE8};
+  TEST_ASSERT_EQUAL_UINT16(1, syncChunkCount(sizeof(seq)));
+  TEST_ASSERT_EQUAL_UINT8(9, syncChunkDataLen(sizeof(seq), 0));
+  TEST_ASSERT_TRUE(sizeof(seq) <= kSyncChunkDataMax);
+
+  SyncContentBegin begin;
+  memset(&begin, 0, sizeof(begin));
+  begin.transferId = 3;
+  begin.kind = kSyncContentKindSequence;
+  begin.slot = 1;
+  begin.totalBytes = sizeof(seq);
+  begin.chunkCount = 1;
+  begin.crc32 = syncCrc32(seq, sizeof(seq));
+  TEST_ASSERT_TRUE(syncContentBeginValid(begin));
+
+  uint8_t dst[kSyncMaxSeqBytes];
+  memset(dst, 0, sizeof(dst));
+  SyncContentRx rx;
+  TEST_ASSERT_TRUE(syncContentRxStart(&rx, begin));
+  TEST_ASSERT_TRUE(syncContentRxTakeChunk(&rx, dst, sizeof(dst), 3, 0, seq, sizeof(seq)));
+  TEST_ASSERT_TRUE(syncContentRxComplete(&rx, dst));
+  TEST_ASSERT_EQUAL_UINT8(1, dst[0]);
+  TEST_ASSERT_EQUAL_UINT8(0x83, dst[6]);
+
+  begin.slot = 0;
+  TEST_ASSERT_FALSE(syncContentBeginValid(begin));
+}
+
+void testLegacySyncRoutesRemoved() {
+  TEST_ASSERT_FALSE(syncLegacyHttpRemoved(SYNC_LEGACY_STATUS));
+  TEST_ASSERT_FALSE(syncLegacyHttpRemoved(SYNC_LEGACY_DISCOVER));
+  TEST_ASSERT_FALSE(syncLegacyHttpRemoved(SYNC_LEGACY_DATA));
+  TEST_ASSERT_TRUE(syncLegacyHttpRemoved(SYNC_LEGACY_PUSH));
+  TEST_ASSERT_TRUE(syncLegacyHttpRemoved(SYNC_LEGACY_EXECUTE));
 }
 
 int main(int argc, char** argv) {
@@ -365,5 +483,9 @@ int main(int argc, char** argv) {
   RUN_TEST(testPersistRoundTrip);
   RUN_TEST(testRetiredCountersAreSeparate);
   RUN_TEST(testGroupKeyAndReplay);
+  RUN_TEST(testIndependentSetCommandFilter);
+  RUN_TEST(testMirrorContentChunkRoundTrip);
+  RUN_TEST(testMirrorSequenceFitsOneChunk);
+  RUN_TEST(testLegacySyncRoutesRemoved);
   return UNITY_END();
 }

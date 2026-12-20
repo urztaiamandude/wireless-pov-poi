@@ -336,7 +336,7 @@ The axis, bus, filter, minimum rate, and fixed-timing fallback below still stand
 
 **Alternatives**: Keep both poi as clock senders. Rejected: that is the divergence in BUG-015. A user-assigned master stored in NVS. Rejected: a dead master would need a manual failover, and the MAC order already survives a reboot. Supernova's unpaired broadcast to every poi in range. Rejected: this rig pairs two specific poi and should ignore a stranger. Copy SmartPoi or Supernova source. Rejected: SmartPoi publishes no license, and the Supernova MIT code is a different radio and packet format. The idea is used; the source is not copied.
 
-**Consequences**: ADR-006's "no clock leader" rule is superseded. A solo poi is `solo` and keeps its own show. After a pair, the lower MAC's saved show is what the follower converges to. Images and sequences are still not copied. Independent mode ignores the heartbeat and the clock, and still applies `peercmd`. The React app does not grow a sync screen in this change; the new status fields are listed in [POI_PAIRING.md](../POI_PAIRING.md).
+**Consequences**: ADR-006's "no clock leader" rule is superseded. A solo poi is `solo` and keeps its own show. After a pair, the lower MAC's saved show is what the follower converges to. Image and sequence copy is ADR-024. Independent mode ignores the heartbeat and the clock, and still applies a unicast `peercmd`. The React app does not grow a sync screen in this change; the new status fields are listed in [POI_PAIRING.md](../POI_PAIRING.md).
 
 ---
 
@@ -352,5 +352,20 @@ The axis, bus, filter, minimum rate, and fixed-timing fallback below still stand
 **Alternatives**: Edit `LED_TYPE` in the sketch by hand. Rejected: that is easy to flash onto the wrong board and does not compose with the carrier flag. A runtime chipset switch. Rejected: the strips are soldered, and FastLED's controller is a template. Drive SK9822 with the APA102 template at 6 MHz. Rejected: FastLED already has an SK9822 controller whose 12 MHz default still finishes inside a column. Raise the brightness cap because some SK9822 datasheets quote less than 60 mA. Rejected: the cap stays 199 until a measured current says the budget can move.
 
 **Consequences**: An APA102 `teensy41` build keeps the previous `addLeds` call. SK9822 builds pass 12 MHz. The 140-byte frame and the 3000 mA budget are shared. Flash `teensy41_sk9822` for SK9822 strips on the breadboard. A carrier with SK9822 strips needs `teensy41_sk9822_carrier`, not `teensy41_carrier`. The controller selection follows FastLED (Daniel Garcia; the 12 MHz default is the FastLED 3.7.6 clock, Zach Vorhies, citing Paul Stoffregen). No source from those projects is copied. See [CREDITS.md](../../CREDITS.md).
+
+---
+
+### ADR-024: Mirror copies images and sequences in ESP-NOW chunks
+
+**Date**: 2026-12-20
+**Status**: Active
+
+**Context**: ADR-022 mirrors the show heartbeat and leaves image and sequence bytes on the poi that received the upload. An ESP-NOW frame is 250 bytes, and an authenticated payload is 234. A scaled strip image is at most 38400 RGB bytes. Independent-mode `peercmd` still uses unicast `MSG_SET_*`. The legacy HTTP writers `POST /api/sync/push` and `POST /api/sync/execute` reported success without applying a show. `MAX_BRIGHTNESS` stays 199.
+
+**Decision**: In mirror mode, unicast the scaled image or the sequence body to each paired peer as `MSG_CONTENT_BEGIN` (`0x50`), `MSG_CONTENT_CHUNK` (`0x51`, 230 data bytes), and `MSG_CONTENT_ACK` (`0x52`) with a chunk bitmap. Retransmit missing chunks. Apply the bytes on the receiver only when the CRC-32 matches. Independent mode does not copy content. Independent mode applies `MSG_SET_*` only when the packet is tagged for this MAC, which is how `peercmd` is delivered. A broadcast `MSG_SET_*` is ignored. Remove the two broken HTTP sync writers. Keep the mDNS list routes.
+
+**Alternatives**: Put the image on the once-a-second heartbeat. Rejected: the heartbeat has to stay inside one frame. Ask the Teensy to read an image back over UART. Rejected for this change: there is no such command, so an SD load still does not copy. Move `peercmd` onto `MSG_PEER_CMD`. Rejected: the pairing doc already delivers `peercmd` as a unicast `MSG_SET_*`. Implement the HTTP writers against ESP-NOW. Rejected: each poi is its own access point, and the execute route never received a usable body from the dashboard.
+
+**Consequences**: A mirror upload can take on the order of 167 chunks plus ACKs. The ESP32 keeps the last image in RAM for a peer that comes back; a reboot clears that cache. Live frames and SD loads are still local. Two real poi have not been tried. See [POI_PAIRING.md](../POI_PAIRING.md).
 
 ---

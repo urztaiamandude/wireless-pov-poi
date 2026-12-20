@@ -57,7 +57,7 @@ The "native app" is the Capacitor wrapper around the same React code, so it has 
 
 - **UI controls that call nonexistent endpoints:** none. Every API path used by `ui/` and by `rootPage` is registered in `setupWebServer` (`esp` 404–463).
 - **Mismatches:**
-  - `ui/components/Dashboard.tsx:942` posts `{action, val}` to `/api/sync/execute`. That handler needs `peerId` (`esp` 4243), so it returns 400, and the UI swallows the error.
+  - Dashboard no longer posts to `/api/sync/execute`. That route is removed. Mirror copy is ESP-NOW.
   - The rootPage image width maximum is 100 (`esp` 851), while React and the firmware allow 400.
   - The rootPage `content-index` maximum is 17 (`esp` 748).
   - The Dashboard "Synchronized" toggle is client-side only. Every command targets the connected poi, and `DEFAULT_DEVICES` holds a single hardcoded `POV_LEADER` entry (`Dashboard.tsx:40`).

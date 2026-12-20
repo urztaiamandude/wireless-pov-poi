@@ -4,6 +4,18 @@ Entries are reverse-chronological. Search this file before debugging any recurri
 
 ---
 
+### 2026-12-20 — BUG-019: Mirror skipped images, and legacy sync routes reported success without applying
+
+**Issue**: Mirror mode copied mode, pattern, brightness, frame rate, and the clock, and left an uploaded image or sequence on the poi that received the HTTP request. `POST /api/sync/push` acknowledged a body it did not apply. `POST /api/sync/execute` answered `settingsUpdated: true` even when the peer was offline and nothing was sent. Independent mode applied every paired `MSG_SET_*`, including a broadcast.
+
+**Root Cause**: The show heartbeat has no image bytes, and ESP-NOW frames stop at 250 bytes. The HTTP sync handlers were stubs. `MSG_SET_*` had no unicast check, so a broadcast could override a poi in independent mode. `peercmd` is the intentional unicast of those same messages.
+
+**Solution**: Mirror unicasts the scaled RGB or the sequence body as `MSG_CONTENT_BEGIN` / `MSG_CONTENT_CHUNK` / `MSG_CONTENT_ACK`, 230 data bytes per chunk, with a CRC-32 check before the UART write. Independent mode applies `MSG_SET_*` only when the HMAC is tagged for this MAC. The two broken HTTP routes are removed. `test_sync_logic` covers chunk reassembly, the unicast filter, and the removed routes.
+
+**Prevention**: Keep image copy on the ESP-NOW path. Do not restore an HTTP sync route that reports success without applying the body. Leave the two-poi hardware check open until it has been run.
+
+---
+
 ### 2026-12-20 — BUG-018: `CC_SET_PATTERN_ALL` blanked the strip
 
 **Issue**: BLE `CC_SET_PATTERN_ALL` (`0x06`) sent UART mode 2 with index `0xFF`. `displayPattern()` treated any index `>= MAX_PATTERNS` as invalid and cleared the LEDs.
