@@ -40,7 +40,7 @@ The length byte is dropped. A Teensy ack is `0xFF 0xAA <cmd> 0xFE` (four bytes, 
 
 `CC_SUCCESS` (`0x00`) and `CC_ERROR` (`0x01`) are constants in the header. The bridge never sends them. A client that waits for `D0 00 D1` will not see a success.
 
-The BLE callback queues the Teensy frame. The Arduino loop sends one queued command, waits for the Teensy reply, and forwards that reply in the notify format above. Status, battery, list, and reject frames are forwarded the same way. A live frame (`0x05`) has no Teensy reply, so the bridge sends no notify. If the queue is full, or the Teensy does not answer, the notify is `0xD0 0xAB 0xD1`.
+The BLE callback queues the Teensy frame. The Arduino loop sends one queued command, waits for the Teensy reply that belongs to that command, and forwards that reply in the notify format above. An ack must carry the same command byte. A status, battery, list, or self-test reply must carry that command's marker. A late reply from an earlier command is skipped. Status, battery, list, and reject frames are forwarded the same way. A list reply may be longer than the 1024-byte command buffer; the bridge reads up to the 4100-byte UART reply cap. A live frame (`0x05`) has no Teensy reply, so the bridge sends no notify. Self-test (`0x17`) keeps the UART session until the finished `0xB4` report, or until the 8 second timeout. If the queue is full, or the Teensy does not answer, the notify is `0xD0 0xAB 0xD1`. A queue-full reject is sent after the replies for commands that were already queued.
 
 ## Opcodes the bridge handles
 

@@ -353,6 +353,26 @@ inline bool uartCommandSendsAck(uint8_t cmd) {
   }
 }
 
+// Data marker the Teensy sends for this command, or 0 when the reply is an
+// ack/reject, or when the command has no reply (live 0x05).
+inline uint8_t uartCommandDataMarker(uint8_t cmd, const uint8_t* payload, uint8_t payloadLen) {
+  switch (cmd) {
+    case 0x0A: return 0xBD;
+    case 0x10: return 0xBB;
+    case 0x11: return 0xBE;
+    case 0x12: return 0xB1;
+    case 0x14: return 0xBF;
+    case 0x15: return 0xB2;
+    case 0x17: return 0xB4;
+    case 0x21: return 0xCC;
+    case 0x23: return 0xDD;
+    case 0x30:
+      if (payload != 0 && payloadLen >= 1 && payload[0] == 0x03) return 0xCD;
+      return 0;
+    default: return 0;
+  }
+}
+
 inline bool uartAckMatches(const uint8_t* frame, uint32_t filled, uint8_t cmd) {
   return frame != 0 && filled >= 4 && frame[0] == kUartFrameStart &&
          frame[1] == kUartAckMarker && frame[2] == cmd && frame[3] == kUartFrameEnd;
@@ -361,6 +381,16 @@ inline bool uartAckMatches(const uint8_t* frame, uint32_t filled, uint8_t cmd) {
 inline bool uartRejectMatches(const uint8_t* frame, uint32_t filled, uint8_t cmd) {
   return frame != 0 && filled >= 4 && frame[0] == kUartFrameStart &&
          frame[1] == kUartRejectMarker && frame[2] == cmd && frame[3] == kUartFrameEnd;
+}
+
+// 1 when this complete reply is the ack, reject, or data marker for cmd.
+// A late reply from an earlier command does not match.
+inline int uartReplyBelongsToCommand(uint8_t cmd, const uint8_t* payload, uint8_t payloadLen,
+                                     const uint8_t* frame, uint32_t frameLen) {
+  if (frame == 0 || frameLen < 3 || frame[0] != kUartFrameStart) return 0;
+  if (uartAckMatches(frame, frameLen, cmd) || uartRejectMatches(frame, frameLen, cmd)) return 1;
+  const uint8_t marker = uartCommandDataMarker(cmd, payload, payloadLen);
+  return (marker != 0 && frame[1] == marker) ? 1 : 0;
 }
 
 // Length of a complete Teensy reply already in buf, or 0 if it is not complete.

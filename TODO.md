@@ -58,7 +58,7 @@ Wired in. Same Teensy I2C0 bus as the INA219, address `0x68`, AD0 low, VCC 3.3 V
 
 ### UART framing and reliability
 
-The Teensy sends an ack from `parseCommand()`. ESP32 command routes wait for that ack, or return 504/503. Live frames stay on the write-only path because `0x05` has no ack. `g_teensyUart` is the only `Serial2` writer. BLE queues frames for the Arduino loop, which forwards the Teensy reply as `0xD0 AA D1`. After an ack timeout the writer discards a late matching ack. Framing uses a 50 ms idle timeout and resyncs on the next `0xFF` after a bad length or trailer. The wire format is unchanged, so there is still no checksum byte.
+The Teensy sends an ack from `parseCommand()`. ESP32 command routes wait for that ack, or return 504/503. Live frames stay on the write-only path because `0x05` has no ack. `g_teensyUart` is the only `Serial2` writer. BLE queues frames for the Arduino loop, which forwards the Teensy reply as `0xD0 AA D1` only when that reply belongs to the command just sent. Self-test holds the UART session across every `0xB4` report. After an ack timeout the writer discards a late matching ack. Framing uses a 50 ms idle timeout and resyncs on the next `0xFF` after a bad length or trailer. The wire format is unchanged, so there is still no checksum byte.
 
 - [x] One writer for the Teensy UART.
 - [x] Wait for the Teensy ack (or a real error) before returning success.

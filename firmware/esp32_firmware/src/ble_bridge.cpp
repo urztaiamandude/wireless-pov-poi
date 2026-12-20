@@ -93,10 +93,9 @@ void BLEBridge::notifyReject() {
 }
 
 void BLEBridge::forwardTeensyReply(const uint8_t* frame, size_t frameLen) {
-    uint8_t bleResponse[BLE_UART_FRAME_MAX];
-    const uint32_t notifyLen = uartReplyToBleNotify(frame, (uint32_t)frameLen, bleResponse, sizeof(bleResponse));
+    const uint32_t notifyLen = uartReplyToBleNotify(frame, (uint32_t)frameLen, bleNotifyBuf, sizeof(bleNotifyBuf));
     if (notifyLen == 0) return;
-    sendResponse(bleResponse, notifyLen);
+    sendResponse(bleNotifyBuf, notifyLen);
 }
 
 uint32_t BLEBridge::replyTimeoutMs(uint8_t cmd, const uint8_t* payload, uint8_t payloadLen) const {
@@ -128,56 +127,61 @@ bool BLEBridge::enqueueTeensyFrame(uint8_t cmd, const uint8_t* frame, uint16_t f
 void BLEBridge::drainTeensyQueue() {
     if (teensyUart == nullptr) return;
 
+    // One command per loop so a 400 ms ack wait cannot fill the queue while
+    // this drain is still sending earlier frames. A queue-full reject waits
+    // until those earlier replies have been forwarded, so a client that
+    // matches notifies in order does not treat the drop as an earlier result.
+    if (bleUartQueueTail != bleUartQueueHead) {
+        uint8_t frame[BLE_UART_FRAME_MAX];
+        uint16_t frameLen = 0;
+        uint8_t cmd = 0;
+        portENTER_CRITICAL(&bleUartMux);
+        frameLen = bleUartQueueLen[bleUartQueueTail];
+        cmd = bleUartQueueCmd[bleUartQueueTail];
+        memcpy(frame, bleUartQueue[bleUartQueueTail], frameLen);
+        bleUartQueueTail = (uint8_t)((bleUartQueueTail + 1) % BLE_UART_QUEUE_SLOTS);
+        portEXIT_CRITICAL(&bleUartMux);
+
+        const uint8_t payloadLen = frame[2];
+        const uint8_t* payload = payloadLen > 0 ? &frame[3] : nullptr;
+        if (cmd == 0x05) {
+            teensyUart->sendLive(payload, payloadLen);
+        } else if (!teensyUart->beginSession()) {
+            if (deviceConnected) notifyReject();
+        } else {
+            size_t replyLen = 0;
+            const uint32_t timeoutMs = replyTimeoutMs(cmd, payload, payloadLen);
+            const uint32_t started = millis();
+            // Hold the session across every self-test report. commandForward
+            // takes the recursive mutex again and releases only its own hold.
+            if (!teensyUart->commandForward(cmd, payload, payloadLen, bleReplyBuf, sizeof(bleReplyBuf), replyLen, timeoutMs)) {
+                if (deviceConnected) notifyReject();
+            } else {
+                if (deviceConnected) forwardTeensyReply(bleReplyBuf, replyLen);
+                // Byte 3 is the running flag on a 0xB4 report.
+                bool selfTestDone = replyLen >= 4 && bleReplyBuf[1] == 0xB4 && bleReplyBuf[3] == 0;
+                while (cmd == 0x17 && !selfTestDone && (millis() - started) < timeoutMs) {
+                    replyLen = 0;
+                    if (!teensyUart->readCommandReply(cmd, payload, payloadLen, bleReplyBuf, sizeof(bleReplyBuf), replyLen, 400)) {
+                        continue;
+                    }
+                    if (deviceConnected) forwardTeensyReply(bleReplyBuf, replyLen);
+                    selfTestDone = replyLen >= 4 && bleReplyBuf[1] == 0xB4 && bleReplyBuf[3] == 0;
+                }
+            }
+            teensyUart->endSession();
+        }
+    }
+
     uint8_t dropped = 0;
     portENTER_CRITICAL(&bleUartMux);
-    dropped = bleQueueDropPending;
-    bleQueueDropPending = 0;
+    const bool queueEmpty = bleUartQueueTail == bleUartQueueHead;
+    if (queueEmpty) {
+        dropped = bleQueueDropPending;
+        bleQueueDropPending = 0;
+    }
     portEXIT_CRITICAL(&bleUartMux);
     if (dropped && deviceConnected) notifyReject();
-
-    // One command per loop so a 400 ms ack wait cannot fill the queue while
-    // this drain is still sending earlier frames.
-    if (bleUartQueueTail == bleUartQueueHead) return;
-
-    uint8_t frame[BLE_UART_FRAME_MAX];
-    uint16_t frameLen = 0;
-    uint8_t cmd = 0;
-    portENTER_CRITICAL(&bleUartMux);
-    frameLen = bleUartQueueLen[bleUartQueueTail];
-    cmd = bleUartQueueCmd[bleUartQueueTail];
-    memcpy(frame, bleUartQueue[bleUartQueueTail], frameLen);
-    bleUartQueueTail = (uint8_t)((bleUartQueueTail + 1) % BLE_UART_QUEUE_SLOTS);
-    portEXIT_CRITICAL(&bleUartMux);
-
-    const uint8_t payloadLen = frame[2];
-    const uint8_t* payload = payloadLen > 0 ? &frame[3] : nullptr;
-    if (cmd == 0x05) {
-        teensyUart->sendLive(payload, payloadLen);
-        return;
-    }
-
-    uint8_t reply[BLE_UART_FRAME_MAX];
-    size_t replyLen = 0;
-    const uint32_t timeoutMs = replyTimeoutMs(cmd, payload, payloadLen);
-    if (!teensyUart->commandForward(cmd, payload, payloadLen, reply, sizeof(reply), replyLen, timeoutMs)) {
-        if (deviceConnected) notifyReject();
-        return;
-    }
-    if (deviceConnected) forwardTeensyReply(reply, replyLen);
-
-    // Self-test answers with several 0xB4 reports. Forward each one until the
-    // run finishes or the same timeout expires. Byte 3 is the running flag.
-    const bool selfTestDone = replyLen >= 4 && reply[1] == 0xB4 && reply[3] == 0;
-    if (cmd == 0x17 && !selfTestDone && teensyUart->beginSession()) {
-        const uint32_t start = millis();
-        while ((millis() - start) < timeoutMs) {
-            replyLen = 0;
-            if (!teensyUart->readAnyReply(reply, sizeof(reply), replyLen, 400)) continue;
-            if (deviceConnected) forwardTeensyReply(reply, replyLen);
-            if (replyLen >= 4 && reply[1] == 0xB4 && reply[3] == 0) break;
-        }
-        teensyUart->endSession();
-    }
 }
 
 void BLEBridge::onBLEDataReceived(uint8_t* data, size_t length) {

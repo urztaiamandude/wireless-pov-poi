@@ -10,7 +10,8 @@
  * frames (0x05) have no ack; sendLive() returns after the UART write so
  * POST /api/live stays responsive. After a timeout the writer holds the
  * session for a short grace and discards a late matching ack, so a retry
- * cannot treat that late ack as its own success.
+ * cannot treat that late ack as its own success. commandForward() accepts
+ * only the ack, reject, or data marker for the command just written.
  */
 
 #ifndef TEENSY_UART_H
@@ -44,6 +45,8 @@ public:
   bool readReply(uint8_t marker, uint8_t* payload, size_t maxLen, size_t& payloadLen,
                  uint32_t timeoutMs, int expectedPayload = -1);
   bool readAnyReply(uint8_t* frame, size_t maxLen, size_t& frameLen, uint32_t timeoutMs);
+  bool readCommandReply(uint8_t cmd, const uint8_t* payload, uint8_t len,
+                        uint8_t* frame, size_t maxLen, size_t& frameLen, uint32_t timeoutMs);
 
   TeensyAckResult commandAck(uint8_t cmd, const uint8_t* payload, uint8_t len,
                              uint32_t timeoutMs = 400);

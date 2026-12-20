@@ -230,7 +230,42 @@ bool TeensyUart::readAnyReply(uint8_t* frame, size_t maxLen, size_t& frameLen, u
       continue;
     }
     const uint32_t readyLen = uartReplyFrameLength(parser.buf, parser.filled, sizeof(frameBuf_));
-    if (readyLen < 3 || readyLen > maxLen) {
+    if (readyLen < 3) {
+      uartReplyParserReset(&parser);
+      continue;
+    }
+    // A complete frame that does not fit will not shrink on the next byte.
+    if (readyLen > maxLen) return false;
+    memcpy(frame, parser.buf, readyLen);
+    frameLen = readyLen;
+    return true;
+  }
+  return false;
+}
+
+bool TeensyUart::readCommandReply(uint8_t cmd, const uint8_t* payload, uint8_t len,
+                                  uint8_t* frame, size_t maxLen, size_t& frameLen, uint32_t timeoutMs) {
+  frameLen = 0;
+  if (serial_ == nullptr || frame == nullptr) return false;
+  UartReplyParser parser;
+  uartReplyParserInit(&parser, frameBuf_, sizeof(frameBuf_), kUartFrameIdleTimeoutMs);
+  const uint32_t start = millis();
+  while ((millis() - start) < timeoutMs) {
+    uint8_t byte = 0;
+    if (!readByteUnlocked(byte, start, timeoutMs)) break;
+    const UartParseEvent event = uartReplyParserFeed(&parser, byte, millis());
+    if (event != kUartParseReady) continue;
+    if (noteReplyUnlocked(parser)) {
+      uartReplyParserReset(&parser);
+      continue;
+    }
+    const uint32_t readyLen = uartReplyFrameLength(parser.buf, parser.filled, sizeof(frameBuf_));
+    if (readyLen < 3) {
+      uartReplyParserReset(&parser);
+      continue;
+    }
+    if (readyLen > maxLen) return false;
+    if (!uartReplyBelongsToCommand(cmd, payload, len, parser.buf, readyLen)) {
       uartReplyParserReset(&parser);
       continue;
     }
@@ -274,7 +309,7 @@ bool TeensyUart::commandForward(uint8_t cmd, const uint8_t* payload, uint8_t len
   drainRxUnlocked();
   bool ok = false;
   if (writeCommand(cmd, payload, len)) {
-    ok = readAnyReply(frame, maxLen, frameLen, timeoutMs);
+    ok = readCommandReply(cmd, payload, len, frame, maxLen, frameLen, timeoutMs);
   }
   if (!ok && cmd != 0x05) {
     if (uartCommandSendsAck(cmd)) discardLateAckUnlocked(cmd, 150);

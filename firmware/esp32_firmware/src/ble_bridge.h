@@ -68,9 +68,14 @@ private:
     TeensyUart* teensyUart;
     static const int BLE_UART_QUEUE_SLOTS = 8;
     static const int BLE_UART_FRAME_MAX = 1024;
+    // Pattern-list replies are sized up to 4096 payload bytes on the HTTP path.
+    // The UART reply parser cap is 4100, so the BLE reply buffer matches that.
+    static const int BLE_UART_REPLY_MAX = 4100;
     uint8_t bleUartQueue[BLE_UART_QUEUE_SLOTS][BLE_UART_FRAME_MAX];
     uint16_t bleUartQueueLen[BLE_UART_QUEUE_SLOTS];
     uint8_t bleUartQueueCmd[BLE_UART_QUEUE_SLOTS];
+    uint8_t bleReplyBuf[BLE_UART_REPLY_MAX];
+    uint8_t bleNotifyBuf[BLE_UART_REPLY_MAX];
     volatile uint8_t bleUartQueueHead;
     volatile uint8_t bleUartQueueTail;
     volatile uint8_t bleQueueDropPending;

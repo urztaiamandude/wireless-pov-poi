@@ -246,6 +246,53 @@ void testBleNotifyKeepsStatusAndBatteryPayload() {
   TEST_ASSERT_EQUAL_UINT8(0xD1, notify[10]);
 }
 
+void testReplyMustMatchTheCommand() {
+  const uint8_t brightnessAck[] = {0xFF, 0xAA, 0x06, 0xFE};
+  const uint8_t modeAck[] = {0xFF, 0xAA, 0x01, 0xFE};
+  const uint8_t status[] = {0xFF, 0xBB, 0x01, 0x02, 0x01, 0xFE};
+  const uint8_t battery[] = {0xFF, 0xBE, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0xFE};
+  const uint8_t reject[] = {0xFF, 0xAB, 0x13, 0xFE};
+  const uint8_t listCmd = 0x03;
+  const uint8_t saveCmd = 0x01;
+  const uint8_t patternList[] = {0xFF, 0xCD, 0x00, 0xFE};
+  const uint8_t patternAck[] = {0xFF, 0xAA, 0x30, 0xFE};
+
+  TEST_ASSERT_EQUAL_INT(1, uartReplyBelongsToCommand(0x06, 0, 0, brightnessAck, 4));
+  TEST_ASSERT_EQUAL_INT(0, uartReplyBelongsToCommand(0x06, 0, 0, modeAck, 4));
+  TEST_ASSERT_EQUAL_INT(0, uartReplyBelongsToCommand(0x06, 0, 0, status, 6));
+  TEST_ASSERT_EQUAL_INT(1, uartReplyBelongsToCommand(0x10, 0, 0, status, 6));
+  TEST_ASSERT_EQUAL_INT(0, uartReplyBelongsToCommand(0x10, 0, 0, brightnessAck, 4));
+  TEST_ASSERT_EQUAL_INT(1, uartReplyBelongsToCommand(0x11, 0, 0, battery, 11));
+  TEST_ASSERT_EQUAL_INT(0, uartReplyBelongsToCommand(0x11, 0, 0, status, 6));
+  TEST_ASSERT_EQUAL_INT(1, uartReplyBelongsToCommand(0x13, 0, 0, reject, 4));
+  TEST_ASSERT_EQUAL_INT(0, uartReplyBelongsToCommand(0x16, 0, 0, reject, 4));
+  TEST_ASSERT_EQUAL_UINT8(0xCD, uartCommandDataMarker(0x30, &listCmd, 1));
+  TEST_ASSERT_EQUAL_UINT8(0, uartCommandDataMarker(0x30, &saveCmd, 1));
+  TEST_ASSERT_EQUAL_INT(1, uartReplyBelongsToCommand(0x30, &listCmd, 1, patternList, 4));
+  TEST_ASSERT_EQUAL_INT(0, uartReplyBelongsToCommand(0x30, &saveCmd, 1, patternList, 4));
+  TEST_ASSERT_EQUAL_INT(1, uartReplyBelongsToCommand(0x30, &saveCmd, 1, patternAck, 4));
+  TEST_ASSERT_EQUAL_UINT8(0, uartCommandDataMarker(0x05, 0, 0));
+}
+
+void testNameListLongerThanBleCommandBufferStillFitsUart() {
+  // A list reply can exceed the 1024-byte BLE command buffer. The UART
+  // parser cap is 4100, and the frame is still sized by the name lengths.
+  uint8_t frame[1200];
+  uint32_t pos = 0;
+  frame[pos++] = 0xFF;
+  frame[pos++] = 0xCC;
+  frame[pos++] = 40;
+  for (uint8_t i = 0; i < 40; i++) {
+    frame[pos++] = 28;
+    for (uint8_t j = 0; j < 28; j++) frame[pos++] = (uint8_t)('a' + (i % 26));
+  }
+  frame[pos++] = 0xFE;
+  TEST_ASSERT_TRUE(pos > 1024);
+  TEST_ASSERT_EQUAL_UINT32(pos, uartNameListFrameLength(frame, pos, 4100));
+  TEST_ASSERT_EQUAL(kUartFrameReady, uartReplyFrameStatus(frame, pos, 4100));
+  TEST_ASSERT_EQUAL(kUartTooBig, uartReplyFrameStatus(frame, pos, 1024));
+}
+
 void testLateAckAfterTimeoutIsDiscardedOnce() {
   UartAckGate gate;
   uartAckGateInit(&gate);
@@ -303,5 +350,7 @@ int main(int argc, char** argv) {
   RUN_TEST(testBleNotifyDropsAckCommandByte);
   RUN_TEST(testBleNotifyKeepsStatusAndBatteryPayload);
   RUN_TEST(testLateAckAfterTimeoutIsDiscardedOnce);
+  RUN_TEST(testReplyMustMatchTheCommand);
+  RUN_TEST(testNameListLongerThanBleCommandBufferStillFitsUart);
   return UNITY_END();
 }
