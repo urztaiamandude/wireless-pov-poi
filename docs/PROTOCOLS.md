@@ -34,14 +34,14 @@ RGB is row-major. Row 0 is the bottom of the picture and is copied to LED 0. The
 
 | CMD | Meaning | Payload |
 |---|---|---|
-| `0x01` | Set mode | mode, index |
+| `0x01` | Set mode | mode, index. Mode 2 with index `0xFF` auto-cycles active pattern slots (4 s each) from the synced millisecond clock. Status then reports index 255. Any other pattern index shows that slot. |
 | `0x02` | Upload image | 16-bit length, then width, height, RGB |
-| `0x03` | Upload pattern | pattern body |
+| `0x03` | Upload pattern | 9 bytes: slot, type, r1, g1, b1, r2, g2, b2, speed. Slot and type are 0–18. |
 | `0x04` | Upload sequence | sequence body |
 | `0x05` | Live frame | RGB for the current display height |
 | `0x06` | Brightness | One byte. Both sides clamp it to `MAX_BRIGHTNESS` (199). |
 | `0x07` | Frame rate | uint16 FPS, big-endian. A 1-byte payload is a legacy delay in milliseconds. |
-| `0x08` | Sync time offset | int32 milliseconds, big-endian |
+| `0x08` | Synced millisecond clock | int32 milliseconds, big-endian. The Teensy latches `offset = received - millis()`. Payload `0` clears the offset. |
 | `0x09` | LED config | physical LED count, sacrificial count |
 | `0x0A` | Read LED config | none. Reply is `0xFF 0xBD num sacrificial display 0xFE` |
 | `0x0B` | Next image slot | slot index. The Teensy accepts `0 .. MAX_IMAGES-1` (0–199 on the PSRAM build) and resets the slot to 0 after the next `0x02`. The ESP32 only sends 0–127. Sequence items store an image index in 7 bits, so slots 128–199 cannot be played from a sequence. |
@@ -181,7 +181,7 @@ HTTP is the API both UIs use. The endpoint list in the firmware is the authority
 
 ## BLE
 
-The ESP32 BLE bridge speaks Nordic UART Service and translates those packets into the `0xFF … 0xFE` frames above. It does not send UTF-8 command lines. Details: [BLE_PROTOCOL.md](BLE_PROTOCOL.md).
+The ESP32 BLE bridge speaks Nordic UART Service and translates those packets into the `0xFF … 0xFE` frames above. It does not send UTF-8 command lines. `CC_SET_PATTERN` (`0x04`) becomes UART `0x03` with a 9-byte slot-first body: an 8-byte type-first BLE payload gets slot 0 inserted. `CC_SET_PATTERN_ALL` (`0x06`) becomes UART `0x01` mode 2 index `0xFF`, which auto-cycles active pattern slots. Details: [BLE_PROTOCOL.md](BLE_PROTOCOL.md).
 
 ## Multi-poi
 

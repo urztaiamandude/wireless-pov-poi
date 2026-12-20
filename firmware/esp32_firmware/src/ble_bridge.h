@@ -43,7 +43,9 @@
 #define CHARACTERISTIC_UUID_RX "6e400002-b5a3-f393-e0a9-e50e24dcca9e"  // Receive from app
 #define CHARACTERISTIC_UUID_TX "6e400003-b5a3-f393-e0a9-e50e24dcca9e"  // Send to app
 
-// Command codes (Open-Pixel-Poi compatible)
+// Command codes. Opcode numbers follow Open-Pixel-Poi by Mitch Lustig
+// (GitHub Mitchlol), GPL-3.0. Names and numbers only; no source copied.
+// https://github.com/Mitchlol/Open-Pixel-Poi
 #define CC_SUCCESS           0x00
 #define CC_ERROR             0x01
 #define CC_SET_BRIGHTNESS    0x02

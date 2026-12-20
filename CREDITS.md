@@ -43,6 +43,8 @@ The gap analysis notes the packed R3G3B2 pixel as a reference and does not recom
 
 The gap analysis uses it for the button menu, battery UX, timed sequencer, BLE app, and current limiting. Those are not in this sync change. The starter Bank A / Pattern Library treats each pattern as an image the performer picks and uploads, which is the Open Pixel Poi idea. No GPL source is copied.
 
+The BLE bridge reuses the Open-Pixel-Poi opcode numbers, including `CC_SET_PATTERN` (`0x04`) and `CC_SET_PATTERN_ALL` (`0x06`). Auto-cycle on `0x06` is that project's "play every stored pattern" idea, applied to this firmware's 19 pattern slots. Open-Pixel-Poi `CC_SET_PATTERN` uploads a bitmap; this poi's `0x04` body is the type-and-color pattern record in [docs/BLE_PROTOCOL.md](docs/BLE_PROTOCOL.md). No GPL source is copied.
+
 ## pov-library
 
 - https://github.com/shurik179/pov-library (the gap analysis also looked at the fork `urztaiamandude/pov-library` at `d95651e`)

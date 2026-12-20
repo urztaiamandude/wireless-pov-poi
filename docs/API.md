@@ -304,7 +304,7 @@ USB serial on either board accepts a line `selftest`. On the ESP32 that line sen
 
 Both fields are optional. Omitted fields stay at the ESP32's current values, and those current values are what is sent. Invalid JSON is **400** `{"error":"Invalid JSON"}`. A missing body is **400** `{"error":"No data"}`. There is no range check.
 
-Success: **200** `{"status":"ok"}`. UART `0x01` with `[mode][index]`. In mirror mode the leader publishes this on the show heartbeat.
+Success: **200** `{"status":"ok"}`. UART `0x01` with `[mode][index]`. Mode 2 with index `255` auto-cycles active pattern slots. In mirror mode the leader publishes this on the show heartbeat.
 
 ## POST `/api/brightness`
 

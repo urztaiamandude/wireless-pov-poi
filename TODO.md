@@ -74,8 +74,8 @@ Images (`.pov` in `/poi_images`) and pattern presets (`.pat` in `/poi_patterns`)
 
 ### BLE
 
-- [ ] `CC_SET_PATTERN` (`0x04`) only swaps the opcode to Teensy `0x03` and copies the payload. The Teensy reads `slot, type, r1, g1, b1, r2, g2, b2, speed`. A type-first body stores the type in `slot`. See [docs/BLE_PROTOCOL.md](docs/BLE_PROTOCOL.md).
-- [ ] `CC_SET_PATTERN_ALL` (`0x06`) sends mode 2 with index `0xFF`. The Teensy stores that index and clears the LEDs. Auto-cycle is not implemented.
+- [x] `CC_SET_PATTERN` (`0x04`) maps to Teensy `0x03` with the 9-byte body `slot, type, r1, g1, b1, r2, g2, b2, speed`. An 8-byte type-first payload gets slot 0 inserted. A 9-byte slot-first payload is forwarded as-is. See [docs/BLE_PROTOCOL.md](docs/BLE_PROTOCOL.md).
+- [x] `CC_SET_PATTERN_ALL` (`0x06`) sends mode 2 with index `0xFF`. The Teensy auto-cycles active pattern slots every 4 seconds from the synced clock and wraps.
 
 ### OTA
 

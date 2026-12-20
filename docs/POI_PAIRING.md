@@ -31,7 +31,7 @@ ESP-NOW encryption stays off, because a broadcast cannot be encrypted and the he
 
 The poi with the lowest MAC among the saved peers is the leader. A poi with no peers is `solo` and keeps its own show. `GET /api/multipoi/status` reports `role` as `solo`, `leader`, or `follower`.
 
-Only the leader sends `MSG_SYNC_TIME` (`0x30`), and only while mirror mode has an online peer. The follower sets the Teensy offset (`0x08`) to `leaderMillis - localMillis + rtt/2`. Round-trip samples over 50 ms are dropped, so a busy loop leaves the correction at 0 and the one-way leader clock is still applied. The follower answers `MSG_TIME_PING` (`0x31`) with `MSG_TIME_PONG` (`0x32`). Leaving mirror mode, or unpairing the last peer, sends offset 0. The leader does not adopt the follower's clock.
+Only the leader sends `MSG_SYNC_TIME` (`0x30`), and only while mirror mode has an online peer. The follower computes `leaderMillis - localMillis + rtt/2`. Round-trip samples over 50 ms are dropped, so a busy loop leaves the correction at 0 and the one-way leader clock is still applied. UART `0x08` then carries the ESP32 synced millisecond clock (`localMillis + offset` on the follower, leader `millis()` on the leader). The Teensy latches `offset = received - teensyMillis`, so a Teensy reboot does not keep an offset from the previous uptime. The leader refreshes its own Teensy on the same 5 s clock period. The follower answers `MSG_TIME_PING` (`0x31`) with `MSG_TIME_PONG` (`0x32`). Leaving mirror mode, or unpairing the last peer, sends `0` and clears the latch. The leader does not adopt the follower's clock.
 
 ### Show heartbeat
 
