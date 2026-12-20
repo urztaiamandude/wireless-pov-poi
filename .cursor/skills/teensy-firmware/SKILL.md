@@ -13,7 +13,7 @@ Use `esp32-firmware` for the Wi-Fi API, BLE, or ESP-NOW. Use `esp32-webapp` for 
 
 One sketch: `firmware/teensy_firmware/teensy_firmware.ino`. The root `platformio.ini` builds it (`src_dir = firmware/teensy_firmware`). Do not add a second Teensy tree, and do not add an `esp32s3` environment to that file.
 
-Host tests compile headers that use no Arduino types: `LedPower.h`, `BuckBoardMode.h`, `SpinGeometry.h`, `PovImageScale.h`, `UartFrame.h`, `SelfTestLogic.h`, `PatternAutoCycle.h`, `SyncClock.h`. `BatteryMonitor.h` and `SpinSensor.h` are included by the sketch. `BMPImageReader.h` and `BMPImageSequence.h` are unused. Leave them until a change wires them in.
+Host tests compile headers that use no Arduino types: `LedPower.h`, `BuckBoardMode.h`, `SpinGeometry.h`, `PovImageScale.h`, `UartFrame.h`, `SelfTestLogic.h`, `PatternAutoCycle.h`, `SyncClock.h`, `FrameRate.h`, `ImageSlots.h`, `SequenceStore.h`. `BatteryMonitor.h` and `SpinSensor.h` are included by the sketch. `BMPImageReader.h` and `BMPImageSequence.h` are unused. Leave them until a change wires them in.
 
 ## Guardrails
 
@@ -23,7 +23,7 @@ Host tests compile headers that use no Arduino types: `LedPower.h`, `BuckBoardMo
 - LED loops use `g_displayLedStart` and `g_displayLeds`. `NUM_LEDS` stays 32. `DEFAULT_SACRIFICIAL_LEDS` stays 0. FastLED is the only LED library. `COLOR_ORDER` is `BGR`.
 - The display loop stays non-blocking. `images[]` and `cmdBuffer` are `EXTMEM`. The sketch halts if the two 8 MB PSRAM chips are missing.
 - These are leash poi. Columns advance by `degreesPerColumn` (`SpinGeometry.h`). Do not stretch one image across 360 degrees, polar-map LED 0 as a hub, or give inner and outer LEDs different radii. The full rule is the spin-geometry section of AGENTS.md.
-- The SD card is on the Teensy. UART to the ESP32 is `Serial1` (pins 0 and 1) at 115200. The only frame is `0xFF CMD LEN DATA 0xFE`. A new command updates `docs/PROTOCOLS.md` and the ESP32 sender in the same change.
+- The SD card is on the Teensy. UART to the ESP32 is `Serial1` (pins 0 and 1) at 115200. The only frame is `0xFF CMD LEN DATA 0xFE`. A partial frame times out after 50 ms (`UartFrame.h`) and the parser hunts for the next `0xFF`. A new command updates `docs/PROTOCOLS.md` and the ESP32 sender in the same change.
 - Name the original creator in a comment wherever you adapt code or only an idea, and add the same credit in `CREDITS.md`. Open-Pixel-Poi is GPLv3 and WLED is EUPL, so take ideas only. SmartPoi publishes no license, so copy none of its source. Follow the comment at the top of `firmware/esp32_firmware/src/sync_logic.h`.
 - A change under `firmware/` or any `platformio.ini` goes through a pull request. Do not commit it on `main`. Docs-only and hardware-only edits can go to `main`, in their own change, not mixed with firmware. A part, pin, power path, LED count, or level-shifter change also updates the README, the BOM, the wiring and power docs, and the pin defines.
 

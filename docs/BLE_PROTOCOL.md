@@ -40,6 +40,8 @@ The length byte is dropped. A Teensy ack is `0xFF 0xAA <cmd> 0xFE` (four bytes, 
 
 `CC_SUCCESS` (`0x00`) and `CC_ERROR` (`0x01`) are constants in the header. The bridge never sends them. A client that waits for `D0 00 D1` will not see a success.
 
+The BLE callback queues the Teensy frame. The Arduino loop sends one queued command, waits for the Teensy reply that belongs to that command, and forwards that reply in the notify format above. An ack must carry the same command byte. A status, battery, list, or self-test reply must carry that command's marker. A late reply from an earlier command is skipped. Status, battery, list, and reject frames are forwarded the same way. A list reply may be longer than the 1024-byte command buffer; the bridge reads up to the 4100-byte UART reply cap. A live frame (`0x05`) has no Teensy reply, so the bridge sends no notify. Self-test (`0x17`) keeps the UART session until the finished `0xB4` report, or until the 8 second timeout. If the queue is full, or the Teensy does not answer, the notify is `0xD0 0xAB 0xD1`. A queue-full reject is sent after the replies for commands that were already queued.
+
 ## Opcodes the bridge handles
 
 | Opcode | Name | What the bridge sends to the Teensy |
@@ -93,7 +95,7 @@ The bridge does not reshape the payload. The Teensy `receiveSequence()` reads:
 seqIndex  count  loop  (item  duration_hi  duration_lo) × count
 ```
 
-`seqIndex` must be 0–4 or the Teensy returns without storing. `count` is stored as sent; playback walks at most 10 items. `loop` is 0 or 1. Each `item` byte uses bit 7 as the kind flag: 0 = image index 0–127, 1 = pattern index 0–18.
+`seqIndex` must be 0–4 or the Teensy returns without storing. `count` must be 1–10. A short payload or a pattern index above 18 is dropped. Playback walks at most 10 items. `loop` is 0 or 1. Each `item` byte uses bit 7 as the kind flag: 0 = image index 0–127, 1 = pattern index 0–18. A valid upload replaces `/poi_sequences/default.seq` when the SD card is present.
 
 A payload that starts at `count` and omits `seqIndex` and `loop` is stored shifted. That layout is not implemented as a translator.
 

@@ -182,9 +182,9 @@ typedef void (*SyncBrightnessCallback)(uint8_t brightness);
 typedef void (*SyncFrameRateCallback)(uint16_t fps);
 typedef void (*SyncTimeCallback)(int32_t offsetMs);
 typedef void (*SyncPeerUpdateCallback)(const SyncPeer* peer);
-typedef void (*SyncImageCallback)(uint8_t slot, uint16_t width, uint16_t height,
+typedef bool (*SyncImageCallback)(uint8_t slot, uint16_t width, uint16_t height,
                                   const uint8_t* rgb, uint32_t rgbLen);
-typedef void (*SyncSequenceCallback)(const uint8_t* payload, uint8_t len);
+typedef bool (*SyncSequenceCallback)(const uint8_t* payload, uint8_t len);
 
 #define MAX_SYNC_PEERS 6
 static_assert(MAX_SYNC_PEERS == kSyncMaxPeers, "peer cap matches the saved blob");
@@ -1960,18 +1960,22 @@ private:
 
   void drainContentApply() {
     if (_imageReady && !_imageApplied) {
+      bool applied = true;
       if (_onImage) {
-        _onImage(_rx.begin.slot, _rx.begin.width, _rx.begin.height, _rxImage,
-                 _rx.begin.totalBytes);
+        applied = _onImage(_rx.begin.slot, _rx.begin.width, _rx.begin.height, _rxImage,
+                           _rx.begin.totalBytes);
       }
-      if (_show.mode == 1 && _show.index == _rx.begin.slot && _onModeChange) {
-        _onModeChange(_show.mode, _show.index);
+      if (applied) {
+        if (_show.mode == 1 && _show.index == _rx.begin.slot && _onModeChange) {
+          _onModeChange(_show.mode, _show.index);
+        }
+        _imageApplied = true;
       }
-      _imageApplied = true;
     }
     if (_seqReady && !_seqApplied) {
-      if (_onSequence) _onSequence(_rxSeq, _rxSeqLen);
-      _seqApplied = true;
+      bool applied = true;
+      if (_onSequence) applied = _onSequence(_rxSeq, _rxSeqLen);
+      if (applied) _seqApplied = true;
     }
     commitContentCache();
     releaseContentRxIfDone();

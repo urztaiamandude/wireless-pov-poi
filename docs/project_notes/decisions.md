@@ -336,7 +336,7 @@ The axis, bus, filter, minimum rate, and fixed-timing fallback below still stand
 
 **Alternatives**: Keep both poi as clock senders. Rejected: that is the divergence in BUG-015. A user-assigned master stored in NVS. Rejected: a dead master would need a manual failover, and the MAC order already survives a reboot. Supernova's unpaired broadcast to every poi in range. Rejected: this rig pairs two specific poi and should ignore a stranger. Copy SmartPoi or Supernova source. Rejected: SmartPoi publishes no license, and the Supernova MIT code is a different radio and packet format. The idea is used; the source is not copied.
 
-**Consequences**: ADR-006's "no clock leader" rule is superseded. A solo poi is `solo` and keeps its own show. After a pair, the lower MAC's saved show is what the follower converges to. Image and sequence copy is ADR-024. Independent mode ignores the heartbeat and the clock, and still applies a unicast `peercmd`. The React app does not grow a sync screen in this change; the new status fields are listed in [POI_PAIRING.md](../POI_PAIRING.md).
+**Consequences**: ADR-006's "no clock leader" rule is superseded. A solo poi is `solo` and keeps its own show. After a pair, the lower MAC's saved show is what the follower converges to. Image and sequence copy is ADR-026. Independent mode ignores the heartbeat and the clock, and still applies a unicast `peercmd`. The React app does not grow a sync screen in this change; the new status fields are listed in [POI_PAIRING.md](../POI_PAIRING.md).
 
 ---
 
@@ -355,17 +355,47 @@ The axis, bus, filter, minimum rate, and fixed-timing fallback below still stand
 
 ---
 
-### ADR-024: Mirror copies images and sequences in ESP-NOW chunks
+### ADR-024: Image slots stop at 127; sequences persist beside patterns
 
 **Date**: 2026-12-20
 **Status**: Active
 
-**Context**: ADR-022 mirrors the show heartbeat and leaves image and sequence bytes on the poi that received the upload. An ESP-NOW frame is 250 bytes, and an authenticated payload is 234. A scaled strip image is at most 38400 RGB bytes. Independent-mode `peercmd` still uses unicast `MSG_SET_*`. The legacy HTTP writers `POST /api/sync/push` and `POST /api/sync/execute` reported success without applying a show. `MAX_BRIGHTNESS` stays 199.
+**Context**: Sequence items store the image index in 7 bits because bit 7 is the image/pattern flag. The PSRAM array was `MAX_IMAGES` 200, so boot auto-load could fill slots 128–199 that the ESP32 API and sequence playback cannot select. Sequences lived only in RAM. `MAX_BRIGHTNESS` stays 199.
 
-**Decision**: In mirror mode, unicast the scaled image or the sequence body to each paired peer as `MSG_CONTENT_BEGIN` (`0x50`), `MSG_CONTENT_CHUNK` (`0x51`, 230 data bytes), and `MSG_CONTENT_ACK` (`0x52`) with a chunk bitmap. Retransmit missing chunks. Apply the bytes on the receiver only when the CRC-32 matches. Independent mode does not copy content. Independent mode applies `MSG_SET_*` only when the packet is tagged for this MAC, which is how `peercmd` is delivered. A broadcast `MSG_SET_*` is ignored. Remove the two broken HTTP sync writers. Keep the mDNS list routes.
+**Decision**: Cap the PSRAM build at `MAX_IMAGES` 128 (slots 0–127). Auto-load fills 5–127. Keep the sequence item encoding unchanged. Persist all five sequence slots to `/poi_sequences/default.seq` after a valid `0x04` upload and reload that file on boot, the same way `default.pat` restores patterns. Frame rate is clamped to 10–1000 FPS on both chips.
+
+**Alternatives**: Widen the sequence item encoding so slots 128–199 become selectable. Rejected: that is a protocol change on UART, BLE, the REST API, and both UIs, and the TODO prefers keeping the 7-bit encoding unless a protocol change is warranted. Leave `MAX_IMAGES` at 200 and only stop auto-load at 127. Rejected: a raw UART `0x0B` could still park an image in an unreachable slot.
+
+**Consequences**: Every allocated image slot is selectable. PSRAM use drops because 72 unused image buffers are gone. A card written by older firmware may still hold `.pov` files that auto-load only into slots 5–127. Sequence files from this firmware start with magic `SEQ1`. A later save writes `default.tmp` first, because Teensy `FILE_WRITE` appends, and replaces `default.seq` only after that write is complete. Boot reload accepts only a file whose size is exactly one SEQ1 record.
+
+---
+
+### ADR-025: One ESP32 UART writer, ack before HTTP success, length-sized resync
+
+**Date**: 2026-12-20
+**Status**: Active
+
+**Context**: BLE callbacks and HTTP handlers could write `Serial2` at the same time. Most routes answered `"status":"ok"` before the Teensy ack. Length-sized frames stopped a payload `0xFE` from ending a command early, but a dropped byte could still desync the next frame. ADR-008 still holds: the link is 115200 UART.
+
+**Decision**: `g_teensyUart` is the only ESP32 writer. HTTP, BLE, ESP-NOW apply paths, and the status poll take its recursive mutex for the whole request/response exchange. BLE callbacks queue a frame; the Arduino loop sends one command and forwards the Teensy reply as `0xD0 AA D1` or the matching payload notify, and only when that reply belongs to the command just sent. Self-test holds the writer across every `0xB4` report. Command routes wait for `0xAA` or return 504/503. After a timeout the writer waits 150 ms and discards a late matching ack. `POST /api/live` returns after the write because `0x05` has no ack. The wire format stays `0xFF CMD LEN DATA 0xFE` with no checksum byte. A partial frame times out after 50 ms. A bad length or trailer resets the parser and hunts for the next `0xFF`.
+
+**Alternatives**: Add a CRC byte. Rejected: that would break existing tools and `docs/PROTOCOLS.md`. Wait for an ack on live frames. Rejected: the Teensy does not send one, and live draw is high-rate. Let BLE keep writing `Serial2` from the callback. Rejected: that is the interleave.
+
+**Consequences**: A UI that already checks `res.ok` now sees a Teensy timeout as a failed request. Live draw stays responsive. `test_uart_frame` covers dropped bytes, timeout, invalid length, and ack matching.
+
+---
+
+### ADR-026: Mirror copies images and sequences in ESP-NOW chunks
+
+**Date**: 2026-12-20
+**Status**: Active
+
+**Context**: ADR-022 mirrors the show heartbeat and leaves image and sequence bytes on the poi that received the upload. An ESP-NOW frame is 250 bytes, and an authenticated payload is 234. A scaled strip image is at most 38400 RGB bytes. Independent-mode `peercmd` still uses unicast `MSG_SET_*`. The legacy HTTP writers `POST /api/sync/push` and `POST /api/sync/execute` reported success without applying a show. `MAX_BRIGHTNESS` stays 199. Image slots stop at 127 (ADR-024). The ESP32 UART writer is `g_teensyUart` (ADR-025).
+
+**Decision**: In mirror mode, unicast the scaled image or the sequence body to each paired peer as `MSG_CONTENT_BEGIN` (`0x50`), `MSG_CONTENT_CHUNK` (`0x51`, 230 data bytes), and `MSG_CONTENT_ACK` (`0x52`) with a chunk bitmap. Retransmit missing chunks. Apply the bytes on the receiver only when the CRC-32 matches. The receiver writes the Teensy through `g_teensyUart` and waits for the ack. A busy writer or a missing ack leaves the receive buffer held so `loop()` can retry. Independent mode does not copy content. Independent mode applies `MSG_SET_*` only when the packet is tagged for this MAC, which is how `peercmd` is delivered. A broadcast `MSG_SET_*` is ignored. Remove the two broken HTTP sync writers. Keep the mDNS list routes.
 
 **Alternatives**: Put the image on the once-a-second heartbeat. Rejected: the heartbeat has to stay inside one frame. Ask the Teensy to read an image back over UART. Rejected for this change: there is no such command, so an SD load still does not copy. Move `peercmd` onto `MSG_PEER_CMD`. Rejected: the pairing doc already delivers `peercmd` as a unicast `MSG_SET_*`. Implement the HTTP writers against ESP-NOW. Rejected: each poi is its own access point, and the execute route never received a usable body from the dashboard.
 
-**Consequences**: A mirror upload can take on the order of 167 chunks plus ACKs. The ESP32 keeps the last image in RAM for a peer that comes back; a reboot clears that cache. Only the leader catch-up sends that cache. Content ACKs are applied on `loop()`, and the receive buffer stays held until the UART write finishes. Begin retries cover that hold. A received copy is cached and not sent back. A mirrored sequence uses the same slot, count, and index checks as the HTTP upload. Live frames and SD loads are still local. Two real poi have not been tried. See [POI_PAIRING.md](../POI_PAIRING.md). BUG-020. BUG-021.
+**Consequences**: A mirror upload can take on the order of 167 chunks plus ACKs. The ESP32 keeps the last image in RAM for a peer that comes back; a reboot clears that cache. Only the leader catch-up sends that cache. Content ACKs are applied on `loop()`, and the receive buffer stays held until the UART write finishes. Begin retries cover that hold. A received copy is cached and not sent back. A mirrored sequence uses the same slot, count, and index checks as the HTTP upload. A mirrored slot stays inside 0–127. Live frames and SD loads are still local. Two real poi have not been tried. See [POI_PAIRING.md](../POI_PAIRING.md). BUG-022. BUG-023.
 
 ---

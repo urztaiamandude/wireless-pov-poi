@@ -18,7 +18,8 @@ How the pieces talk. The bytes below are what `firmware/teensy_firmware/teensy_f
 0xFF  CMD  LEN  DATA…  0xFE
 ```
 
-- `0xFF` starts a frame. The length field sizes the frame. `0xFE` is the trailer and is accepted only after that many payload bytes. A pixel, a color channel, or any other payload byte of `0xFE` does not end the frame. The same rule is how the ESP32 reads a reply whose size it knows (`0xBE` is 8 bytes, `0xB1` is 9, `0xBF` and `0xB2` are 8, `0xB4` is its length byte plus 24).
+- `0xFF` starts a frame. The length field sizes the frame. `0xFE` is the trailer and is accepted only after that many payload bytes. A pixel, a color channel, or any other payload byte of `0xFE` does not end the frame. The same rule is how the ESP32 reads a reply whose size it knows (`0xBE` is 8 bytes, `0xB1` is 9, `0xBF` and `0xB2` are 8, `0xB4` is its length byte plus 24). There is no extra checksum byte. Existing tools keep this layout.
+- A partial frame that sits idle for 50 ms is dropped. The parser then waits for the next `0xFF`. A length that cannot fit the buffer, or a trailer that is not `0xFE` after the counted bytes, also resets the parser and hunts for `0xFF`. If that hunt finds a start marker already in the buffer, those bytes become the next frame. A dropped start byte is ignored until a later `0xFF`.
 - For every command except image upload (`0x02`), `LEN` is one byte and is the payload length. The frame is `4 + LEN` bytes, trailer included.
 - For `0x02`, the two bytes after the command are a 16-bit pixel-byte count (high byte first). That count does not include the four dimension bytes. The frame is `9 + count` bytes: start, command, two length bytes, width and height as little-endian uint16, the RGB bytes, then `0xFE`.
 
@@ -37,14 +38,14 @@ RGB is row-major. Row 0 is the bottom of the picture and is copied to LED 0. The
 | `0x01` | Set mode | mode, index. Mode 2 with index `0xFF` auto-cycles active pattern slots (4 s each) from the synced millisecond clock. Status then reports index 255. Any other pattern index shows that slot. |
 | `0x02` | Upload image | 16-bit length, then width, height, RGB |
 | `0x03` | Upload pattern | 9 bytes: slot, type, r1, g1, b1, r2, g2, b2, speed. Slot and type are 0–18. |
-| `0x04` | Upload sequence | sequence body |
+| `0x04` | Upload sequence | sequence body. `seqIndex` 0–4, `count` 1–10, then that many item/duration triples. A bad index, count, short payload, or pattern index above 18 is dropped. A valid upload writes `/poi_sequences/default.tmp`, then replaces `/poi_sequences/default.seq` only after that write is complete. Boot reload accepts only a file whose size is exactly one SEQ1 record, and it restores `default.bak` or a complete `default.tmp` if `default.seq` is missing. |
 | `0x05` | Live frame | RGB for the current display height |
 | `0x06` | Brightness | One byte. Both sides clamp it to `MAX_BRIGHTNESS` (199). |
-| `0x07` | Frame rate | uint16 FPS, big-endian. A 1-byte payload is a legacy delay in milliseconds. |
+| `0x07` | Frame rate | uint16 FPS, big-endian, clamped to 10–1000. A 1-byte payload is a legacy delay in milliseconds, clamped to 1–100. |
 | `0x08` | Synced millisecond clock | int32 milliseconds, big-endian. The Teensy latches `offset = received - millis()`. Payload `0` clears the offset. |
 | `0x09` | LED config | physical LED count, sacrificial count |
 | `0x0A` | Read LED config | none. Reply is `0xFF 0xBD num sacrificial display 0xFE` |
-| `0x0B` | Next image slot | slot index. The Teensy accepts `0 .. MAX_IMAGES-1` (0–199 on the PSRAM build) and resets the slot to 0 after the next `0x02`. The ESP32 only sends 0–127. Sequence items store an image index in 7 bits, so slots 128–199 cannot be played from a sequence. |
+| `0x0B` | Next image slot | slot index. The Teensy accepts `0 .. MAX_IMAGES-1` (0–127 on the PSRAM build) and resets the slot to 0 after the next `0x02`. Sequence items store an image index in 7 bits, so every allocated slot can be played from a sequence. |
 | `0x10` | Status | none |
 | `0x11` | Battery | none. Reply is `0xFF 0xBE` then 8 bytes then `0xFE` |
 | `0x12` | Battery limits | none. Reply is `0xFF 0xB1` then 9 bytes then `0xFE` |
@@ -60,7 +61,7 @@ RGB is row-major. Row 0 is the bottom of the picture and is copied to LED 0. The
 | `0x24` | Load SD image into a slot | filename, slot |
 | `0x30` | Pattern preset | subcommand, then a name for save, load, and delete |
 
-`0x20`–`0x30` are compiled in because `SD_SUPPORT` is defined. SD paths are `/poi_images/*.pov` and `/poi_patterns/*.pat`.
+`0x20`–`0x30` are compiled in because `SD_SUPPORT` is defined. SD paths are `/poi_images/*.pov`, `/poi_patterns/*.pat`, and `/poi_sequences/default.seq`.
 
 `0x17` does not send `0xAA`. The reply is `0xFF 0xB4 24` then 24 bytes then `0xFE`. The length byte is required because the token and the signed readings can be `0xFE`.
 
@@ -142,7 +143,11 @@ The Teensy rejects `0x16` unless the radius is 10–150 cm, the column pitch is 
 
 Column time, while tracking, is `degreesPerColumn / abs(deg/s)` seconds. Image width is not in that formula. The column index wraps at the bitmap width, so the picture tiles. LED pitch is the compile-time constant `GYRO_LED_PITCH_MM` (1000/144 mm). Auto pitch is `(pitch_mm / (radius_cm × 10)) × (180 / π)` degrees.
 
-Most commands get a short ack from the Teensy. Status, battery, and SD list replies use their own framed packets (`0xBB`, `0xBE`, `0xCC`, and others). When you add a command, follow this framing. Do not add a parallel text protocol.
+Most commands get a short ack from the Teensy: `0xFF 0xAA CMD 0xFE`. A rejected battery or spin set is `0xFF 0xAB CMD 0xFE`. Status, battery, and SD list replies use their own framed packets (`0xBB`, `0xBE`, `0xCC`, and others). Live frames (`0x05`) have no ack.
+
+The ESP32 owns `Serial2` through one mutex-guarded writer (`firmware/esp32_firmware/src/teensy_uart.cpp`). HTTP handlers, BLE, ESP-NOW apply paths, and the status poll take that writer for the whole request/response exchange, so two frames cannot interleave. BLE callbacks queue a frame and the Arduino loop sends one command, then forwards the Teensy reply as `0xD0 … 0xD1` ([BLE_PROTOCOL.md](BLE_PROTOCOL.md)). That forward accepts only the ack or reject for the command just sent, or that command's data marker. A self-test keeps the writer until the finished `0xB4` report. After an ack timeout the writer waits 150 ms and discards a late matching `0xAA` or `0xAB`, so a retry cannot treat that late ack as its own success.
+
+Command routes wait for that ack, or for the matching framed reply, before they answer HTTP. A missing ack is **504**. A busy UART is **503**. `POST /api/live` is the high-rate exception: the Teensy does not ack `0x05`, so the route returns after the UART write. When you add a command, follow this framing. Do not add a parallel text protocol.
 
 ## WiFi and HTTP
 
@@ -155,7 +160,7 @@ The ESP32-S3 is AP+STA.
 | AP address | `http://192.168.4.1` |
 | mDNS | `http://povpoi-<id>.local` printed at boot. Not `povpoi.local`. |
 
-HTTP is the API both UIs use. The endpoint list in the firmware is the authority; [API.md](API.md) is the written version of every route `setupWebServer()` registers. There is no authentication, and `server.enableCORS(true)` leaves CORS open. Handlers that accept a command answer `"status": "ok"` without a Teensy confirmation. Common routes:
+HTTP is the API both UIs use. The endpoint list in the firmware is the authority; [API.md](API.md) is the written version of every route `setupWebServer()` registers. There is no authentication, and `server.enableCORS(true)` leaves CORS open. Command handlers that wait for a Teensy ack answer `"status": "ok"` only after that ack. `POST /api/live` answers after the UART write because live frames have no ack. Common routes:
 
 | Method | Path | Role |
 |---|---|---|
@@ -185,4 +190,4 @@ The ESP32 BLE bridge speaks Nordic UART Service and translates those packets int
 
 ## Multi-poi
 
-Live pairing is ESP-NOW (`firmware/esp32_firmware/src/espnow_sync.h`), not the HTTP routes. Saved peers, the group key, and the last show live in ESP32 Preferences (`poi_sync`). A new peer is accepted only during a 30 s pairing window on both poi. The window closes when those 30 s are up and stays closed across the `millis()` wrap. That window is the only time the group key is sent. Later messages except the pair exchange carry a counter and an 8-byte HMAC-SHA256 over the sender MAC, the destination MAC, and the frame. A receiver accepts that tag only for its own MAC or the broadcast address. A reboot skips 256 send counters. A pair frame does not change either counter. Dropping the last peer keeps the send counter when it generates a new group key, and keeps that MAC's receive counter. A missed unpair can restore the old key on the next pair. Dropping one peer while another stays paired keeps that MAC's receive counter across a reboot, in the same Preferences blob as the paired peers (version 4), so one write cannot save the peer list and drop the counter. Pairing that MAC again removes it from that list. A version 3 blob still loads. A version 2 blob is ignored. The lowest MAC is the leader. In mirror mode it broadcasts the show about once a second (`MSG_HEARTBEAT` version 2: mode, index, pattern, brightness clamped to 199, frame rate, `stateSeq`) and is the only poi that sends `MSG_SYNC_TIME` (`0x30`). The follower writes UART `0x08`. In mirror mode an HTTP image or sequence upload is also unicast as `MSG_CONTENT_BEGIN` (`0x50`), `MSG_CONTENT_CHUNK` (`0x51`, at most 230 data bytes), and `MSG_CONTENT_ACK` (`0x52`). Chunks are taken only from the begin sender. A received copy is cached and is not sent back. The leader is the only poi that catch-up sends a cached image or sequence. A mirrored sequence is applied only when its slot, item count, length, and pattern indexes match the HTTP sequence rules. Independent mode applies a `MSG_SET_*` only when that packet is a unicast; a broadcast `MSG_SET_*` is ignored. `POST /api/multipoi/peercmd` is that unicast. The legacy mDNS service `_povpoi._tcp` (`MDNS.addService("povpoi", "tcp", 80)`) still feeds `GET /api/sync/status`, `POST /api/sync/discover`, and `GET /api/sync/data`. `POST /api/sync/push` and `POST /api/sync/execute` are removed. Behavior on real hardware is unproven. See [POI_PAIRING.md](POI_PAIRING.md).
+Live pairing is ESP-NOW (`firmware/esp32_firmware/src/espnow_sync.h`), not the HTTP routes. Saved peers, the group key, and the last show live in ESP32 Preferences (`poi_sync`). A new peer is accepted only during a 30 s pairing window on both poi. The window closes when those 30 s are up and stays closed across the `millis()` wrap. That window is the only time the group key is sent. Later messages except the pair exchange carry a counter and an 8-byte HMAC-SHA256 over the sender MAC, the destination MAC, and the frame. A receiver accepts that tag only for its own MAC or the broadcast address. A reboot skips 256 send counters. A pair frame does not change either counter. Dropping the last peer keeps the send counter when it generates a new group key, and keeps that MAC's receive counter. A missed unpair can restore the old key on the next pair. Dropping one peer while another stays paired keeps that MAC's receive counter across a reboot, in the same Preferences blob as the paired peers (version 4), so one write cannot save the peer list and drop the counter. Pairing that MAC again removes it from that list. A version 3 blob still loads. A version 2 blob is ignored. The lowest MAC is the leader. In mirror mode it broadcasts the show about once a second (`MSG_HEARTBEAT` version 2: mode, index, pattern, brightness clamped to 199, frame rate, `stateSeq`) and is the only poi that sends `MSG_SYNC_TIME` (`0x30`). The follower writes UART `0x08`. In mirror mode an HTTP image or sequence upload is also unicast as `MSG_CONTENT_BEGIN` (`0x50`), `MSG_CONTENT_CHUNK` (`0x51`, at most 230 data bytes), and `MSG_CONTENT_ACK` (`0x52`). Chunks are taken only from the begin sender. A received copy is cached and is not sent back. The leader is the only poi that catch-up sends a cached image or sequence. The receiver writes that image or sequence through `g_teensyUart` and waits for the Teensy ack. A mirrored sequence is applied only when its slot, item count, length, and pattern indexes match the HTTP sequence rules. Independent mode applies a `MSG_SET_*` only when that packet is a unicast; a broadcast `MSG_SET_*` is ignored. `POST /api/multipoi/peercmd` is that unicast. The legacy mDNS service `_povpoi._tcp` (`MDNS.addService("povpoi", "tcp", 80)`) still feeds `GET /api/sync/status`, `POST /api/sync/discover`, and `GET /api/sync/data`. `POST /api/sync/push` and `POST /api/sync/execute` are removed. Behavior on real hardware is unproven. See [POI_PAIRING.md](POI_PAIRING.md).

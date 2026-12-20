@@ -7,9 +7,10 @@
 
 #include "ble_bridge.h"
 #include "BlePatternTranslate.h"
+#include "teensy_uart.h"
 
-BLEBridge::BLEBridge(HardwareSerial* serial) {
-    teensySerial = serial;
+BLEBridge::BLEBridge(TeensyUart* uart) {
+    teensyUart = uart;
     pServer = nullptr;
     pRxCharacteristic = nullptr;
     pTxCharacteristic = nullptr;
@@ -17,6 +18,14 @@ BLEBridge::BLEBridge(HardwareSerial* serial) {
     oldDeviceConnected = false;
     bleCmdBufferIndex = 0;
     inBLECommand = false;
+    bleUartQueueHead = 0;
+    bleUartQueueTail = 0;
+    bleQueueDropPending = 0;
+    bleUartMux = portMUX_INITIALIZER_UNLOCKED;
+    for (int i = 0; i < BLE_UART_QUEUE_SLOTS; i++) {
+        bleUartQueueLen[i] = 0;
+        bleUartQueueCmd[i] = 0;
+    }
 }
 
 void BLEBridge::setup() {
@@ -75,44 +84,104 @@ void BLEBridge::loop() {
         oldDeviceConnected = deviceConnected;
     }
     
-    // Check for responses from Teensy and forward to BLE
-    if (teensySerial->available() && deviceConnected) {
-        uint8_t response[256];
-        size_t len = 0;
-        unsigned long startTime = millis();
-        
-        // Read available data (up to 256 bytes) with timeout
-        while (teensySerial->available() && len < sizeof(response) && (millis() - startTime < 100)) {
-            response[len++] = teensySerial->read();
-            
-            // Check if we have a complete response (0xFF...0xFE)
-            if (len >= 4 && response[len-1] == 0xFE && response[0] == 0xFF) {
-                // Translate internal protocol to BLE protocol and send
-                // Internal: 0xFF [cmd] [len] [data...] 0xFE
-                // BLE:      0xD0 [cmd] [data...] 0xD1
-                
-                if (len >= 4) {
-                    uint8_t bleResponse[260];
-                    bleResponse[0] = BLE_CMD_START;
-                    bleResponse[1] = response[1];  // Command code
-                    
-                    // Copy data (skip 0xFF, cmd, len, and final 0xFE)
-                    size_t dataLen = len - 4;
-                    if (dataLen > 0) {
-                        memcpy(&bleResponse[2], &response[3], dataLen);
+    drainTeensyQueue();
+}
+
+void BLEBridge::notifyReject() {
+    uint8_t bleResponse[3] = {BLE_CMD_START, 0xAB, BLE_CMD_END};
+    sendResponse(bleResponse, 3);
+}
+
+void BLEBridge::forwardTeensyReply(const uint8_t* frame, size_t frameLen) {
+    const uint32_t notifyLen = uartReplyToBleNotify(frame, (uint32_t)frameLen, bleNotifyBuf, sizeof(bleNotifyBuf));
+    if (notifyLen == 0) return;
+    sendResponse(bleNotifyBuf, notifyLen);
+}
+
+uint32_t BLEBridge::replyTimeoutMs(uint8_t cmd, const uint8_t* payload, uint8_t payloadLen) const {
+    if (cmd == 0x17) return 8000;
+    if (cmd == 0x20 || cmd == 0x21 || cmd == 0x22 || cmd == 0x23 || cmd == 0x24 || cmd == 0x30) return 2000;
+    (void)payload;
+    (void)payloadLen;
+    return 400;
+}
+
+bool BLEBridge::enqueueTeensyFrame(uint8_t cmd, const uint8_t* frame, uint16_t frameLen) {
+    if (frame == nullptr || frameLen < 4 || frameLen > BLE_UART_FRAME_MAX) return false;
+    portENTER_CRITICAL(&bleUartMux);
+    const uint8_t next = (uint8_t)((bleUartQueueHead + 1) % BLE_UART_QUEUE_SLOTS);
+    if (next == bleUartQueueTail) {
+        bleQueueDropPending = 1;
+        portEXIT_CRITICAL(&bleUartMux);
+        Serial.println("BLE: UART queue full, dropping command");
+        return false;
+    }
+    memcpy(bleUartQueue[bleUartQueueHead], frame, frameLen);
+    bleUartQueueLen[bleUartQueueHead] = frameLen;
+    bleUartQueueCmd[bleUartQueueHead] = cmd;
+    bleUartQueueHead = next;
+    portEXIT_CRITICAL(&bleUartMux);
+    return true;
+}
+
+void BLEBridge::drainTeensyQueue() {
+    if (teensyUart == nullptr) return;
+
+    // One command per loop so a 400 ms ack wait cannot fill the queue while
+    // this drain is still sending earlier frames. A queue-full reject waits
+    // until those earlier replies have been forwarded, so a client that
+    // matches notifies in order does not treat the drop as an earlier result.
+    if (bleUartQueueTail != bleUartQueueHead) {
+        uint8_t frame[BLE_UART_FRAME_MAX];
+        uint16_t frameLen = 0;
+        uint8_t cmd = 0;
+        portENTER_CRITICAL(&bleUartMux);
+        frameLen = bleUartQueueLen[bleUartQueueTail];
+        cmd = bleUartQueueCmd[bleUartQueueTail];
+        memcpy(frame, bleUartQueue[bleUartQueueTail], frameLen);
+        bleUartQueueTail = (uint8_t)((bleUartQueueTail + 1) % BLE_UART_QUEUE_SLOTS);
+        portEXIT_CRITICAL(&bleUartMux);
+
+        const uint8_t payloadLen = frame[2];
+        const uint8_t* payload = payloadLen > 0 ? &frame[3] : nullptr;
+        if (cmd == 0x05) {
+            teensyUart->sendLive(payload, payloadLen);
+        } else if (!teensyUart->beginSession()) {
+            if (deviceConnected) notifyReject();
+        } else {
+            size_t replyLen = 0;
+            const uint32_t timeoutMs = replyTimeoutMs(cmd, payload, payloadLen);
+            const uint32_t started = millis();
+            // Hold the session across every self-test report. commandForward
+            // takes the recursive mutex again and releases only its own hold.
+            if (!teensyUart->commandForward(cmd, payload, payloadLen, bleReplyBuf, sizeof(bleReplyBuf), replyLen, timeoutMs)) {
+                if (deviceConnected) notifyReject();
+            } else {
+                if (deviceConnected) forwardTeensyReply(bleReplyBuf, replyLen);
+                // Byte 3 is the running flag on a 0xB4 report.
+                bool selfTestDone = replyLen >= 4 && bleReplyBuf[1] == 0xB4 && bleReplyBuf[3] == 0;
+                while (cmd == 0x17 && !selfTestDone && (millis() - started) < timeoutMs) {
+                    replyLen = 0;
+                    if (!teensyUart->readCommandReply(cmd, payload, payloadLen, bleReplyBuf, sizeof(bleReplyBuf), replyLen, 400)) {
+                        continue;
                     }
-                    
-                    bleResponse[2 + dataLen] = BLE_CMD_END;
-                    
-                    // Send via BLE
-                    sendResponse(bleResponse, 3 + dataLen);
+                    if (deviceConnected) forwardTeensyReply(bleReplyBuf, replyLen);
+                    selfTestDone = replyLen >= 4 && bleReplyBuf[1] == 0xB4 && bleReplyBuf[3] == 0;
                 }
-                
-                len = 0; // Reset for next response
-                startTime = millis(); // Reset timeout
             }
+            teensyUart->endSession();
         }
     }
+
+    uint8_t dropped = 0;
+    portENTER_CRITICAL(&bleUartMux);
+    const bool queueEmpty = bleUartQueueTail == bleUartQueueHead;
+    if (queueEmpty) {
+        dropped = bleQueueDropPending;
+        bleQueueDropPending = 0;
+    }
+    portEXIT_CRITICAL(&bleUartMux);
+    if (dropped && deviceConnected) notifyReject();
 }
 
 void BLEBridge::onBLEDataReceived(uint8_t* data, size_t length) {
@@ -194,7 +263,7 @@ void BLEBridge::translateBLEtoInternalProtocol(uint8_t* cmd, size_t length) {
                 return;
             }
             Serial.println("BLE: Mapped SET_PATTERN to Teensy slot,type,...");
-            teensySerial->write(packet, packetLen);
+            enqueueTeensyFrame(0x03, packet, packetLen);
             return;
         }
         case CC_SET_PATTERN_SLOT:    // 0x05 -> 0x01 (mode 2 = pattern mode)
@@ -210,7 +279,7 @@ void BLEBridge::translateBLEtoInternalProtocol(uint8_t* cmd, size_t length) {
                 packet[5] = 0xFE;
                 
                 Serial.println("BLE: Mapped SET_PATTERN_SLOT to SetMode(2, slot)");
-                teensySerial->write(packet, 6);
+                enqueueTeensyFrame(0x01, packet, 6);
                 return;
             }
             break;
@@ -218,7 +287,7 @@ void BLEBridge::translateBLEtoInternalProtocol(uint8_t* cmd, size_t length) {
             uint8_t packet[8];
             const uint8_t packetLen = bleSetPatternAllToUartFrame(packet, sizeof(packet));
             Serial.println("BLE: Mapped SET_PATTERN_ALL to SetMode(2, 255)");
-            teensySerial->write(packet, packetLen);
+            enqueueTeensyFrame(0x01, packet, packetLen);
             return;
         }
         case CC_SET_SEQUENCER:       // 0x0E -> 0x04
@@ -237,7 +306,7 @@ void BLEBridge::translateBLEtoInternalProtocol(uint8_t* cmd, size_t length) {
                 packet[5] = 0xFE;
                 
                 Serial.println("BLE: Mapped START_SEQUENCER to SetMode(3, seq_idx)");
-                teensySerial->write(packet, 6);
+                enqueueTeensyFrame(0x01, packet, 6);
                 return;
             }
             break;
@@ -262,15 +331,16 @@ void BLEBridge::translateBLEtoInternalProtocol(uint8_t* cmd, size_t length) {
     
     packet[packetLen++] = 0xFE;  // End marker
     
-    // Send to Teensy
+    // Queue for the Arduino loop. The BLE callback must not write Serial2
+    // while an HTTP handler holds the UART session.
     Serial.print("BLE: Forwarding to Teensy: ");
     for (int i = 0; i < packetLen; i++) {
         Serial.print(packet[i], HEX);
         Serial.print(" ");
     }
     Serial.println();
-    
-    teensySerial->write(packet, packetLen);
+
+    enqueueTeensyFrame(internalCommand, packet, (uint16_t)packetLen);
 }
 
 bool BLEBridge::isConnected() {

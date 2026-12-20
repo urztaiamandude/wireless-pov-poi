@@ -53,13 +53,14 @@ Current issue tracker aligned to the present repository structure.
 - 2026-12-17: FIX — Removed-MAC receive counters are saved apart from the six paired peers, and pairing a MAC again drops it from that table. ADR-022.
 - 2026-12-17: FIX — Those counters are in the same Preferences blob as the paired peers (version 4), so one write cannot save the peer list and drop the counter. ADR-022.
 - 2026-12-17: FIX — Dropping the last peer keeps that MAC's receive counter. A missed unpair can restore the old group key on the next pair. ADR-022.
+- 2026-12-20: FIX-020 — One ESP32 UART writer, command routes wait for the Teensy ack, a dropped frame byte times out or resyncs on the next `0xFF`, and BLE forwards only the reply that belongs to the command just sent. BUG-020.
 - 2026-12-18: FEATURE — Teensy builds can select SK9822 (`pio run -e teensy41_sk9822`, or `teensy41_sk9822_carrier` on the carrier). APA102 stays the default. `MAX_BRIGHTNESS` stays 199. ADR-023.
 - 2026-12-20: FIX-017 — BLE `CC_SET_PATTERN` inserts slot 0 on an 8-byte type-first body and forwards a 9-byte slot-first body. BUG-017.
 - 2026-12-20: FIX-018 — Mode 2 index `0xFF` auto-cycles active pattern slots. BLE `CC_SET_PATTERN_ALL` uses that trigger. BUG-018.
 - 2026-12-20: FIX-016 — Pattern Library review fixes: inspiration credits, matching family tab and selection, Fire preview reset, Shuffle tab sync, square spin canvas on resize, and accurate Live Stream wording. BUG-016.
-- 2026-12-20: FEATURE — Mirror mode copies HTTP image and sequence uploads over ESP-NOW chunks. Independent mode applies `MSG_SET_*` only as a unicast. The broken `/api/sync/push` and `/api/sync/execute` routes are removed. ADR-024. BUG-019.
-- 2026-12-20: FIX — Mirror content receive holds the UART buffer, applies ACKs on `loop()`, checks the begin sender, advances the image slot, and lets only the leader catch-up send a cache. BUG-020.
-- 2026-12-20: FIX — A received mirror copy is cached and not sent back. Begin retries cover the UART hold. A mirrored sequence is checked before the UART write. BUG-021.
+- 2026-12-20: FEATURE — Mirror mode copies HTTP image and sequence uploads over ESP-NOW chunks. Independent mode applies `MSG_SET_*` only as a unicast. The broken `/api/sync/push` and `/api/sync/execute` routes are removed. ADR-026. BUG-021.
+- 2026-12-20: FIX — Mirror content receive holds the UART buffer, applies ACKs on `loop()`, checks the begin sender, advances the image slot, and lets only the leader catch-up send a cache. BUG-022.
+- 2026-12-20: FIX — A received mirror copy is cached and not sent back. Begin retries cover the UART hold. A mirrored sequence is checked before the UART write. BUG-023.
 
 ---
 
@@ -67,6 +68,7 @@ Current issue tracker aligned to the present repository structure.
 
 - 🔄 Hardware validation of recent firmware and documentation changes
 - 🔄 Continued stabilization of ESP32/Teensy integration on physical devices
+- 2026-12-20: FIX-019 — Clamp frame rate to 10–1000 FPS, cap image slots at 127, persist sequences to SD, and stop SD load from defaulting to demo slot 0. BUG-019.
 
 ---
 
@@ -83,7 +85,6 @@ Current issue tracker aligned to the present repository structure.
 - 🐛 mDNS hostname reliability can vary by client OS/network setup (fallback: direct IP)
 - 🐛 Serial link currently has no flow-control lines; packet framing remains required
 - 🐛 Mirror mode still does not copy live frames or an SD load. ESP-NOW sync has not been tried on two real poi.
-- 🐛 Image slots 128–199 exist in the Teensy array and are not reachable from the ESP32 API or from sequence playback.
 
 ---
 
