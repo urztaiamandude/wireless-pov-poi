@@ -37,7 +37,7 @@ RGB is row-major. Row 0 is the bottom of the picture and is copied to LED 0. The
 | `0x01` | Set mode | mode, index |
 | `0x02` | Upload image | 16-bit length, then width, height, RGB |
 | `0x03` | Upload pattern | pattern body |
-| `0x04` | Upload sequence | sequence body. `seqIndex` 0–4, `count` 1–10, then that many item/duration triples. A bad index, count, short payload, or pattern index above 18 is dropped. A valid upload is also written to `/poi_sequences/default.seq` when the SD card is present. |
+| `0x04` | Upload sequence | sequence body. `seqIndex` 0–4, `count` 1–10, then that many item/duration triples. A bad index, count, short payload, or pattern index above 18 is dropped. A valid upload replaces `/poi_sequences/default.seq` when the SD card is present. Boot reload accepts only a file whose size is exactly one SEQ1 record. |
 | `0x05` | Live frame | RGB for the current display height |
 | `0x06` | Brightness | One byte. Both sides clamp it to `MAX_BRIGHTNESS` (199). |
 | `0x07` | Frame rate | uint16 FPS, big-endian, clamped to 10–1000. A 1-byte payload is a legacy delay in milliseconds, clamped to 1–100. |

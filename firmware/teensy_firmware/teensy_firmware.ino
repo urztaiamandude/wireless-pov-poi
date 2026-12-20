@@ -2384,13 +2384,24 @@ void saveSequencesToSD() {
     return;
   }
 
+  // Teensy FILE_WRITE is O_AT_END, so an existing file would keep the old
+  // record and append the new one. Remove first so the next open starts empty.
+  if (SD.exists(SD_SEQUENCE_FILE) && !SD.remove(SD_SEQUENCE_FILE)) {
+    Serial.println("saveSequences: failed to replace default.seq");
+    return;
+  }
+
   File file = SD.open(SD_SEQUENCE_FILE, FILE_WRITE);
   if (!file) {
     Serial.println("saveSequences: failed to create default.seq");
     return;
   }
-  file.write(fileBytes, written);
+  const size_t wrote = file.write(fileBytes, written);
   file.close();
+  if (wrote != written) {
+    Serial.println("saveSequences: short write");
+    return;
+  }
   Serial.println("Sequences saved to /poi_sequences/default.seq");
 }
 
@@ -2401,8 +2412,8 @@ bool loadSequencesFromSD() {
     return false;
   }
 
-  if ((uint32_t)file.size() < kSequenceFileBytes) {
-    Serial.println("loadSequences: default.seq is truncated");
+  if ((uint32_t)file.size() != kSequenceFileBytes) {
+    Serial.println("loadSequences: default.seq size is not a SEQ1 record");
     file.close();
     return false;
   }

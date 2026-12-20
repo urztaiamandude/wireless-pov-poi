@@ -394,7 +394,7 @@ Success: **200** `{"status":"ok"}`. UART `0x03`, nine bytes: `[index][type][r1][
 | pattern `index` | 0–18. Outside that range: **400**. |
 | `duration` | Milliseconds. Default 2000. Values under 100 are raised to 100. |
 
-Success: **200** `{"status":"ok","seqIndex":1,"itemCount":2}`. UART `0x04`. The Teensy stores the sequence in RAM and writes `/poi_sequences/default.seq` when the SD card is present, then reloads that file on boot. This route does not start playback. Send `POST /api/mode` with `"mode": 3` and the sequence index.
+Success: **200** `{"status":"ok","seqIndex":1,"itemCount":2}`. UART `0x04`. The Teensy stores the sequence in RAM and replaces `/poi_sequences/default.seq` when the SD card is present, then reloads that file on boot. This route does not start playback. Send `POST /api/mode` with `"mode": 3` and the sequence index.
 
 ## POST `/api/image`
 

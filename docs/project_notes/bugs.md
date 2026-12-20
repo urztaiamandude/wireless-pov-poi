@@ -10,7 +10,7 @@ Entries are reverse-chronological. Search this file before debugging any recurri
 
 **Root Cause**: The HTTP route did not share the UI's 10–1000 FPS range. `MAX_IMAGES` was sized for PSRAM capacity rather than the 7-bit sequence index. `receiveSequence()` never wrote the SD card. The SD load handler treated a missing slot as 0.
 
-**Solution**: Clamp FPS to 10–1000 on the ESP32 and the Teensy (`FrameRate.h`). Set `MAX_IMAGES` to 128 and stop auto-load at slot 127 (`ImageSlots.h`). Validate and persist sequences to `/poi_sequences/default.seq` (`SequenceStore.h`) and reload them on boot. An omitted SD load slot uses the next user slot 5–127.
+**Solution**: Clamp FPS to 10–1000 on the ESP32 and the Teensy (`FrameRate.h`). Set `MAX_IMAGES` to 128 and stop auto-load at slot 127 (`ImageSlots.h`). Validate and persist sequences to `/poi_sequences/default.seq` (`SequenceStore.h`) and reload them on boot. A later save removes the existing file first, because Teensy `FILE_WRITE` appends, and boot reload accepts only a file whose size is exactly one SEQ1 record. An omitted SD load slot uses the next user slot 5–127.
 
 **Prevention**: Keep slot counts, sequence item encoding, and API bounds in the same headers the host tests compile. Do not default a load into a demo slot.
 

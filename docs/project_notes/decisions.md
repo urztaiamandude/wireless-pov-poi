@@ -366,6 +366,6 @@ The axis, bus, filter, minimum rate, and fixed-timing fallback below still stand
 
 **Alternatives**: Widen the sequence item encoding so slots 128–199 become selectable. Rejected: that is a protocol change on UART, BLE, the REST API, and both UIs, and the TODO prefers keeping the 7-bit encoding unless a protocol change is warranted. Leave `MAX_IMAGES` at 200 and only stop auto-load at 127. Rejected: a raw UART `0x0B` could still park an image in an unreachable slot.
 
-**Consequences**: Every allocated image slot is selectable. PSRAM use drops because 72 unused image buffers are gone. A card written by older firmware may still hold `.pov` files that auto-load only into slots 5–127. Sequence files from this firmware start with magic `SEQ1`.
+**Consequences**: Every allocated image slot is selectable. PSRAM use drops because 72 unused image buffers are gone. A card written by older firmware may still hold `.pov` files that auto-load only into slots 5–127. Sequence files from this firmware start with magic `SEQ1`. A later save removes the existing `default.seq` first, because Teensy `FILE_WRITE` appends, and boot reload accepts only a file whose size is exactly one SEQ1 record.
 
 ---

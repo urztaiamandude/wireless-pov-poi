@@ -63,7 +63,7 @@ Leash poi. The rotation center is the performer's hand, not LED 0 and not the mi
 | Spin sensor | GY-521 MPU-6050, address 0x68, AD0 low, VCC 3.3 V. Gyro ±2000 deg/s (16.4 LSB/deg/s), DLPF 42 Hz, sample 100 Hz, smoother alpha 0.2. Axis Z (`GYRO_SPIN_AXIS` 2) when the PCB is parallel to the spin plane. Speed sync default on. Images tile at degrees per column (auto from radius, default 60 cm → 0.66 deg). LED pitch `GYRO_LED_PITCH_MM` is 1000/144 mm. Minimum 180 deg/s. Column period clamped 500–50000 µs. UART `0x14`/`0xBF`, settings `0x15`/`0xB2` and `0x16`. EEPROM magic `0xC6` at address 32. `GET /api/spin` and `GET`/`POST /api/spin/config` |
 | Self-test | USB line `selftest`, or `POST /api/selftest` (UART `0x17`, reply `0xB4`). `GET /api/selftest` is the last result. LED walk brightness is 16. The run does not drive pin 2. No button pin is defined. |
 | Image slots | Teensy array `MAX_IMAGES` 128. ESP32 upload, SD load slot, and sequence image indexes are 0–127. Web uploads use 5–127. An omitted `POST /api/sd/load` slot uses the next user slot, never demo slot 0 |
-| Sequences | RAM slots 0–4. A valid UART `0x04` is saved to `/poi_sequences/default.seq` and reloaded on boot |
+| Sequences | RAM slots 0–4. A valid UART `0x04` replaces `/poi_sequences/default.seq` and boot reloads only an exact SEQ1 record |
 | Image orientation | Stored row 0 is the bottom of the picture (LED 0). Web RGB and POV1 files are top-first and flipped once on the way in. Teensy auto-save is column-major and already in that order. Height 32, width at most 400; a binding width cap shrinks height. `MAX_BRIGHTNESS` stays 199 |
 
 ---
