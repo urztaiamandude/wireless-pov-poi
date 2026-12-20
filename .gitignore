@@ -87,3 +87,6 @@ compile_commands.json
 .cache/
 _codeql_detected_source_root
 .zenflow/tasks/
+
+# Generated starter Bank A PNGs (scripts/generate_starter_bank.py)
+pattern_images/starter_bank/*.png

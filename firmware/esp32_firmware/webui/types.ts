@@ -5,7 +5,8 @@ export enum ViewMode {
   RETRO_STROBE = 'RETRO_STROBE',
   WIRING = 'WIRING',
   ADVANCED_SETTINGS = 'ADVANCED_SETTINGS',
-  IMAGE_LAB = 'IMAGE_LAB'
+  IMAGE_LAB = 'IMAGE_LAB',
+  LIBRARY = 'LIBRARY'
 }
 
 export interface Device {
