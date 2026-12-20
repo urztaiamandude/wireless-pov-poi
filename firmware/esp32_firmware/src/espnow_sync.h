@@ -275,6 +275,9 @@ public:
       _lastTimeSync = now;
       sendTimePing();
       sendTimeSync();
+      // Refresh the leader Teensy latch too. A Teensy reboot clears its
+      // offset, and the leader clock is this ESP32's millis().
+      if (_onSyncTime) _onSyncTime(_timeOffset);
     }
   }
 

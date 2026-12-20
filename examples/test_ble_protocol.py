@@ -82,9 +82,15 @@ def translate_ble_to_internal(ble_cmd):
         internal_cmd = [INTERNAL_CMD_START, internal_code, len(data)] + data + [INTERNAL_CMD_END]
         
     elif ble_code == CC_SET_PATTERN:
-        # Map to internal pattern upload
-        internal_code = INTERNAL_UPLOAD_PATTERN
-        internal_cmd = [INTERNAL_CMD_START, internal_code, len(data)] + data + [INTERNAL_CMD_END]
+        # 8-byte type-first body gets slot 0. 9-byte body is already
+        # slot, type, colors, speed. Other lengths are rejected.
+        if len(data) == 8 and data[0] <= 18:
+            payload = [0] + data
+        elif len(data) == 9 and data[0] <= 18 and data[1] <= 18:
+            payload = data
+        else:
+            return None
+        internal_cmd = [INTERNAL_CMD_START, INTERNAL_UPLOAD_PATTERN, 9] + payload + [INTERNAL_CMD_END]
         
     elif ble_code == CC_SET_PATTERN_SLOT:
         # Map to set mode (pattern mode with slot)
@@ -209,7 +215,7 @@ def test_start_sequencer_command():
 def test_pattern_upload_command():
     """Test pattern upload with data."""
     print("\n=== Test: Upload Rainbow Pattern ===")
-    # Pattern: type=0 (rainbow), color1=(255,0,0), color2=(0,255,0), speed=50
+    # Type-first: type=0 (rainbow), color1=(255,0,0), color2=(0,255,0), speed=50
     pattern_data = [0, 255, 0, 0, 0, 255, 0, 50]
     ble_cmd = format_ble_command(CC_SET_PATTERN, pattern_data)
     print_command("BLE Command", ble_cmd)
@@ -217,11 +223,27 @@ def test_pattern_upload_command():
     internal_cmd = translate_ble_to_internal(ble_cmd)
     print_command("Internal Command", internal_cmd)
     
-    # Verify
+    # Teensy body is slot, type, r1, g1, b1, r2, g2, b2, speed
     assert internal_cmd[0] == INTERNAL_CMD_START
     assert internal_cmd[1] == INTERNAL_UPLOAD_PATTERN
-    assert internal_cmd[2] == len(pattern_data)
+    assert internal_cmd[2] == 9
+    assert internal_cmd[3] == 0  # slot 0 inserted
+    assert internal_cmd[4] == 0  # type rainbow
+    assert internal_cmd[5:11] == [255, 0, 0, 0, 255, 0]
+    assert internal_cmd[11] == 50
     assert internal_cmd[-1] == INTERNAL_CMD_END
+    print("✓ Test passed")
+
+
+def test_pattern_upload_slot_first_command():
+    """Nine-byte slot-first body is forwarded unchanged."""
+    print("\n=== Test: Upload Pattern Slot 3 ===")
+    pattern_data = [3, 5, 1, 2, 3, 4, 5, 6, 40]
+    ble_cmd = format_ble_command(CC_SET_PATTERN, pattern_data)
+    internal_cmd = translate_ble_to_internal(ble_cmd)
+    print_command("Internal Command", internal_cmd)
+    assert internal_cmd[2] == 9
+    assert internal_cmd[3:12] == pattern_data
     print("✓ Test passed")
 
 
@@ -237,6 +259,7 @@ def main():
     test_pattern_all_command()
     test_start_sequencer_command()
     test_pattern_upload_command()
+    test_pattern_upload_slot_first_command()
     
     print("\n" + "=" * 60)
     print("✓ All tests passed!")

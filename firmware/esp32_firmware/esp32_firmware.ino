@@ -37,6 +37,7 @@
 #include "FrameRate.h"
 #include "ImageSlots.h"
 #include "SequenceStore.h"
+#include "SyncClock.h"
 static_assert(180 <= MAX_BRIGHTNESS, "powersave brightness cap is under the LED budget");
 static_assert(80 <= MAX_BRIGHTNESS, "ultrasave brightness cap is under the LED budget");
 
@@ -3917,13 +3918,21 @@ void applyFrameRateToTeensy(uint16_t fps) {
 }
 
 void applySyncTimeToTeensy(int32_t offsetMs) {
-  // Send sync time offset to Teensy so pattern animations stay in phase
-  // Protocol: 0xFF 0x08 4 [offset_bytes:4] 0xFE
+  // Send the ESP32 synced millisecond clock. The Teensy latches
+  // offset = received - teensyMillis, so pattern phase and auto-cycle
+  // follow this clock even when the Teensy and ESP32 uptimes differ.
+  // Payload 0 clears the latch. Protocol: 0xFF 0x08 4 [clock_bytes:4] 0xFE
+  int32_t payload = 0;
+  const bool mirrorClock = espNowSync.getSyncMode() == SYNC_MIRROR &&
+      (espNowSync.sendsClock() || !espNowSync.isLeader());
+  if (mirrorClock) {
+    payload = syncClockWireMs((int32_t)millis(), offsetMs);
+  }
   sendTeensyCommand(0x08, 4);
-  TEENSY_SERIAL.write((uint8_t)(offsetMs >> 24));
-  TEENSY_SERIAL.write((uint8_t)(offsetMs >> 16));
-  TEENSY_SERIAL.write((uint8_t)(offsetMs >> 8));
-  TEENSY_SERIAL.write((uint8_t)(offsetMs & 0xFF));
+  TEENSY_SERIAL.write((uint8_t)(payload >> 24));
+  TEENSY_SERIAL.write((uint8_t)(payload >> 16));
+  TEENSY_SERIAL.write((uint8_t)(payload >> 8));
+  TEENSY_SERIAL.write((uint8_t)(payload & 0xFF));
   TEENSY_SERIAL.write(0xFE);
 }
 

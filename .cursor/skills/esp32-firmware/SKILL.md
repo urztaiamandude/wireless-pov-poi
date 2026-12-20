@@ -34,4 +34,4 @@ Do not add an `esp32s3` environment to the root `platformio.ini`. That file comp
 cd firmware/esp32_firmware && pio run -e esp32s3
 ```
 
-From the repo root, `pio test -e native` covers `sync_logic.h` and `UartFrame.h`. It does not compile this sketch. Appending `-t upload` or `-t uploadfs` needs a connected board. Do not upload a rebuilt web bundle while the `esp32-webapp` UI hold is in effect.
+From the repo root, `pio test -e native` covers `sync_logic.h`, `UartFrame.h`, `BlePatternTranslate.h`, and `SyncClock.h`. It does not compile this sketch. Appending `-t upload` or `-t uploadfs` needs a connected board. Do not upload a rebuilt web bundle while the `esp32-webapp` UI hold is in effect.

@@ -13,7 +13,7 @@ Use `esp32-firmware` for the Wi-Fi API, BLE, or ESP-NOW. Use `esp32-webapp` for 
 
 One sketch: `firmware/teensy_firmware/teensy_firmware.ino`. The root `platformio.ini` builds it (`src_dir = firmware/teensy_firmware`). Do not add a second Teensy tree, and do not add an `esp32s3` environment to that file.
 
-Host tests compile headers that use no Arduino types: `LedPower.h`, `BuckBoardMode.h`, `SpinGeometry.h`, `PovImageScale.h`, `UartFrame.h`, `SelfTestLogic.h`, `FrameRate.h`, `ImageSlots.h`, `SequenceStore.h`. `BatteryMonitor.h` and `SpinSensor.h` are included by the sketch. `BMPImageReader.h` and `BMPImageSequence.h` are unused. Leave them until a change wires them in.
+Host tests compile headers that use no Arduino types: `LedPower.h`, `BuckBoardMode.h`, `SpinGeometry.h`, `PovImageScale.h`, `UartFrame.h`, `SelfTestLogic.h`, `PatternAutoCycle.h`, `SyncClock.h`, `FrameRate.h`, `ImageSlots.h`, `SequenceStore.h`. `BatteryMonitor.h` and `SpinSensor.h` are included by the sketch. `BMPImageReader.h` and `BMPImageSequence.h` are unused. Leave them until a change wires them in.
 
 ## Guardrails
 
