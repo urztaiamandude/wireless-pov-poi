@@ -10,9 +10,9 @@ Entries are reverse-chronological. Search this file before debugging any recurri
 
 **Root Cause**: Auto-cycle was named in the BLE bridge and never implemented on the Teensy.
 
-**Solution**: Mode 2 index `0xFF` walks active pattern slots every 4 seconds and wraps. The live slot comes from the synced millisecond clock so paired poi stay together. `currentIndex` stays `0xFF` so status still reports auto-cycle. Retro strobe uses the slot currently on the strip.
+**Solution**: Mode 2 index `0xFF` walks active pattern slots every 4 seconds and wraps. The live slot comes from the synced millisecond clock so paired poi stay together. UART `0x08` carries the ESP32 synced clock and the Teensy latches it against its own `millis()`, so a Teensy reboot recovers on the next `0x08`. `currentIndex` stays `0xFF` so status still reports auto-cycle. Retro strobe uses the slot currently on the strip.
 
-**Prevention**: `test_ble_pattern` covers the dwell, skipped inactive slots, wrap, and the no-restart rule.
+**Prevention**: `test_ble_pattern` covers the dwell, skipped inactive slots, wrap, the no-restart rule, and the clock latch across different Teensy uptimes.
 
 ---
 

@@ -134,7 +134,7 @@ D0 04  00 00  FF 00 00  00 00 FF  32  D1
 D0 06 D1
 ```
 
-The bridge sends mode 2, index `0xFF`. The Teensy keeps `currentIndex` at `0xFF` and walks every **active** pattern slot in order, 4 seconds each, then wraps. Inactive slots are skipped. The live slot is `syncedMillis / 4000` modulo the active-slot count, using the same `syncTimeOffset` as pattern animation, so paired poi with the same active slots stay together after a join or reboot. Status and the show heartbeat keep index 255 while auto-cycle is running. A second `0x06` while already cycling does not leave auto-cycle. Selecting a single slot with `CC_SET_PATTERN_SLOT` leaves auto-cycle.
+The bridge sends mode 2, index `0xFF`. The Teensy keeps `currentIndex` at `0xFF` and walks every **active** pattern slot in order, 4 seconds each, then wraps. Inactive slots are skipped. The live slot is `syncedMillis / 4000` modulo the active-slot count. UART `0x08` carries the ESP32 synced millisecond clock, and the Teensy latches that value against its own `millis()`, so paired poi with the same active slots stay together after a join or a Teensy reboot once the next `0x08` arrives. Status and the show heartbeat keep index 255 while auto-cycle is running. A second `0x06` while already cycling does not leave auto-cycle. Selecting a single slot with `CC_SET_PATTERN_SLOT` leaves auto-cycle.
 
 ## What is not on BLE
 

@@ -3,6 +3,7 @@
 
 #include "BlePatternTranslate.h"
 #include "PatternAutoCycle.h"
+#include "SyncClock.h"
 
 void testTypeFirstEightBytesInsertSlotZero() {
   const uint8_t ble[] = {0x00, 0xFF, 0x00, 0x00, 0x00, 0x00, 0xFF, 0x32};
@@ -155,6 +156,40 @@ void testAutoCycleTickRecoversWhenCurrentSlotGoesInactive() {
   TEST_ASSERT_EQUAL_UINT32(80, last);
 }
 
+void testSyncClockLatchIgnoresTeensyUptime() {
+  // Leader Teensy has been up 50 s. Follower Teensy rebooted 200 ms ago.
+  // Both ESP32s share synced time 50000. After the latch, both Teensies
+  // report that same clock, so auto-cycle picks the same slot.
+  const int32_t syncedMs = 50000;
+  const uint32_t leaderTeensyMs = 50000;
+  const uint32_t followerTeensyMs = 200;
+  const int32_t leaderOffset = syncClockLatchOffset(
+      syncClockWireMs(syncedMs, 0), leaderTeensyMs);
+  const int32_t followerOffset = syncClockLatchOffset(
+      syncClockWireMs(syncedMs, 0), followerTeensyMs);
+  TEST_ASSERT_EQUAL_UINT32(50000, syncClockNowMs(leaderTeensyMs, leaderOffset));
+  TEST_ASSERT_EQUAL_UINT32(50000, syncClockNowMs(followerTeensyMs, followerOffset));
+
+  uint8_t active[19];
+  memset(active, 0, sizeof(active));
+  active[1] = 1;
+  active[4] = 1;
+  active[7] = 1;
+  const uint8_t leaderSlot = patternAutoCycleSlotAtTime(
+      active, 19, syncClockNowMs(leaderTeensyMs, leaderOffset),
+      kPatternAutoCycleDwellMs);
+  const uint8_t followerSlot = patternAutoCycleSlotAtTime(
+      active, 19, syncClockNowMs(followerTeensyMs, followerOffset),
+      kPatternAutoCycleDwellMs);
+  TEST_ASSERT_EQUAL_UINT8(leaderSlot, followerSlot);
+}
+
+void testSyncClockClearRestoresLocalMillis() {
+  TEST_ASSERT_EQUAL_INT32(0, syncClockLatchOffset(0, 1234));
+  TEST_ASSERT_EQUAL_UINT32(1234, syncClockNowMs(1234, 0));
+  TEST_ASSERT_EQUAL_INT32(1, syncClockWireMs(0, 0));
+}
+
 void testRepeatedAutoCycleCommandDoesNotRestart() {
   TEST_ASSERT_TRUE(patternAutoCycleShouldRestart(0, 0, 2, 0xFF));
   TEST_ASSERT_TRUE(patternAutoCycleShouldRestart(2, 3, 2, 0xFF));
@@ -179,6 +214,8 @@ int main(int argc, char** argv) {
   RUN_TEST(testLateJoinLandsOnTheSameSlotAsAPeer);
   RUN_TEST(testAutoCycleTickHoldsThenAdvances);
   RUN_TEST(testAutoCycleTickRecoversWhenCurrentSlotGoesInactive);
+  RUN_TEST(testSyncClockLatchIgnoresTeensyUptime);
+  RUN_TEST(testSyncClockClearRestoresLocalMillis);
   RUN_TEST(testRepeatedAutoCycleCommandDoesNotRestart);
   return UNITY_END();
 }

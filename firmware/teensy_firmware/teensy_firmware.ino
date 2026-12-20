@@ -33,6 +33,7 @@
 #include "PovImageScale.h"
 #include "PovImageFile.h"
 #include "PatternAutoCycle.h"
+#include "SyncClock.h"
 
 // Teensy 4.1 PSRAM support - declare external_psram_size if not already declared
 #ifdef ARDUINO_TEENSY41
@@ -228,7 +229,7 @@ SpinSensor g_spin;
 // Column gate in microseconds, used only while g_spin.columnPeriodUs() is non-zero.
 uint32_t lastColumnUs = 0;
 
-// Multi-poi sync time offset (in milliseconds)
+// Multi-poi sync time offset (in milliseconds), latched from UART 0x08
 // When synced with a peer, this offset adjusts pattern timing so both poi
 // animate in phase. Positive means peer clock is ahead of ours.
 int32_t syncTimeOffset = 0;
@@ -724,7 +725,7 @@ uint8_t patternDisplayIndex() {
 }
 
 uint32_t patternAutoCycleNowMs() {
-  return (uint32_t)((int32_t)millis() + syncTimeOffset);
+  return syncClockNowMs(millis(), syncTimeOffset);
 }
 
 void startPatternAutoCycle() {
@@ -1196,15 +1197,19 @@ void parseCommand() {
       sendAck(cmd);
       break;
 
-    case 0x08:  // Sync time offset (multi-poi phase alignment)
+    case 0x08:  // Synced millisecond clock (multi-poi phase alignment)
       if (dataLen >= 4) {
-        syncTimeOffset = ((int32_t)cmdBuffer[3] << 24) |
-                         ((int32_t)cmdBuffer[4] << 16) |
-                         ((int32_t)cmdBuffer[5] << 8) |
-                         (int32_t)cmdBuffer[6];
-        Serial.print("Sync time offset set to: ");
+        const int32_t receivedMs = ((int32_t)cmdBuffer[3] << 24) |
+                                   ((int32_t)cmdBuffer[4] << 16) |
+                                   ((int32_t)cmdBuffer[5] << 8) |
+                                   (int32_t)cmdBuffer[6];
+        // Latch against this Teensy's millis(). Payload 0 clears the offset.
+        syncTimeOffset = syncClockLatchOffset(receivedMs, millis());
+        Serial.print("Sync clock set to: ");
+        Serial.print(receivedMs);
+        Serial.print(" ms (offset ");
         Serial.print(syncTimeOffset);
-        Serial.println(" ms");
+        Serial.println(" ms)");
       }
       sendAck(cmd);
       break;

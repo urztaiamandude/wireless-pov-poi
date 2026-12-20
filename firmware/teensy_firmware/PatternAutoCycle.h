@@ -5,8 +5,8 @@
  * wraps. Inactive slots are skipped. The live slot is chosen from the
  * synced millisecond clock divided by the dwell, so two poi that share
  * the clock and the same active slots show the same pattern, including
- * after a reboot. Status and the show heartbeat keep index 0xFF so
- * auto-cycle stays on.
+ * after a Teensy reboot once UART 0x08 has latched again. Status and the
+ * show heartbeat keep index 0xFF so auto-cycle stays on.
  *
  * CC_SET_PATTERN_ALL (BLE 0x06) is the Open-Pixel-Poi command that means
  * "play every stored pattern", by Mitch Lustig (GitHub Mitchlol). That
@@ -88,8 +88,8 @@ inline uint8_t patternAutoCycleNthActiveSlot(const uint8_t* active, uint8_t coun
 }
 
 // Live slot for this synced millisecond clock. A poi that joins late or
-// reboots lands on the same slot as a peer with the same clock and the
-// same active flags.
+// whose Teensy reboots lands on the same slot as a peer with the same
+// clock and the same active flags, after the next UART 0x08 latch.
 inline uint8_t patternAutoCycleSlotAtTime(const uint8_t* active, uint8_t count,
                                           uint32_t nowMs, uint32_t dwellMs) {
   const uint8_t n = patternAutoCycleActiveCount(active, count);
