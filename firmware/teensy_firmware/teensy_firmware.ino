@@ -32,6 +32,9 @@
 #include "UartFrame.h"
 #include "PovImageScale.h"
 #include "PovImageFile.h"
+#include "FrameRate.h"
+#include "ImageSlots.h"
+#include "SequenceStore.h"
 
 // Teensy 4.1 PSRAM support - declare external_psram_size if not already declared
 #ifdef ARDUINO_TEENSY41
@@ -127,7 +130,9 @@ static_assert(TEENSY_UART_TX_PIN == 1, "TEENSY_UART_TX_PIN must remain 1 for ESP
 #ifdef ARDUINO_TEENSY41
   // 2x 8MB PSRAM is required. setup() halts when external_psram_size is 0.
   // These sizes are the PSRAM build, not a no-PSRAM fallback.
-  #define MAX_IMAGES 200
+  // Sequence items store the image index in 7 bits, so the array stops at
+  // slot 127. Slots 128 and above cannot be selected from the ESP32 API.
+  #define MAX_IMAGES 128
   #define IMAGE_MAX_WIDTH 400
 #else
   // Not a supported poi target. Kept so the file can still be parsed off a Teensy 4.1.
@@ -137,16 +142,21 @@ static_assert(TEENSY_UART_TX_PIN == 1, "TEENSY_UART_TX_PIN must remain 1 for ESP
 #define IMAGE_HEIGHT 32  // Compile-time array dimension (max = NUM_LEDS)
 #ifdef ARDUINO_TEENSY41
 static_assert(IMAGE_MAX_WIDTH == kPovImageMaxWidth, "image width cap");
+static_assert(MAX_IMAGES == kMaxImageSlots, "PSRAM slots match the 7-bit sequence index");
 #endif
 static_assert(IMAGE_HEIGHT == kPovImageHeight, "image height is the 32-pixel strip");
 #define MAX_PATTERNS 19
 #define MAX_SEQUENCES 5
+static_assert(MAX_SEQUENCES == kMaxSequences, "sequence slot count");
+static_assert(MAX_PATTERNS == kMaxSequencePatternIndex + 1, "pattern index in a sequence item");
 const uint8_t kPatternSpeedDivisor = 20;
 
 #ifdef SD_SUPPORT
   // SD Card Configuration - 64GB microSD installed
   #define SD_IMAGE_DIR "/poi_images"
   #define SD_PATTERN_DIR "/poi_patterns"
+  #define SD_SEQUENCE_DIR "/poi_sequences"
+  #define SD_SEQUENCE_FILE "/poi_sequences/default.seq"
   #define MAX_FILENAME_LEN 32
   #define MAX_SD_FILES 100   // 64GB card can hold thousands; 100 files visible in UI
   #define MAX_FILEPATH_LEN 64
@@ -188,14 +198,8 @@ struct Pattern {
   bool active;    // Whether this pattern slot is in use
 };
 
-// Sequence structure
-struct Sequence {
-  uint8_t items[10];  // Image/pattern indices
-  uint16_t durations[10];  // Duration in ms
-  uint8_t count;
-  bool active;
-  bool loop;
-};
+// Sequence structure. Bounds and the SEQ1 file layout live in SequenceStore.h.
+typedef SequenceRecord Sequence;
 
 // Storage arrays
 // EXTMEM places these large arrays in external PSRAM (if installed)
@@ -1128,20 +1132,18 @@ void parseCommand() {
       
     case 0x07:  // Set frame rate (uint16_t FPS, big-endian)
       if (dataLen >= 2) {
-        // New 2-byte protocol: FPS as uint16_t big-endian
+        // Two-byte protocol: FPS as uint16_t big-endian, clamped to 10–1000.
         uint16_t fps = ((uint16_t)cmdBuffer[3] << 8) | cmdBuffer[4];
-        if (fps > 0) {
-          frameDelay = 1000 / fps;
-          if (frameDelay == 0) frameDelay = 1;  // Cap at 1ms minimum
-        }
+        fps = clampFrameRateFps((int32_t)fps);
+        frameDelay = frameDelayMsFromFps(fps);
         Serial.print("Frame rate set to: ");
         Serial.print(fps);
         Serial.print(" FPS (delay=");
         Serial.print(frameDelay);
         Serial.println("ms)");
       } else if (dataLen == 1) {
-        // Legacy 1-byte protocol: raw delay in ms (backward compat)
-        frameDelay = cmdBuffer[3];
+        // Legacy 1-byte protocol: raw delay in ms, clamped to 1–100.
+        frameDelay = clampLegacyFrameDelayMs(cmdBuffer[3]);
         Serial.print("Frame delay set to: ");
         Serial.println(frameDelay);
       }
@@ -1425,24 +1427,33 @@ void receivePattern() {
   #endif
 }
 
+#ifdef SD_SUPPORT
+void saveSequencesToSD();
+#endif
+
 void receiveSequence() {
-  uint8_t seqIndex = cmdBuffer[3];
-  
-  if (seqIndex >= MAX_SEQUENCES) return;
-  
-  sequences[seqIndex].active = true;
-  sequences[seqIndex].count = cmdBuffer[4];
-  sequences[seqIndex].loop = cmdBuffer[5];
-  
-  // Receive sequence items and durations
-  for (int i = 0; i < sequences[seqIndex].count && i < 10; i++) {
-    sequences[seqIndex].items[i] = cmdBuffer[6 + i * 3];
-    sequences[seqIndex].durations[i] = (cmdBuffer[7 + i * 3] << 8) | cmdBuffer[8 + i * 3];
+  const uint8_t dataLen = cmdBuffer[2];
+  const uint8_t* payload = &cmdBuffer[3];
+  if (!sequencePayloadValid(payload, dataLen)) {
+    Serial.println("Sequence rejected: index, count, length, or item out of range");
+    return;
   }
-  
+
+  uint8_t seqIndex = payload[0];
+  if (!sequenceApplyPayload(&sequences[seqIndex], payload, dataLen)) {
+    Serial.println("Sequence rejected while applying payload");
+    return;
+  }
+
   Serial.print("Sequence ");
   Serial.print(seqIndex);
   Serial.println(" received");
+
+  #ifdef SD_SUPPORT
+  if (sdInitialized) {
+    saveSequencesToSD();
+  }
+  #endif
 }
 
 void receiveLiveFrame() {
@@ -2031,9 +2042,10 @@ void displaySequence() {
   }
   
   Sequence& seq = sequences[currentIndex];
+  const uint8_t itemCount = sequencePlaybackCount(seq.count);
   
   // Check if sequence has items
-  if (seq.count == 0) {
+  if (itemCount == 0) {
     FastLED.clear();
     return;
   }
@@ -2046,7 +2058,11 @@ void displaySequence() {
     Serial.print("Starting sequence ");
     Serial.print(currentIndex);
     Serial.print(", items: ");
-    Serial.println(seq.count);
+    Serial.println(itemCount);
+  }
+
+  if (currentSequenceItem >= itemCount) {
+    currentSequenceItem = 0;
   }
   
   // Check if current item duration has elapsed
@@ -2059,10 +2075,10 @@ void displaySequence() {
     Serial.print("Sequence item ");
     Serial.print(currentSequenceItem);
     Serial.print(" of ");
-    Serial.println(seq.count);
+    Serial.println(itemCount);
     
     // Check if sequence is complete
-    if (currentSequenceItem >= seq.count) {
+    if (currentSequenceItem >= itemCount) {
       if (seq.loop) {
         // Loop back to start
         currentSequenceItem = 0;
@@ -2070,7 +2086,7 @@ void displaySequence() {
       } else {
         // Sequence complete, stop playing
         sequencePlaying = false;
-        currentSequenceItem = seq.count - 1;  // Stay on last item
+        currentSequenceItem = itemCount - 1;  // Stay on last item
         Serial.println("Sequence complete");
       }
     }
@@ -2145,6 +2161,9 @@ void sendStatus() {
 
 void autoLoadImagesFromSD();
 void autoLoadPatternPreset();
+void autoLoadSequencesFromSD();
+void saveSequencesToSD();
+bool loadSequencesFromSD();
 bool loadPovImageFile(File& file, uint8_t slot);
 
 // Read one .pov into images[slot]. POV1 is row-major and top-first; rows
@@ -2230,14 +2249,23 @@ void initSDCard() {
     Serial.println(SD_PATTERN_DIR);
     SD.mkdir(SD_PATTERN_DIR);
   }
+
+  if (!SD.exists(SD_SEQUENCE_DIR)) {
+    Serial.print("Creating directory: ");
+    Serial.println(SD_SEQUENCE_DIR);
+    SD.mkdir(SD_SEQUENCE_DIR);
+  }
   
   Serial.println("SD Card: Ready");
   
-  // Auto-load saved images from SD into PSRAM slots (slots 5-MAX_IMAGES)
+  // Auto-load saved images from SD into PSRAM slots (slots 5-127)
   autoLoadImagesFromSD();
   
   // Auto-load saved pattern preset from SD into RAM
   autoLoadPatternPreset();
+
+  // Auto-load saved sequences. A missing file leaves the demo sequence.
+  autoLoadSequencesFromSD();
 }
 
 // Auto-load all .pov image files from SD into PSRAM slots on boot.
@@ -2251,8 +2279,9 @@ void autoLoadImagesFromSD() {
     return;
   }
   
-  // Slots 0-4 reserved for demo images; user-uploaded files start at slot 5.
-  uint8_t slot = 5;
+  // Slots 0-4 reserved for demo images; user-uploaded files start at slot 5
+  // and stop at 127, the last index a sequence item can name.
+  uint8_t slot = kFirstUserImageSlot;
   int loaded = 0;
   
   while (true) {
@@ -2324,6 +2353,78 @@ void autoLoadPatternPreset() {
   } else {
     Serial.println("autoLoadPattern: failed to load default.pat");
   }
+}
+
+void autoLoadSequencesFromSD() {
+  if (!sdInitialized) return;
+
+  if (!SD.exists(SD_SEQUENCE_FILE)) {
+    Serial.println("autoLoadSequences: no default.seq, keeping the demo sequence");
+    return;
+  }
+
+  if (loadSequencesFromSD()) {
+    Serial.println("autoLoadSequences: sequences restored from SD");
+  } else {
+    Serial.println("autoLoadSequences: failed to load default.seq");
+  }
+}
+
+void saveSequencesToSD() {
+  if (!sdInitialized) return;
+
+  if (!SD.exists(SD_SEQUENCE_DIR)) {
+    SD.mkdir(SD_SEQUENCE_DIR);
+  }
+
+  uint8_t fileBytes[kSequenceFileBytes];
+  uint32_t written = 0;
+  if (!sequenceSerialize(sequences, MAX_SEQUENCES, fileBytes, sizeof(fileBytes), &written)) {
+    Serial.println("saveSequences: serialize failed");
+    return;
+  }
+
+  File file = SD.open(SD_SEQUENCE_FILE, FILE_WRITE);
+  if (!file) {
+    Serial.println("saveSequences: failed to create default.seq");
+    return;
+  }
+  file.write(fileBytes, written);
+  file.close();
+  Serial.println("Sequences saved to /poi_sequences/default.seq");
+}
+
+bool loadSequencesFromSD() {
+  File file = SD.open(SD_SEQUENCE_FILE, FILE_READ);
+  if (!file) {
+    Serial.println("loadSequences: failed to open default.seq");
+    return false;
+  }
+
+  if ((uint32_t)file.size() < kSequenceFileBytes) {
+    Serial.println("loadSequences: default.seq is truncated");
+    file.close();
+    return false;
+  }
+
+  uint8_t fileBytes[kSequenceFileBytes];
+  const int got = file.read(fileBytes, kSequenceFileBytes);
+  file.close();
+  if (got != (int)kSequenceFileBytes) {
+    Serial.println("loadSequences: short read");
+    return false;
+  }
+
+  SequenceRecord loaded[MAX_SEQUENCES];
+  if (!sequenceDeserialize(fileBytes, kSequenceFileBytes, loaded, MAX_SEQUENCES)) {
+    Serial.println("loadSequences: default.seq is not a valid SEQ1 file");
+    return false;
+  }
+
+  for (int i = 0; i < MAX_SEQUENCES; i++) {
+    sequences[i] = loaded[i];
+  }
+  return true;
 }
 
 void saveImageToSD() {

@@ -54,7 +54,7 @@ Wired in. Same Teensy I2C0 bus as the INA219, address `0x68`, AD0 low, VCC 3.3 V
 ### Memory safety and bounds
 
 - [x] `receiveImage()` used to accept height up to `IMAGE_HEIGHT * 2` (64) and index `pixels[x][y]` with that limit. The array is 400×32. `POST /api/image` now scales to height 32 (width proportional, cap 400) before the UART frame, and the Teensy drops a frame that is still outside the array.
-- [ ] `handleSetFrameRate()` stores any `uint16_t` and sets `cachedFrameDelay` with `(uint8_t)(1000 / frameRate)`. Below 10 FPS that byte overflows. Clamp the route to 10–1000 FPS. The Teensy already treats 1000 as the fastest delay it will run (1 ms).
+- [x] `handleSetFrameRate()` stores any `uint16_t` and sets `cachedFrameDelay` with `(uint8_t)(1000 / frameRate)`. Below 10 FPS that byte overflows. Clamp the route to 10–1000 FPS. The Teensy already treats 1000 as the fastest delay it will run (1 ms).
 
 ### UART framing and reliability
 
@@ -66,11 +66,11 @@ The Teensy sends an ack from `parseCommand()`. Most ESP32 routes still answer HT
 
 ### SD persistence and PSRAM slots
 
-Images (`.pov` in `/poi_images`) and pattern presets (`.pat` in `/poi_patterns`) are saved. Sequences live in the RAM array `sequences[MAX_SEQUENCES]` only (`receiveSequence()`).
+Images (`.pov` in `/poi_images`) and pattern presets (`.pat` in `/poi_patterns`) are saved. Sequences persist to `/poi_sequences/default.seq` and reload on boot.
 
-- [ ] Save sequences to the SD card and reload them on boot.
-- [ ] PSRAM `MAX_IMAGES` is 200. Boot auto-load fills slots from 5 up toward 200. The ESP32 API and sequence items only use 0–127, because bit 7 of the sequence item byte is the image/pattern flag. Slots 128–199 can be filled and cannot be selected. Either expose them or stop allocating and auto-loading them.
-- [ ] `POST /api/sd/load` sets `targetSlot` to 0 when `slot` is omitted, which is a demo image slot. Require a slot, or default to the next user slot (5–127).
+- [x] Save sequences to the SD card and reload them on boot. The Teensy writes `/poi_sequences/default.seq` after a valid `0x04` upload and reloads that file after the demo sequence is created.
+- [x] PSRAM `MAX_IMAGES` is 128. Boot auto-load fills slots from 5 through 127. Sequence items still store the image index in 7 bits, so every allocated slot is selectable.
+- [x] `POST /api/sd/load` uses the next user slot (5–127) when `slot` is omitted. An explicit slot must be an integer 0–127. Demo slot 0 is used only when the client asks for it.
 
 ### BLE
 

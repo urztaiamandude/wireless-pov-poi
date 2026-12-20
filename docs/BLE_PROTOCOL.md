@@ -93,7 +93,7 @@ The bridge does not reshape the payload. The Teensy `receiveSequence()` reads:
 seqIndex  count  loop  (item  duration_hi  duration_lo) × count
 ```
 
-`seqIndex` must be 0–4 or the Teensy returns without storing. `count` is stored as sent; playback walks at most 10 items. `loop` is 0 or 1. Each `item` byte uses bit 7 as the kind flag: 0 = image index 0–127, 1 = pattern index 0–18.
+`seqIndex` must be 0–4 or the Teensy returns without storing. `count` must be 1–10. A short payload or a pattern index above 18 is dropped. Playback walks at most 10 items. `loop` is 0 or 1. Each `item` byte uses bit 7 as the kind flag: 0 = image index 0–127, 1 = pattern index 0–18. A valid upload is saved to `/poi_sequences/default.seq` when the SD card is present.
 
 A payload that starts at `count` and omits `seqIndex` and `loop` is stored shifted. That layout is not implemented as a translator.
 

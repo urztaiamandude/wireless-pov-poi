@@ -37,14 +37,14 @@ RGB is row-major. Row 0 is the bottom of the picture and is copied to LED 0. The
 | `0x01` | Set mode | mode, index |
 | `0x02` | Upload image | 16-bit length, then width, height, RGB |
 | `0x03` | Upload pattern | pattern body |
-| `0x04` | Upload sequence | sequence body |
+| `0x04` | Upload sequence | sequence body. `seqIndex` 0–4, `count` 1–10, then that many item/duration triples. A bad index, count, short payload, or pattern index above 18 is dropped. A valid upload is also written to `/poi_sequences/default.seq` when the SD card is present. |
 | `0x05` | Live frame | RGB for the current display height |
 | `0x06` | Brightness | One byte. Both sides clamp it to `MAX_BRIGHTNESS` (199). |
-| `0x07` | Frame rate | uint16 FPS, big-endian. A 1-byte payload is a legacy delay in milliseconds. |
+| `0x07` | Frame rate | uint16 FPS, big-endian, clamped to 10–1000. A 1-byte payload is a legacy delay in milliseconds, clamped to 1–100. |
 | `0x08` | Sync time offset | int32 milliseconds, big-endian |
 | `0x09` | LED config | physical LED count, sacrificial count |
 | `0x0A` | Read LED config | none. Reply is `0xFF 0xBD num sacrificial display 0xFE` |
-| `0x0B` | Next image slot | slot index. The Teensy accepts `0 .. MAX_IMAGES-1` (0–199 on the PSRAM build) and resets the slot to 0 after the next `0x02`. The ESP32 only sends 0–127. Sequence items store an image index in 7 bits, so slots 128–199 cannot be played from a sequence. |
+| `0x0B` | Next image slot | slot index. The Teensy accepts `0 .. MAX_IMAGES-1` (0–127 on the PSRAM build) and resets the slot to 0 after the next `0x02`. Sequence items store an image index in 7 bits, so every allocated slot can be played from a sequence. |
 | `0x10` | Status | none |
 | `0x11` | Battery | none. Reply is `0xFF 0xBE` then 8 bytes then `0xFE` |
 | `0x12` | Battery limits | none. Reply is `0xFF 0xB1` then 9 bytes then `0xFE` |
@@ -60,7 +60,7 @@ RGB is row-major. Row 0 is the bottom of the picture and is copied to LED 0. The
 | `0x24` | Load SD image into a slot | filename, slot |
 | `0x30` | Pattern preset | subcommand, then a name for save, load, and delete |
 
-`0x20`–`0x30` are compiled in because `SD_SUPPORT` is defined. SD paths are `/poi_images/*.pov` and `/poi_patterns/*.pat`.
+`0x20`–`0x30` are compiled in because `SD_SUPPORT` is defined. SD paths are `/poi_images/*.pov`, `/poi_patterns/*.pat`, and `/poi_sequences/default.seq`.
 
 `0x17` does not send `0xAA`. The reply is `0xFF 0xB4 24` then 24 bytes then `0xFE`. The length byte is required because the token and the signed readings can be `0xFE`.
 
