@@ -46,6 +46,6 @@ cd firmware/esp32_firmware/webui && npx tsc --noEmit
 cd firmware/esp32_firmware/webui && npm run build
 ```
 
-`npx tsc --noEmit` is the check. There is no ESLint config. A green `npm run build` is not an uploadable SPIFFS image: current Vite output is `<script type="module">` plus split chunks, and `python3 check_forbidden_patterns.py` from the repo root fails that `dist/` (ES-module rules). Leave the bundle that way while the UI hold is in effect. Do not reconfigure Vite into a classic single script unless the owner asked to ship the page.
+`npx tsc --noEmit` is the check. There is no ESLint config. `npm run build` writes a classic IIFE bundle: one JS file, `<script defer src="./assets/...">`, and no `type="module"` or split `web-*.js` chunks. After a build, `python3 check_forbidden_patterns.py` from the repo root must pass with `webui/dist` present. Vite dev still serves ES modules. Do not add a `FORBIDDEN_OK` bypass for the production bundle.
 
 Without hardware, `npm run dev` still renders. API calls fail until a poi or a proxy target answers. The mock server is `node firmware/esp32_firmware/test_webui_server.js` on port 8765.
