@@ -94,6 +94,40 @@ void testAutoCycleNoneActiveReturnsNone() {
   TEST_ASSERT_EQUAL_UINT8(kPatternAutoCycleNone, nextActivePatternSlot(active, 19, 0));
 }
 
+void testAutoCycleSlotFollowsSyncedClock() {
+  uint8_t active[19];
+  memset(active, 0, sizeof(active));
+  active[1] = 1;
+  active[4] = 1;
+  active[7] = 1;
+  TEST_ASSERT_EQUAL_UINT8(1, patternAutoCycleSlotAtTime(active, 19, 0, kPatternAutoCycleDwellMs));
+  TEST_ASSERT_EQUAL_UINT8(1, patternAutoCycleSlotAtTime(active, 19, kPatternAutoCycleDwellMs - 1,
+                                                        kPatternAutoCycleDwellMs));
+  TEST_ASSERT_EQUAL_UINT8(4, patternAutoCycleSlotAtTime(active, 19, kPatternAutoCycleDwellMs,
+                                                        kPatternAutoCycleDwellMs));
+  TEST_ASSERT_EQUAL_UINT8(7, patternAutoCycleSlotAtTime(active, 19, 2 * kPatternAutoCycleDwellMs,
+                                                        kPatternAutoCycleDwellMs));
+  TEST_ASSERT_EQUAL_UINT8(1, patternAutoCycleSlotAtTime(active, 19, 3 * kPatternAutoCycleDwellMs,
+                                                        kPatternAutoCycleDwellMs));
+}
+
+void testLateJoinLandsOnTheSameSlotAsAPeer() {
+  uint8_t active[19];
+  memset(active, 0, sizeof(active));
+  active[0] = 1;
+  active[2] = 1;
+  active[5] = 1;
+  const uint32_t leaderNow = 5 * kPatternAutoCycleDwellMs + 250;
+  const uint8_t leaderSlot = patternAutoCycleSlotAtTime(active, 19, leaderNow,
+                                                        kPatternAutoCycleDwellMs);
+  // Follower reboot at the same synced time, not at local start.
+  const uint8_t followerSlot = patternAutoCycleSlotAtTime(active, 19, leaderNow,
+                                                          kPatternAutoCycleDwellMs);
+  TEST_ASSERT_EQUAL_UINT8(5, leaderSlot);
+  TEST_ASSERT_EQUAL_UINT8(leaderSlot, followerSlot);
+  TEST_ASSERT_TRUE(leaderSlot != firstActivePatternSlot(active, 19));
+}
+
 void testAutoCycleTickHoldsThenAdvances() {
   uint8_t active[19];
   memset(active, 0, sizeof(active));
@@ -141,6 +175,8 @@ int main(int argc, char** argv) {
   RUN_TEST(testAutoCycleRequestedOnlyForModeTwoIndexFf);
   RUN_TEST(testAutoCycleSkipsInactiveSlotsAndWraps);
   RUN_TEST(testAutoCycleNoneActiveReturnsNone);
+  RUN_TEST(testAutoCycleSlotFollowsSyncedClock);
+  RUN_TEST(testLateJoinLandsOnTheSameSlotAsAPeer);
   RUN_TEST(testAutoCycleTickHoldsThenAdvances);
   RUN_TEST(testAutoCycleTickRecoversWhenCurrentSlotGoesInactive);
   RUN_TEST(testRepeatedAutoCycleCommandDoesNotRestart);

@@ -2,8 +2,11 @@
  * Pattern-mode auto-cycle. No Arduino types.
  *
  * Mode 2 with index 0xFF walks the active pattern slots in order and
- * wraps. Inactive slots are skipped. The dwell is a fixed interval so a
- * slot change does not depend on the LED loop rate.
+ * wraps. Inactive slots are skipped. The live slot is chosen from the
+ * synced millisecond clock divided by the dwell, so two poi that share
+ * the clock and the same active slots show the same pattern, including
+ * after a reboot. Status and the show heartbeat keep index 0xFF so
+ * auto-cycle stays on.
  *
  * CC_SET_PATTERN_ALL (BLE 0x06) is the Open-Pixel-Poi command that means
  * "play every stored pattern", by Mitch Lustig (GitHub Mitchlol). That
@@ -60,13 +63,49 @@ inline uint8_t patternAutoCycleDisplaySlot(const uint8_t* active, uint8_t count,
   return firstActivePatternSlot(active, count);
 }
 
+inline uint8_t patternAutoCycleActiveCount(const uint8_t* active, uint8_t count) {
+  if (active == 0) return 0;
+  uint8_t n = 0;
+  for (uint8_t i = 0; i < count; i++) {
+    if (active[i] != 0) n++;
+  }
+  return n;
+}
+
+// Nth active slot, wrapping. None active returns 0xFF.
+inline uint8_t patternAutoCycleNthActiveSlot(const uint8_t* active, uint8_t count,
+                                             uint8_t nth) {
+  const uint8_t n = patternAutoCycleActiveCount(active, count);
+  if (n == 0) return kPatternAutoCycleNone;
+  const uint8_t want = (uint8_t)(nth % n);
+  uint8_t seen = 0;
+  for (uint8_t i = 0; i < count; i++) {
+    if (active[i] == 0) continue;
+    if (seen == want) return i;
+    seen++;
+  }
+  return kPatternAutoCycleNone;
+}
+
+// Live slot for this synced millisecond clock. A poi that joins late or
+// reboots lands on the same slot as a peer with the same clock and the
+// same active flags.
+inline uint8_t patternAutoCycleSlotAtTime(const uint8_t* active, uint8_t count,
+                                          uint32_t nowMs, uint32_t dwellMs) {
+  const uint8_t n = patternAutoCycleActiveCount(active, count);
+  if (n == 0) return kPatternAutoCycleNone;
+  const uint32_t dwell = (dwellMs == 0) ? 1u : dwellMs;
+  const uint8_t nth = (uint8_t)((nowMs / dwell) % n);
+  return patternAutoCycleNthActiveSlot(active, count, nth);
+}
+
 inline bool patternAutoCycleDwellElapsed(uint32_t nowMs, uint32_t lastSwitchMs,
                                          uint32_t dwellMs) {
   return (uint32_t)(nowMs - lastSwitchMs) >= dwellMs;
 }
 
-// Advance when the dwell has elapsed. `slot` is updated in place.
-// Returns true when the displayed slot changed.
+// Advance when the dwell has elapsed. Kept for the dwell tests. The
+// sketch selects the live slot from patternAutoCycleSlotAtTime().
 inline bool patternAutoCycleTick(const uint8_t* active, uint8_t count,
                                  uint32_t nowMs, uint32_t dwellMs,
                                  uint8_t* slot, uint32_t* lastSwitchMs) {

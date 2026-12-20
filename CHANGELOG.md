@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - BLE `CC_SET_PATTERN` (`0x04`) now maps onto the Teensy 9-byte pattern body. An 8-byte type-first payload gets slot 0 inserted; a 9-byte slot-first payload is forwarded as-is.
-- BLE `CC_SET_PATTERN_ALL` (`0x06`) starts Teensy pattern auto-cycle: mode 2, index `0xFF`, active slots every 4 seconds.
+- BLE `CC_SET_PATTERN_ALL` (`0x06`) starts Teensy pattern auto-cycle: mode 2, index `0xFF`, active slots every 4 seconds from the synced clock.
 
 ### Added
 

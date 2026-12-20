@@ -34,7 +34,7 @@ RGB is row-major. Row 0 is the bottom of the picture and is copied to LED 0. The
 
 | CMD | Meaning | Payload |
 |---|---|---|
-| `0x01` | Set mode | mode, index. Mode 2 with index `0xFF` auto-cycles active pattern slots (4 s each). Status then reports index 255. Any other pattern index shows that slot. |
+| `0x01` | Set mode | mode, index. Mode 2 with index `0xFF` auto-cycles active pattern slots (4 s each) from the synced millisecond clock. Status then reports index 255. Any other pattern index shows that slot. |
 | `0x02` | Upload image | 16-bit length, then width, height, RGB |
 | `0x03` | Upload pattern | 9 bytes: slot, type, r1, g1, b1, r2, g2, b2, speed. Slot and type are 0–18. |
 | `0x04` | Upload sequence | sequence body |

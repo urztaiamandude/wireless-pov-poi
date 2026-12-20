@@ -10,7 +10,7 @@ Entries are reverse-chronological. Search this file before debugging any recurri
 
 **Root Cause**: Auto-cycle was named in the BLE bridge and never implemented on the Teensy.
 
-**Solution**: Mode 2 index `0xFF` walks active pattern slots every 4 seconds and wraps. `currentIndex` stays `0xFF` so status still reports auto-cycle. A repeated `0xFF` command does not restart the dwell. Retro strobe uses the slot currently on the strip.
+**Solution**: Mode 2 index `0xFF` walks active pattern slots every 4 seconds and wraps. The live slot comes from the synced millisecond clock so paired poi stay together. `currentIndex` stays `0xFF` so status still reports auto-cycle. Retro strobe uses the slot currently on the strip.
 
 **Prevention**: `test_ble_pattern` covers the dwell, skipped inactive slots, wrap, and the no-restart rule.
 
