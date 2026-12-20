@@ -4,6 +4,18 @@ Entries are reverse-chronological. Search this file before debugging any recurri
 
 ---
 
+### 2026-12-20 — BUG-020: Mirror content copy could tear a UART write or mix two senders
+
+**Issue**: After a mirrored image finished reassembly, the receive buffer was released before the UART write finished, so a new begin could overwrite the bytes still going to the Teensy. Content ACKs updated send state from the radio callback while `loop()` was sending. Chunks were accepted from any paired peer with the same transfer id. A mirrored slot did not advance `nextImageSlot`. Entering mirror made every poi push its own cache. Unpairing during a send could skip the next peer. A receive that finished while this poi was sending left the old cache in place.
+
+**Root Cause**: Content begin, chunk, and ACK ran in the ESP-NOW callback. `_imageReady` was cleared before `applyImageToTeensy()`. `_rxMac` was stored and never checked. Catch-up was armed on every poi that entered mirror.
+
+**Solution**: Hold the receive buffer until the UART write and the cache copy finish. Apply ACKs on `loop()`. Accept chunks only from the begin sender. Advance the slot allocator after a mirrored store. Only the leader catch-up sends cached content. Unpair restarts the current content send. A newer receive updates the cache once the in-flight send is idle, then that cache is sent.
+
+**Prevention**: Keep content TX state on `loop()`. Do not reuse `_rxImage` or `_rxSeq` while UART is reading them. `test_sync_logic` covers the begin decision, the chunk sender check, the slot advance, and leader-only catch-up.
+
+---
+
 ### 2026-12-20 — BUG-019: Mirror skipped images, and legacy sync routes reported success without applying
 
 **Issue**: Mirror mode copied mode, pattern, brightness, frame rate, and the clock, and left an uploaded image or sequence on the poi that received the HTTP request. `POST /api/sync/push` acknowledged a body it did not apply. `POST /api/sync/execute` answered `settingsUpdated: true` even when the peer was offline and nothing was sent. Independent mode applied every paired `MSG_SET_*`, including a broadcast.

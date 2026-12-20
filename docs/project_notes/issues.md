@@ -58,6 +58,7 @@ Current issue tracker aligned to the present repository structure.
 - 2026-12-20: FIX-018 — Mode 2 index `0xFF` auto-cycles active pattern slots. BLE `CC_SET_PATTERN_ALL` uses that trigger. BUG-018.
 - 2026-12-20: FIX-016 — Pattern Library review fixes: inspiration credits, matching family tab and selection, Fire preview reset, Shuffle tab sync, square spin canvas on resize, and accurate Live Stream wording. BUG-016.
 - 2026-12-20: FEATURE — Mirror mode copies HTTP image and sequence uploads over ESP-NOW chunks. Independent mode applies `MSG_SET_*` only as a unicast. The broken `/api/sync/push` and `/api/sync/execute` routes are removed. ADR-024. BUG-019.
+- 2026-12-20: FIX — Mirror content receive holds the UART buffer, applies ACKs on `loop()`, checks the begin sender, advances the image slot, and lets only the leader catch-up send a cache. BUG-020.
 
 ---
 

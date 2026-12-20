@@ -468,6 +468,47 @@ void testLegacySyncRoutesRemoved() {
   TEST_ASSERT_TRUE(syncLegacyHttpRemoved(SYNC_LEGACY_EXECUTE));
 }
 
+void testContentBeginSenderAndApplyHold() {
+  uint8_t a[6];
+  uint8_t b[6];
+  macSet(a, 0x20);
+  macSet(b, 0x30);
+  TEST_ASSERT_TRUE(syncMacEqual(a, a));
+  TEST_ASSERT_FALSE(syncMacEqual(a, b));
+
+  TEST_ASSERT_EQUAL_INT(SYNC_CONTENT_BEGIN_REJECT,
+                        syncDecideContentBegin(true, false, true, false));
+  TEST_ASSERT_EQUAL_INT(SYNC_CONTENT_BEGIN_REJECT,
+                        syncDecideContentBegin(false, true, false, true));
+  TEST_ASSERT_EQUAL_INT(SYNC_CONTENT_BEGIN_REACK,
+                        syncDecideContentBegin(false, true, true, true));
+  TEST_ASSERT_EQUAL_INT(SYNC_CONTENT_BEGIN_START,
+                        syncDecideContentBegin(false, true, true, false));
+  TEST_ASSERT_EQUAL_INT(SYNC_CONTENT_BEGIN_START,
+                        syncDecideContentBegin(false, false, false, false));
+
+  TEST_ASSERT_TRUE(syncAcceptContentChunk(true, true));
+  TEST_ASSERT_FALSE(syncAcceptContentChunk(true, false));
+  TEST_ASSERT_FALSE(syncAcceptContentChunk(false, true));
+}
+
+void testMirrorSlotAllocatorAndCatchUp() {
+  TEST_ASSERT_EQUAL_UINT8(6, syncNextImageSlotAfterStore(5, 5));
+  TEST_ASSERT_EQUAL_UINT8(10, syncNextImageSlotAfterStore(10, 5));
+  TEST_ASSERT_EQUAL_UINT8(5, syncNextImageSlotAfterStore(127, 127));
+  TEST_ASSERT_EQUAL_UINT8(5, syncNextImageSlotAfterStore(5, 127));
+  TEST_ASSERT_EQUAL_UINT8(10, syncNextImageSlotAfterStore(10, 127));
+  TEST_ASSERT_EQUAL_UINT8(5, syncNextImageSlotAfterStore(5, 3));
+
+  TEST_ASSERT_TRUE(syncLeaderSendsContentCatchUp(true, true));
+  TEST_ASSERT_FALSE(syncLeaderSendsContentCatchUp(true, false));
+  TEST_ASSERT_FALSE(syncLeaderSendsContentCatchUp(false, true));
+
+  TEST_ASSERT_EQUAL_UINT8(0, syncContentCursorAfterRetire(1, 0));
+  TEST_ASSERT_EQUAL_UINT8(1, syncContentCursorAfterRetire(2, 0));
+  TEST_ASSERT_EQUAL_UINT8(2, syncContentCursorAfterRetire(2, 3));
+}
+
 int main(int argc, char** argv) {
   (void)argc;
   (void)argv;
@@ -487,5 +528,7 @@ int main(int argc, char** argv) {
   RUN_TEST(testMirrorContentChunkRoundTrip);
   RUN_TEST(testMirrorSequenceFitsOneChunk);
   RUN_TEST(testLegacySyncRoutesRemoved);
+  RUN_TEST(testContentBeginSenderAndApplyHold);
+  RUN_TEST(testMirrorSlotAllocatorAndCatchUp);
   return UNITY_END();
 }

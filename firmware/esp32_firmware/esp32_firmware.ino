@@ -3928,6 +3928,7 @@ void applyImageToTeensy(uint8_t slot, uint16_t width, uint16_t height,
   TEENSY_SERIAL.write((uint8_t)((height >> 8) & 0xFF));
   TEENSY_SERIAL.write(rgb, rgbLen);
   TEENSY_SERIAL.write(0xFE);
+  state.nextImageSlot = syncNextImageSlotAfterStore(state.nextImageSlot, slot);
   Serial.printf("[SYNC] Applied image slot=%u %ux%u from peer\n", slot, width, height);
   _syncCommandInProgress = false;
 }

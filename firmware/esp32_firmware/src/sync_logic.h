@@ -121,6 +121,10 @@ inline int syncMacCompare(const uint8_t* a, const uint8_t* b) {
   return 0;
 }
 
+inline bool syncMacEqual(const uint8_t* a, const uint8_t* b) {
+  return a && b && syncMacCompare(a, b) == 0;
+}
+
 // True when no paired peer has a MAC below ours. A poi with no peers is the
 // leader of its own show, so a later pair still has a saved sequence.
 inline bool syncSelfIsLeader(const uint8_t self[6], const uint8_t* peerMacs,
@@ -508,6 +512,54 @@ inline bool syncAcceptSetCommand(bool independentMode, SyncAuthMatch dest) {
 
 inline bool syncAcceptMirrorContent(bool mirrorMode) {
   return mirrorMode;
+}
+
+// Cached image and sequence catch-up follows the show leader. A follower
+// that still holds an independent-mode upload must not push it when mirror
+// starts, or two caches overwrite each other.
+inline bool syncLeaderSendsContentCatchUp(bool mirrorMode, bool isLeader) {
+  return mirrorMode && isLeader;
+}
+
+enum SyncContentBeginDecision {
+  SYNC_CONTENT_BEGIN_REJECT = 0,
+  SYNC_CONTENT_BEGIN_START = 1,
+  SYNC_CONTENT_BEGIN_REACK = 2
+};
+
+// Hold the receive buffer while UART is still writing it. A begin from
+// another peer must not replace an active copy. The same sender repeating
+// the same transfer id is a retry and only needs the current ACK.
+inline SyncContentBeginDecision syncDecideContentBegin(bool rxHeld, bool rxActive,
+                                                       bool sameSender,
+                                                       bool sameTransfer) {
+  if (rxHeld) return SYNC_CONTENT_BEGIN_REJECT;
+  if (rxActive && !sameSender) return SYNC_CONTENT_BEGIN_REJECT;
+  if (rxActive && sameSender && sameTransfer) return SYNC_CONTENT_BEGIN_REACK;
+  return SYNC_CONTENT_BEGIN_START;
+}
+
+inline bool syncAcceptContentChunk(bool rxActive, bool sameSender) {
+  return rxActive && sameSender;
+}
+
+// User uploads occupy slots 5–127 and wrap to 5. Advance the allocator only
+// when the stored slot is at or ahead of it, so a catch-up of an older slot
+// does not rewind a later local upload. Slot 127 wraps only when the
+// allocator is already at 127 or has wrapped to 5.
+inline uint8_t syncNextImageSlotAfterStore(uint8_t nextSlot, uint8_t storedSlot) {
+  if (storedSlot < 5 || storedSlot > 127) return nextSlot;
+  if (nextSlot < 5 || nextSlot > 127) nextSlot = 5;
+  if (storedSlot < nextSlot) return nextSlot;
+  if (storedSlot < 127) return (uint8_t)(storedSlot + 1);
+  if (nextSlot == 127 || nextSlot == 5) return 5;
+  return nextSlot;
+}
+
+inline uint8_t syncContentCursorAfterRetire(uint8_t cursor, int retiredIdx) {
+  if (retiredIdx < 0) return cursor;
+  if (cursor > (uint8_t)retiredIdx) return (uint8_t)(cursor - 1);
+  return cursor;
 }
 
 // Broken HTTP sync writers. Status, discover, and data stay as an mDNS table.
