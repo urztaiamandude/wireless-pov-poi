@@ -85,3 +85,10 @@ The gap analysis uses it for audio analysis, presets, deep sleep, the battery us
 - Author: Paul Stoffregen, PJRC.
 
 FastLED's 3.7.6 clock note cites that page for why an APA102 strip should not be clocked at 24 MHz by default. This firmware does not copy the article. The SK9822 build stays at 12 MHz, the rate FastLED chose after that note, instead of the older 24 MHz SK9822 default.
+
+## Vite classic-script HTML rewrite
+
+- Vite HTML plugin: https://github.com/vitejs/vite (`packages/vite/src/node/plugins/html.ts`). Vite always writes `<script type="module" crossorigin>` for a production app build.
+- Rewrite idea: https://github.com/vitejs/vite/discussions/11926 (answer by chenxch) and https://stackoverflow.com/questions/73017974 (answer by rakeen). Those answers strip `type="module"` and `crossorigin` so the built file loads as a classic script.
+
+`firmware/esp32_firmware/webui/vite.config.ts` uses that rewrite, and keeps `defer` because a module script already waits for the document. The plugin is original to this repo. No Vite, discussion, or Stack Overflow source is copied.

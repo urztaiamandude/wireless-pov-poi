@@ -61,6 +61,7 @@ Current issue tracker aligned to the present repository structure.
 - 2026-12-20: FEATURE — Mirror mode copies HTTP image and sequence uploads over ESP-NOW chunks. Independent mode applies `MSG_SET_*` only as a unicast. The broken `/api/sync/push` and `/api/sync/execute` routes are removed. ADR-026. BUG-021.
 - 2026-12-20: FIX — Mirror content receive holds the UART buffer, applies ACKs on `loop()`, checks the begin sender, advances the image slot, and lets only the leader catch-up send a cache. BUG-022.
 - 2026-12-20: FIX — A received mirror copy is cached and not sent back. Begin retries cover the UART hold. A mirrored sequence is checked before the UART write. BUG-023.
+- 2026-12-20: FIX-024 — Vite production build emits one classic deferred script for SPIFFS and Capacitor. BUG-024.
 
 ---
 

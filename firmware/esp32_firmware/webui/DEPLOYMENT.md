@@ -24,7 +24,8 @@ npm run build
 
 This creates an optimized bundle in `dist/` with:
 
-- Single JavaScript chunk (no code splitting)
+- One classic JavaScript file (no ES module `import`/`export`, no `<script type="module">`)
+- Relative asset URLs (`./assets/...`) for SPIFFS and the Capacitor shell
 - Minified assets
 - Compressed for embedded systems
 

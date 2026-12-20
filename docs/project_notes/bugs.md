@@ -4,6 +4,18 @@ Entries are reverse-chronological. Search this file before debugging any recurri
 
 ---
 
+### 2026-12-20 — BUG-024: Vite production build emitted ES modules that SPIFFS cannot serve
+
+**Issue**: `npm run build` in `firmware/esp32_firmware/webui/` wrote `dist/index.html` with `<script type="module" crossorigin src="/assets/index-*.js">` and split Capacitor `web-*.js` chunks that start with `import` / `export`. With that `dist/` present, `pio run -e esp32s3` and `python3 check_forbidden_patterns.py` failed on `[es-module-script-tag]` and `[es-module-bare-import]`.
+
+**Root Cause**: Vite's default app build is an ES module graph. Capacitor web plugins load through dynamic `import()`, so Rollup split those files. The HTML plugin always tags the entry script as `type="module"`. The SPIFFS checker rejects both.
+
+**Solution**: The production build uses `format: 'iife'` and `inlineDynamicImports: true`, relative `base: './'`, and a small HTML plugin that rewrites the entry tag to a classic `<script defer src="...">`. Vite dev is unchanged. `MAX_BRIGHTNESS` stays 199.
+
+**Prevention**: After `npm run build`, run `python3 check_forbidden_patterns.py` with `webui/dist` present. Do not bypass the ES-module rules with `FORBIDDEN_OK`.
+
+---
+
 ### 2026-12-20 — BUG-023: Mirror content echoed, stalled the next copy, and accepted a bad sequence
 
 **Issue**: A poi that received a mirrored image or sequence cached it and sent it back to every peer, including the sender, so the copy bounced and kept rewriting the Teensy. While that receive buffer stayed held for UART or for a cache copy waiting on an in-flight send, the next begin was rejected, and a send longer than the begin retries dropped the following copy. `applySequenceToTeensy()` forwarded a reassembled body after only a length check, so a count above 10 could make the Teensy read past the 10-item arrays.

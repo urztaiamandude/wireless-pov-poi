@@ -64,10 +64,13 @@ Build the optimized production bundle (run `npm install` first if you haven't al
 npm run build
 ```
 
-The output will be in the `dist/` directory, optimized for ESP32's SPIFFS/LittleFS filesystem with:
-- Single-chunk bundle (no code splitting for embedded systems)
+The output will be in the `dist/` directory, optimized for ESP32's SPIFFS filesystem and for the Capacitor WebView:
+- One classic JavaScript file (IIFE, dynamic imports inlined)
+- `<script defer src="./assets/...">` with no `type="module"`
+- Relative asset URLs so the same `dist/` works at `http://192.168.4.1/` and at the Capacitor origin `http://localhost`
 - Minified JavaScript and CSS
-- Optimized assets
+
+`npm run dev` is unchanged and still uses Vite's ES module dev server.
 
 ## Deployment to ESP32
 
