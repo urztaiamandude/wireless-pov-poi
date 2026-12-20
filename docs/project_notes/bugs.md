@@ -4,6 +4,18 @@ Entries are reverse-chronological. Search this file before debugging any recurri
 
 ---
 
+### 2026-12-20 — BUG-016: Pattern Library opened on the wrong family and left Fire preview stuck
+
+**Issue**: Pattern Library opened on the Images tab while A1 Nebula Spiral (Generated) was selected, so no thumbnail started highlighted. Preview fire stayed on after switching or stepping families, uploading a pattern, or Blackout. Shuffle could pick a pattern outside the visible Generated or Images grid. The spin preview stretched on viewports narrower than 280 px and did not redraw on resize. The disabled Live Stream slot claimed the firmware had no live-stream support.
+
+**Root Cause**: Initial `family` was `images` and `selected` was `0`. Family changes, upload, and Blackout did not reset `previewMode`. Shuffle updated `selected` without the family tab. The canvas bitmap used `clientWidth` while CSS fixed height at 280 px, and the draw effect ran once. Live Stream wording ignored `POST /api/live`, Teensy mode 4, and Dashboard LiveDraw.
+
+**Solution**: Open on Generated with A1 selected. Reset the preview to the selected pattern when switching or stepping families, uploading, or sending Blackout. Shuffle still spans Bank A and switches the tab to the picked pattern's family. The spin canvas keeps a square aspect ratio from the smaller of width and height and redraws on ResizeObserver, window resize, and orientation change. Live Stream stays disabled in Pattern Library, with wording that live frames already exist on the Dashboard.
+
+**Prevention**: Keep the opening tab, selected pattern, and visible grid in agreement. Any action that leaves Fire preview must restore the pattern preview. Size a square canvas from both CSS axes and redraw when that size changes.
+
+---
+
 ### 2026-12-17 — BUG-015: Paired poi clocks diverged, and a reboot dropped the pair
 
 **Issue**: Both poi sent `MSG_SYNC_TIME` every 5 s and each adopted the other's clock, so the offset kept its size and flipped sign. Peers lived in RAM, so a reboot required pairing again. A missed mode or pattern command was never repeated.

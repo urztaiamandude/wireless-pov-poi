@@ -14,12 +14,28 @@ import {
  * Pattern Library: starter Bank A (12 image patterns, 180x32) plus the
  * special slots, using only the existing REST API.
  *
+ * Design inspiration only; no source from these projects is copied:
+ * - WLED (Christian Schwinne / Aircoookie and individual WLED
+ *   contributors, EUPL-1.2) for the web-app shell around a pattern
+ *   picker. https://github.com/wled/WLED
+ * - Open Pixel Poi (Mitch Lustig, GPL-3.0) for treating patterns as
+ *   images the performer picks and uploads.
+ *   https://github.com/Mitchlol/Open-Pixel-Poi
+ * - SmartPoi (Tom Hastings / GitHub tomjuggler; no license published)
+ *   for grouping patterns into families and putting Fire, Blackout,
+ *   Shuffle, and Live Stream in special slots.
+ *   https://github.com/tomjuggler/SmartPoi_ESP32
+ *   https://github.com/tomjuggler/SmartPoiOffline
+ *
  * Uploads go through POST /api/image (the handler shows the image and
  * reports the assigned slot). Fire is firmware pattern 4 via
- * POST /api/pattern + POST /api/mode. Blackout is mode 0. There is no
- * firmware live-stream or idle-animation support yet, so Live Stream is
- * disabled with a note and the idle/fire preview below is a simulation
- * of how the strip would look, not a claim about firmware behavior.
+ * POST /api/pattern + POST /api/mode. Blackout is mode 0. Live frames
+ * already exist: Dashboard LiveDraw posts POST /api/live, and the
+ * Teensy shows liveBuffer in mode 4. This Pattern Library Live Stream
+ * slot stays disabled because it is not wired to that flow. There is
+ * no firmware idle-animation support yet, so the idle/fire preview
+ * below is a simulation of how the strip would look, not a claim
+ * about firmware behavior.
  *
  * Preview geometry is leash poi geometry: the hand is the rotation
  * center, the strip sits out at the spin radius (60 cm to mid-strip by
@@ -53,7 +69,9 @@ interface Status {
 }
 
 const StarterBank: React.FC = () => {
-  const [family, setFamily] = useState<Family>('images');
+  // A1 Nebula Spiral is index 0 and belongs to generated, so the
+  // opening tab matches the selected thumbnail.
+  const [family, setFamily] = useState<Family>('generated');
   const [selected, setSelected] = useState(0);
   const [rpm, setRpm] = useState(95);
   const [previewMode, setPreviewMode] = useState<PreviewMode>('pattern');
@@ -72,6 +90,7 @@ const StarterBank: React.FC = () => {
   }, [family]);
 
   const handleFamily = (next: Family) => {
+    setPreviewMode('pattern');
     if (next === family) {
       // Tapping the active family steps to the next pattern in it.
       const pos = visible.findIndex(({ index }) => index === selected);
@@ -102,6 +121,7 @@ const StarterBank: React.FC = () => {
 
   const uploadPattern = useCallback(async (index: number): Promise<void> => {
     const pattern = STARTER_BANK[index];
+    setPreviewMode('pattern');
     setBusy(`upload-${index}`);
     setStatus(null);
     try {
@@ -146,6 +166,7 @@ const StarterBank: React.FC = () => {
       next = Math.floor(Math.random() * STARTER_BANK.length);
     }
     setSelected(next);
+    setFamily(STARTER_BANK[next].family);
     setPreviewMode('pattern');
     await uploadPattern(next);
   };
@@ -179,6 +200,7 @@ const StarterBank: React.FC = () => {
   const handleBlackout = async () => {
     setBusy('blackout');
     setStatus(null);
+    setPreviewMode('pattern');
     try {
       await postJson('/api/mode', { mode: 0, index: 0 });
       setStatus({ kind: 'ok', text: 'Blackout sent: LEDs off (mode 0).' });
@@ -411,12 +433,12 @@ const StarterBank: React.FC = () => {
             type="button"
             disabled
             aria-disabled="true"
-            title="Needs firmware live-stream support"
+            title="Live frames already work on the Dashboard (POST /api/live, Teensy mode 4). This Pattern Library slot is not wired to that flow yet."
             className="rounded-xl bg-slate-900 border border-slate-800 px-3 py-3 text-left text-slate-500 cursor-not-allowed"
           >
             <Radio size={18} aria-hidden />
             <span className="block font-semibold mt-1">Live Stream</span>
-            <span className="block text-[11px]">needs firmware live-stream support</span>
+            <span className="block text-[11px]">on Dashboard LiveDraw; not wired here</span>
           </button>
           <button
             type="button"
@@ -472,6 +494,26 @@ const SpinPreview: React.FC<SpinPreviewProps> = ({ patternName, previewMode, rpm
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const rpmRef = useRef(rpm);
   rpmRef.current = rpm;
+  const [layoutSize, setLayoutSize] = useState(0);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const measure = () => {
+      const next = Math.round(Math.min(canvas.clientWidth, canvas.clientHeight));
+      setLayoutSize((prev) => (prev === next ? prev : next));
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(canvas);
+    window.addEventListener('resize', measure);
+    window.addEventListener('orientationchange', measure);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', measure);
+      window.removeEventListener('orientationchange', measure);
+    };
+  }, []);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -480,7 +522,8 @@ const SpinPreview: React.FC<SpinPreviewProps> = ({ patternName, previewMode, rpm
     if (!ctx) return;
 
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const size = canvas.clientWidth || 280;
+    const size = layoutSize || Math.min(canvas.clientWidth, canvas.clientHeight) || 280;
+    if (size <= 0) return;
     canvas.width = Math.round(size * dpr);
     canvas.height = Math.round(size * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -580,14 +623,14 @@ const SpinPreview: React.FC<SpinPreviewProps> = ({ patternName, previewMode, rpm
     };
     raf = requestAnimationFrame(frame);
     return () => cancelAnimationFrame(raf);
-  }, [patternName, previewMode, idle]);
+  }, [patternName, previewMode, idle, layoutSize]);
 
   return (
     <canvas
       ref={canvasRef}
       role="img"
       aria-label={`Spin preview of ${previewMode === 'fire' ? 'Fire' : patternName} at ${rpm} RPM${idle ? ', idle simulation' : ''}`}
-      className="w-[280px] h-[280px] max-w-full aspect-square rounded-xl bg-slate-950 shrink-0 mx-auto md:mx-0"
+      className="w-[280px] max-w-full aspect-square h-auto rounded-xl bg-slate-950 shrink-0 mx-auto md:mx-0"
     />
   );
 };

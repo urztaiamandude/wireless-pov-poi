@@ -6,7 +6,7 @@ A comprehensive React-based web interface for controlling and configuring the Ne
 
 - **Dashboard**: Fleet control interface for managing multiple POV devices, including live draw (`POST /api/live`)
 - **Image Lab**: Upload images or generate procedural art, create sequences
-- **Pattern Library**: Starter Bank A (12 procedural 180×32 image patterns, mirrored from `scripts/generate_starter_bank.py`), spin preview with simulated gyro/idle, upload to the poi, and special slots (Fire = firmware pattern 4, Blackout, Shuffle; Live Stream is disabled until the firmware supports it)
+- **Pattern Library**: Starter Bank A (12 procedural 180×32 image patterns, mirrored from `scripts/generate_starter_bank.py`), spin preview with simulated gyro/idle, upload to the poi, and special slots (Fire = firmware pattern 4, Blackout, Shuffle; Live Stream is disabled here because the slot is not wired yet — live frames already work on the Dashboard via `POST /api/live` and Teensy mode 4)
 - **Advanced Settings**: LED count, WiFi, and refresh rate (10–1000 FPS)
 - **Wiring Guide**: Visual reference for hardware connections
 

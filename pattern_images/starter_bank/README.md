@@ -10,6 +10,12 @@ formulas and renders the patterns procedurally in the browser, so
 uploading from the Pattern Library and uploading a generated PNG give
 the same picture.
 
+The Pattern Library UI is inspired by WLED (Christian Schwinne /
+Aircoookie and individual WLED contributors), Open Pixel Poi (Mitch
+Lustig), and SmartPoi (Tom Hastings / GitHub `tomjuggler`). See
+[`CREDITS.md`](../../CREDITS.md). No source from those projects is
+copied.
+
 ## Slots
 
 | Slot | Pattern | File |

@@ -8,6 +8,10 @@ and are not checked in. The web UI Pattern Library
 and renders the same patterns procedurally in the browser, so uploading
 from the UI and uploading a generated PNG give the same picture.
 
+Treating each pattern as an image the performer picks and uploads is
+inspired by Open Pixel Poi (Mitch Lustig, GPL-3.0). No Open Pixel Poi
+source is copied. https://github.com/Mitchlol/Open-Pixel-Poi
+
 Orientation: ``pattern_pixel(name, column, row)`` takes ``row`` as the LED
 index, 0 = LED 0 (bottom of the image along the strip) and 31 = LED 31
 (top). The PNGs are written top row first, so PNG row 0 is LED 31 and

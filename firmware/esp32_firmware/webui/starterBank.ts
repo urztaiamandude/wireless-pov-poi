@@ -1,6 +1,10 @@
 /**
  * Starter Bank A: 12 patterns, 180 columns x 32 LEDs.
  *
+ * Treating each pattern as an image the performer picks and uploads is
+ * inspired by Open Pixel Poi (Mitch Lustig, GPL-3.0). No Open Pixel Poi
+ * source is copied. https://github.com/Mitchlol/Open-Pixel-Poi
+ *
  * These formulas mirror scripts/generate_starter_bank.py exactly, so the
  * Pattern Library renders (and uploads) the same picture the generated
  * PNGs contain. Change one, change the other.
