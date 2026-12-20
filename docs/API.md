@@ -23,7 +23,7 @@ There is no authentication. Any client that can reach the device can call every 
 
 ## Responses
 
-Command handlers that talk to the Teensy wait for the UART ack (`0xAA`) or the matching framed reply before they answer **HTTP 200** with `"status": "ok"`. That means the Teensy accepted the frame. It does not mean an SD file changed, or that a peer received an ESP-NOW copy. A missing ack is **504** `{"error":"Teensy did not acknowledge the command"}`. A busy UART writer is **503**. `POST /api/live` is the exception: UART `0x05` has no ack, so that route returns after the write. Several routes still return `ok` even when the operation was a no-op (legacy sync execute, sync push).
+Command handlers that talk to the Teensy wait for the UART ack (`0xAA`) or the matching framed reply before they answer **HTTP 200** with `"status": "ok"`. That means the Teensy accepted the frame. It does not mean an SD file changed, or that a peer received an ESP-NOW copy. A missing ack is **504** `{"error":"Teensy did not acknowledge the command"}`. A busy UART writer is **503**. `POST /api/live` is the exception: UART `0x05` has no ack, so that route returns after the write. `POST /api/sync/push` and `POST /api/sync/execute` are removed and return **404**.
 
 Validation failures use **400**, **413**, **500**, or **503** and a body `{"error":"..."}`. They do not use `"status": "ok"`.
 
@@ -89,9 +89,7 @@ Image slots the ESP32 will assign, load, or put in a sequence are **0–127**. T
 | POST | `/api/live` |
 | GET | `/api/sync/status` |
 | POST | `/api/sync/discover` |
-| POST | `/api/sync/execute` |
 | GET | `/api/sync/data` |
-| POST | `/api/sync/push` |
 | GET | `/api/device/config` |
 | POST | `/api/device/config` |
 | GET | `/api/hardware/leds` |
@@ -394,7 +392,7 @@ Success: **200** `{"status":"ok"}`. UART `0x03`, nine bytes: `[index][type][r1][
 | pattern `index` | 0–18. Outside that range: **400**. |
 | `duration` | Milliseconds. Default 2000. Values under 100 are raised to 100. |
 
-Success: **200** `{"status":"ok","seqIndex":1,"itemCount":2}`. UART `0x04`. The Teensy stores the sequence in RAM and replaces `/poi_sequences/default.seq` only after the new record is fully written, then reloads that file on boot. This route does not start playback. Send `POST /api/mode` with `"mode": 3` and the sequence index.
+Success: **200** `{"status":"ok","seqIndex":1,"itemCount":2}`. UART `0x04`. The Teensy stores the sequence in RAM and replaces `/poi_sequences/default.seq` only after the new record is fully written, then reloads that file on boot. This route does not start playback. Send `POST /api/mode` with `"mode": 3` and the sequence index. In mirror mode the same sequence body is also copied to each paired peer over ESP-NOW.
 
 ## POST `/api/image`
 
@@ -410,7 +408,7 @@ Slot assignment: `nextImageSlot` starts at **5** each boot (0–4 are the demo s
 
 `width` and `height` are the scaled size sent to the Teensy, not the file that was posted. A 128×64 upload is stored as 64×32.
 
-The handler then tells the Teensy to show that image (UART `0x01`, mode 1). If `sdCardPresent` is true it also sends a save (`0x20`) under a generated `up#####` stem. The Teensy adds `.pov`. Image upload is not broadcast to paired poi.
+The handler then tells the Teensy to show that image (UART `0x01`, mode 1). If `sdCardPresent` is true it also sends a save (`0x20`) under a generated `up#####` stem. The Teensy adds `.pov`. In mirror mode the scaled RGB is also copied to each paired peer over ESP-NOW, and the show heartbeat carries the new mode and slot.
 
 The Teensy pixel array is 400 columns by **32** rows (`IMAGE_HEIGHT`). `receiveImage()` drops a frame whose width or height is outside that array, so a bad UART frame cannot write past row 31.
 
@@ -530,7 +528,7 @@ Pattern save and load use `{"name":"preset"}`.
 
 ## Legacy HTTP sync
 
-These routes are separate from `/api/multipoi/*`. They keep an mDNS peer table in RAM (at most 5). They do not copy images or patterns. `syncGroup` is not used to filter peers.
+These routes are separate from `/api/multipoi/*`. They keep an mDNS peer table in RAM (at most 5). They do not copy images, patterns, or settings. `syncGroup` is not used to filter peers. `POST /api/sync/push` and `POST /api/sync/execute` are removed. A request to either path is **404**. Live copy is ESP-NOW mirror mode.
 
 ### GET `/api/sync/status`
 
@@ -540,25 +538,9 @@ These routes are separate from `/api/multipoi/*`. They keep an mDNS peer table i
 
 Runs mDNS discovery and returns **200** `{"status":"ok","peersFound":N,"peers":[...]}` with `deviceId`, `deviceName`, and `ipAddress`.
 
-### POST `/api/sync/execute`
-
-Body must include `peerId`. Other fields (`direction`, `syncImages`, `syncPatterns`, `syncSettings`) are ignored.
-
-The handler calls `performSync`, which GETs the peer's `/api/sync/data` and POSTs this device's brightness, framerate, mode, and index to the peer's `/api/sync/push`. The peer payload is logged and **not applied**. If the peer is missing or offline, `performSync` returns without doing that, and this route still responds:
-
-```json
-{"status":"ok","itemsSynced":1,"imagesAdded":0,"patternsAdded":0,"settingsUpdated":true}
-```
-
-Those counts are constants. They are not a report of what changed.
-
 ### GET `/api/sync/data`
 
 `deviceId`, `deviceName`, a **hardcoded** `images` list (ids 0–2), a **hardcoded** `patterns` list (ids 0–17, pattern 18 omitted), and `settings` from the live ESP32 state (`brightness`, `framerate`, `mode`, `index`, `timestamp` = `millis()`).
-
-### POST `/api/sync/push`
-
-Requires a body. The body is printed to serial and not parsed. **200** `{"status":"ok","message":"Sync data received"}`.
 
 ## ESP-NOW multi-poi
 
@@ -624,7 +606,7 @@ Success: `{"status":"ok","syncMode":"mirror"}`. The mode is saved in ESP32 Prefe
 | `brightness` | `brightness` | 128 |
 | `framerate` | `framerate` | 50 |
 
-Pattern index and type are **not** clamped on this route. Unknown `cmd`: **400** `{"error":"Unknown cmd"}`. Success: **200** `{"status":"ok"}` even if `peer` is out of range (the send is then a no-op). The command goes to that peer over ESP-NOW. It is not applied to the local Teensy.
+Pattern index and type are **not** clamped on this route. Unknown `cmd`: **400** `{"error":"Unknown cmd"}`. Success: **200** `{"status":"ok"}` even if `peer` is out of range (the send is then a no-op). The command goes to that peer over ESP-NOW as a unicast `MSG_SET_*`. The receiver applies it only in independent mode. It is not applied to the local Teensy.
 
 ## Static files
 
@@ -639,6 +621,6 @@ GET `/manifest.json` and GET `/sw.js` return strings embedded in the sketch.
 - No WebSocket and no rate limit. `GET /api/battery` reports the pack. The cutoff, when enabled, can shut the buck off.
 - `GET /api/status` `count` is not image capacity.
 - `GET /api/sd/info` does not report card capacity.
-- `POST /api/sync/push` does not apply the body. `POST /api/sync/execute` reports success anyway.
 - Image slots above 127 are not reachable from these routes.
+- Mirror copies HTTP image and sequence uploads over ESP-NOW. It does not copy live frames or an SD load.
 - `POST /api/power/mode` depends on the substring `"mode":` in the body.

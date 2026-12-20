@@ -121,6 +121,10 @@ inline int syncMacCompare(const uint8_t* a, const uint8_t* b) {
   return 0;
 }
 
+inline bool syncMacEqual(const uint8_t* a, const uint8_t* b) {
+  return a && b && syncMacCompare(a, b) == 0;
+}
+
 // True when no paired peer has a MAC below ours. A poi with no peers is the
 // leader of its own show, so a later pair still has a saved sequence.
 inline bool syncSelfIsLeader(const uint8_t self[6], const uint8_t* peerMacs,
@@ -466,19 +470,352 @@ inline void syncAuthTagForSender(const uint8_t key[kSyncAuthKeyLen],
   syncAuthTag(key, block, 12 + frameLen, tag);
 }
 
-inline bool syncAuthTagForLocalOrBroadcast(const uint8_t key[kSyncAuthKeyLen],
-                                           const uint8_t senderMac[6],
-                                           const uint8_t localMac[6],
-                                           const uint8_t* frame, size_t frameLen,
-                                           const uint8_t* tag) {
+enum SyncAuthMatch {
+  SYNC_AUTH_NONE = 0,
+  SYNC_AUTH_UNICAST = 1,
+  SYNC_AUTH_BROADCAST = 2
+};
+
+// Unicast is checked first so a peercmd tagged for this MAC is not treated as
+// a broadcast. Independent mode uses that distinction for MSG_SET_*.
+inline SyncAuthMatch syncAuthMatchDest(const uint8_t key[kSyncAuthKeyLen],
+                                       const uint8_t senderMac[6],
+                                       const uint8_t localMac[6],
+                                       const uint8_t* frame, size_t frameLen,
+                                       const uint8_t* tag) {
   uint8_t broadcast[6];
   uint8_t toSelf[kSyncAuthTagLen];
   uint8_t toAll[kSyncAuthTagLen];
   memset(broadcast, 0xFF, sizeof(broadcast));
   syncAuthTagForSender(key, senderMac, localMac, frame, frameLen, toSelf);
+  if (syncAuthTagEqual(tag, toSelf, kSyncAuthTagLen)) return SYNC_AUTH_UNICAST;
   syncAuthTagForSender(key, senderMac, broadcast, frame, frameLen, toAll);
-  return syncAuthTagEqual(tag, toSelf, kSyncAuthTagLen) ||
-         syncAuthTagEqual(tag, toAll, kSyncAuthTagLen);
+  if (syncAuthTagEqual(tag, toAll, kSyncAuthTagLen)) return SYNC_AUTH_BROADCAST;
+  return SYNC_AUTH_NONE;
+}
+
+inline bool syncAuthTagForLocalOrBroadcast(const uint8_t key[kSyncAuthKeyLen],
+                                           const uint8_t senderMac[6],
+                                           const uint8_t localMac[6],
+                                           const uint8_t* frame, size_t frameLen,
+                                           const uint8_t* tag) {
+  return syncAuthMatchDest(key, senderMac, localMac, frame, frameLen, tag) != SYNC_AUTH_NONE;
+}
+
+// Mirror show changes travel on the heartbeat. Independent mode still applies
+// a unicast MSG_SET_* because POST /api/multipoi/peercmd sends that way. A
+// broadcast MSG_SET_* is ignored in both modes so a stray packet cannot
+// override a poi that is running its own show.
+inline bool syncAcceptSetCommand(bool independentMode, SyncAuthMatch dest) {
+  return independentMode && dest == SYNC_AUTH_UNICAST;
+}
+
+inline bool syncAcceptMirrorContent(bool mirrorMode) {
+  return mirrorMode;
+}
+
+// Cached image and sequence catch-up follows the show leader. A follower
+// that still holds an independent-mode upload must not push it when mirror
+// starts, or two caches overwrite each other.
+inline bool syncLeaderSendsContentCatchUp(bool mirrorMode, bool isLeader) {
+  return mirrorMode && isLeader;
+}
+
+enum SyncContentBeginDecision {
+  SYNC_CONTENT_BEGIN_REJECT = 0,
+  SYNC_CONTENT_BEGIN_START = 1,
+  SYNC_CONTENT_BEGIN_REACK = 2
+};
+
+// Hold the receive buffer while UART is still writing it, and while the
+// cache copy waits for an in-flight send. A begin from another peer must
+// not replace an active copy. The same sender repeating the same transfer
+// id is a retry and only needs the current ACK. The sender keeps retrying
+// the begin until this hold ends.
+inline SyncContentBeginDecision syncDecideContentBegin(bool rxHeld, bool rxActive,
+                                                       bool sameSender,
+                                                       bool sameTransfer) {
+  if (rxHeld) return SYNC_CONTENT_BEGIN_REJECT;
+  if (rxActive && !sameSender) return SYNC_CONTENT_BEGIN_REJECT;
+  if (rxActive && sameSender && sameTransfer) return SYNC_CONTENT_BEGIN_REACK;
+  return SYNC_CONTENT_BEGIN_START;
+}
+
+// A received image or sequence is cached for leader catch-up. Sending it
+// back out would echo the copy to the poi that just uploaded it.
+inline bool syncReceivedContentShouldSend() {
+  return false;
+}
+
+inline bool syncAcceptContentChunk(bool rxActive, bool sameSender) {
+  return rxActive && sameSender;
+}
+
+// User uploads occupy slots 5–127 and wrap to 5. Advance the allocator only
+// when the stored slot is at or ahead of it, so a catch-up of an older slot
+// does not rewind a later local upload. Slot 127 wraps only when the
+// allocator is already at 127 or has wrapped to 5.
+inline uint8_t syncNextImageSlotAfterStore(uint8_t nextSlot, uint8_t storedSlot) {
+  if (storedSlot < 5 || storedSlot > 127) return nextSlot;
+  if (nextSlot < 5 || nextSlot > 127) nextSlot = 5;
+  if (storedSlot < nextSlot) return nextSlot;
+  if (storedSlot < 127) return (uint8_t)(storedSlot + 1);
+  if (nextSlot == 127 || nextSlot == 5) return 5;
+  return nextSlot;
+}
+
+inline uint8_t syncContentCursorAfterRetire(uint8_t cursor, int retiredIdx) {
+  if (retiredIdx < 0) return cursor;
+  if (cursor > (uint8_t)retiredIdx) return (uint8_t)(cursor - 1);
+  return cursor;
+}
+
+// Broken HTTP sync writers. Status, discover, and data stay as an mDNS table.
+enum SyncLegacyHttpRoute {
+  SYNC_LEGACY_STATUS = 0,
+  SYNC_LEGACY_DISCOVER = 1,
+  SYNC_LEGACY_DATA = 2,
+  SYNC_LEGACY_PUSH = 3,
+  SYNC_LEGACY_EXECUTE = 4
+};
+
+inline bool syncLegacyHttpRemoved(SyncLegacyHttpRoute route) {
+  return route == SYNC_LEGACY_PUSH || route == SYNC_LEGACY_EXECUTE;
+}
+
+// ESP-NOW frame is 250 bytes. Authenticated messages spend 8 on the header
+// and 8 on the tag, so the payload cap is 234. Image RGB is at most 400×32×3.
+static const uint8_t kSyncEspNowFrameMax = 250;
+static const uint8_t kSyncAuthHeaderLen = 8;
+static const uint8_t kSyncMaxPayload = 234;
+static const uint8_t kSyncChunkHeaderLen = 4;
+static const uint8_t kSyncChunkDataMax = 230;
+static const uint16_t kSyncImageMaxWidth = 400;
+static const uint16_t kSyncImageMaxHeight = 32;
+static const uint32_t kSyncMaxImageBytes =
+    (uint32_t)kSyncImageMaxWidth * (uint32_t)kSyncImageMaxHeight * 3u;
+static const uint8_t kSyncMaxSeqItems = 10;
+static const uint8_t kSyncMaxSeqBytes = 3 + (kSyncMaxSeqItems * 3);
+static const uint8_t kSyncContentBitmapBytes = 32;
+static const uint8_t kSyncContentKindImage = 1;
+static const uint8_t kSyncContentKindSequence = 2;
+static const uint8_t kSyncContentBeginLen = 18;
+static const uint8_t kSyncContentAckLen = 2 + kSyncContentBitmapBytes;
+static const uint32_t kSyncContentAckWaitMs = 250;
+// A held receive can last through a UART image write (about 3.3 s at
+// 115200) and an in-flight content send. 64 retries at 250 ms is 16 s.
+static const uint8_t kSyncContentMaxRetries = 64;
+static const uint8_t kSyncContentChunksPerLoop = 4;
+
+static_assert(kSyncAuthHeaderLen + kSyncMaxPayload + kSyncAuthTagLen == kSyncEspNowFrameMax,
+              "authenticated ESP-NOW frame fills 250 bytes");
+static_assert(kSyncChunkHeaderLen + kSyncChunkDataMax == kSyncMaxPayload,
+              "chunk header plus data fills the payload cap");
+static_assert(kSyncMaxImageBytes == 38400u, "strip image is 400x32 RGB");
+
+// Sequence UART body: slot 1–4, 1–10 items, loop 0 or 1, and a length that
+// matches the item count. Pattern items are 0–18. Image items use 7 bits.
+inline bool syncSequencePayloadValid(const uint8_t* payload, uint8_t len) {
+  if (!payload || len < 3) return false;
+  uint8_t slot = payload[0];
+  uint8_t count = payload[1];
+  uint8_t loop = payload[2];
+  if (slot == 0 || slot >= 5) return false;
+  if (count < 1 || count > kSyncMaxSeqItems) return false;
+  if (loop > 1) return false;
+  if (len != (uint8_t)(3u + (uint8_t)(count * 3u))) return false;
+  for (uint8_t i = 0; i < count; i++) {
+    uint8_t item = payload[3u + (uint8_t)(i * 3u)];
+    if ((item & 0x80u) != 0 && (item & 0x7Fu) > 18) return false;
+  }
+  return true;
+}
+static_assert(kSyncContentAckLen <= 64, "ACK fits the outbound queue slot");
+static_assert(kSyncContentBeginLen <= kSyncMaxPayload, "begin fits one packet");
+
+inline void syncPersistWriteU16(uint8_t* p, uint16_t v);
+inline void syncPersistWriteU32(uint8_t* p, uint32_t v);
+inline uint16_t syncPersistReadU16(const uint8_t* p);
+inline uint32_t syncPersistReadU32(const uint8_t* p);
+
+inline uint32_t syncCrc32(const uint8_t* data, size_t len) {
+  uint32_t crc = 0xFFFFFFFFu;
+  if (!data && len > 0) return 0;
+  for (size_t i = 0; i < len; i++) {
+    crc ^= data[i];
+    for (int bit = 0; bit < 8; bit++) {
+      uint32_t mask = (uint32_t)-(int32_t)(crc & 1u);
+      crc = (crc >> 1) ^ (0xEDB88320u & mask);
+    }
+  }
+  return ~crc;
+}
+
+inline uint16_t syncChunkCount(uint32_t totalBytes) {
+  if (totalBytes == 0) return 0;
+  return (uint16_t)((totalBytes + (uint32_t)kSyncChunkDataMax - 1u) / (uint32_t)kSyncChunkDataMax);
+}
+
+inline uint32_t syncChunkOffset(uint16_t index) {
+  return (uint32_t)index * (uint32_t)kSyncChunkDataMax;
+}
+
+inline uint8_t syncChunkDataLen(uint32_t totalBytes, uint16_t index) {
+  uint32_t offset = syncChunkOffset(index);
+  if (offset >= totalBytes) return 0;
+  uint32_t remain = totalBytes - offset;
+  if (remain > kSyncChunkDataMax) return kSyncChunkDataMax;
+  return (uint8_t)remain;
+}
+
+inline void syncBitmapClear(uint8_t* bitmap, uint8_t nbytes) {
+  if (!bitmap || nbytes == 0) return;
+  memset(bitmap, 0, nbytes);
+}
+
+inline void syncBitmapSet(uint8_t* bitmap, uint8_t nbytes, uint16_t index) {
+  uint16_t byte = (uint16_t)(index / 8u);
+  if (!bitmap || byte >= nbytes) return;
+  bitmap[byte] = (uint8_t)(bitmap[byte] | (uint8_t)(1u << (index % 8u)));
+}
+
+inline bool syncBitmapTest(const uint8_t* bitmap, uint8_t nbytes, uint16_t index) {
+  uint16_t byte = (uint16_t)(index / 8u);
+  if (!bitmap || byte >= nbytes) return false;
+  return (bitmap[byte] & (uint8_t)(1u << (index % 8u))) != 0;
+}
+
+inline uint16_t syncBitmapCount(const uint8_t* bitmap, uint8_t nbytes, uint16_t chunkCount) {
+  uint16_t n = 0;
+  for (uint16_t i = 0; i < chunkCount; i++) {
+    if (syncBitmapTest(bitmap, nbytes, i)) n++;
+  }
+  return n;
+}
+
+inline bool syncBitmapComplete(const uint8_t* bitmap, uint8_t nbytes, uint16_t chunkCount) {
+  if (chunkCount == 0) return false;
+  return syncBitmapCount(bitmap, nbytes, chunkCount) == chunkCount;
+}
+
+struct SyncContentBegin {
+  uint16_t transferId;
+  uint8_t kind;
+  uint8_t slot;
+  uint16_t width;
+  uint16_t height;
+  uint32_t totalBytes;
+  uint16_t chunkCount;
+  uint32_t crc32;
+};
+
+inline bool syncContentBeginValid(const SyncContentBegin& begin) {
+  if (begin.transferId == 0) return false;
+  if (begin.kind == kSyncContentKindImage) {
+    if (begin.slot > 127) return false;
+    if (begin.width < 1 || begin.height < 1) return false;
+    if (begin.width > kSyncImageMaxWidth || begin.height > kSyncImageMaxHeight) return false;
+    uint32_t expect = (uint32_t)begin.width * (uint32_t)begin.height * 3u;
+    if (begin.totalBytes != expect || begin.totalBytes > kSyncMaxImageBytes) return false;
+  } else if (begin.kind == kSyncContentKindSequence) {
+    if (begin.slot == 0 || begin.slot >= 5) return false;
+    if (begin.totalBytes < 3 || begin.totalBytes > kSyncMaxSeqBytes) return false;
+    if (((begin.totalBytes - 3u) % 3u) != 0) return false;
+  } else {
+    return false;
+  }
+  if (begin.chunkCount != syncChunkCount(begin.totalBytes)) return false;
+  if (begin.chunkCount == 0 || begin.chunkCount > (uint16_t)(kSyncContentBitmapBytes * 8u)) {
+    return false;
+  }
+  return true;
+}
+
+inline void syncContentPackBegin(uint8_t* out, const SyncContentBegin& begin) {
+  if (!out) return;
+  syncPersistWriteU16(out + 0, begin.transferId);
+  out[2] = begin.kind;
+  out[3] = begin.slot;
+  syncPersistWriteU16(out + 4, begin.width);
+  syncPersistWriteU16(out + 6, begin.height);
+  syncPersistWriteU32(out + 8, begin.totalBytes);
+  syncPersistWriteU16(out + 12, begin.chunkCount);
+  syncPersistWriteU32(out + 14, begin.crc32);
+}
+
+inline bool syncContentUnpackBegin(const uint8_t* in, int len, SyncContentBegin* begin) {
+  if (!in || !begin || len < (int)kSyncContentBeginLen) return false;
+  begin->transferId = syncPersistReadU16(in + 0);
+  begin->kind = in[2];
+  begin->slot = in[3];
+  begin->width = syncPersistReadU16(in + 4);
+  begin->height = syncPersistReadU16(in + 6);
+  begin->totalBytes = syncPersistReadU32(in + 8);
+  begin->chunkCount = syncPersistReadU16(in + 12);
+  begin->crc32 = syncPersistReadU32(in + 14);
+  return syncContentBeginValid(*begin);
+}
+
+struct SyncContentRx {
+  uint8_t active;
+  SyncContentBegin begin;
+  uint8_t bitmap[kSyncContentBitmapBytes];
+  uint16_t got;
+};
+
+inline void syncContentRxReset(SyncContentRx* rx) {
+  if (!rx) return;
+  memset(rx, 0, sizeof(*rx));
+}
+
+inline bool syncContentRxStart(SyncContentRx* rx, const SyncContentBegin& begin) {
+  if (!rx || !syncContentBeginValid(begin)) return false;
+  syncContentRxReset(rx);
+  rx->active = 1;
+  rx->begin = begin;
+  return true;
+}
+
+// Copies one chunk into `data`. A repeat of a chunk already held is ignored
+// and still counts as accepted, so a retransmit does not fail the transfer.
+inline bool syncContentRxTakeChunk(SyncContentRx* rx, uint8_t* data, uint32_t dataCap,
+                                   uint16_t transferId, uint16_t chunkIndex,
+                                   const uint8_t* chunk, uint8_t chunkLen) {
+  if (!rx || !rx->active || !data || !chunk) return false;
+  if (transferId != rx->begin.transferId) return false;
+  if (chunkIndex >= rx->begin.chunkCount) return false;
+  uint8_t expect = syncChunkDataLen(rx->begin.totalBytes, chunkIndex);
+  if (expect == 0 || chunkLen != expect) return false;
+  uint32_t offset = syncChunkOffset(chunkIndex);
+  if (offset + chunkLen > dataCap || offset + chunkLen > rx->begin.totalBytes) return false;
+  if (syncBitmapTest(rx->bitmap, kSyncContentBitmapBytes, chunkIndex)) return true;
+  memcpy(data + offset, chunk, chunkLen);
+  syncBitmapSet(rx->bitmap, kSyncContentBitmapBytes, chunkIndex);
+  rx->got++;
+  return true;
+}
+
+inline bool syncContentRxComplete(const SyncContentRx* rx, const uint8_t* data) {
+  if (!rx || !rx->active || !data) return false;
+  if (!syncBitmapComplete(rx->bitmap, kSyncContentBitmapBytes, rx->begin.chunkCount)) {
+    return false;
+  }
+  return syncCrc32(data, rx->begin.totalBytes) == rx->begin.crc32;
+}
+
+inline void syncContentPackAck(uint8_t* out, uint16_t transferId, const uint8_t* bitmap) {
+  if (!out) return;
+  memset(out, 0, kSyncContentAckLen);
+  syncPersistWriteU16(out, transferId);
+  if (bitmap) memcpy(out + 2, bitmap, kSyncContentBitmapBytes);
+}
+
+inline bool syncContentUnpackAck(const uint8_t* in, int len, uint16_t* transferId,
+                                 uint8_t* bitmap) {
+  if (!in || !transferId || !bitmap || len < (int)kSyncContentAckLen) return false;
+  *transferId = syncPersistReadU16(in);
+  memcpy(bitmap, in + 2, kSyncContentBitmapBytes);
+  return *transferId != 0;
 }
 
 inline void syncPersistWriteU16(uint8_t* p, uint16_t v) {

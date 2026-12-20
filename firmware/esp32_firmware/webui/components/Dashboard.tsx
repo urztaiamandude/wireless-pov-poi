@@ -939,16 +939,6 @@ const Dashboard: React.FC<DashboardProps> = ({ previewUrl }) => {
           }
         }
 
-        if (isSyncMode && action !== 'brightness') {
-          try {
-            await fetch(`${getDeviceBase()}/api/sync/execute`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ action, val: value ?? '' })
-            });
-          } catch { /* best-effort */ }
-        }
-
         if (isSyncMode) {
           devices.forEach(d => {
             if (action === 'play') updateDevice(d.id, { isPlaying: true, status: 'Synced Play' });
@@ -1570,7 +1560,7 @@ const Dashboard: React.FC<DashboardProps> = ({ previewUrl }) => {
           <div className="bg-black/80 rounded-2xl p-4 font-mono text-[10px] h-32 flex flex-col border border-slate-800">
             <div className="flex items-center justify-between mb-2 text-slate-600 border-b border-slate-900 pb-2">
               <span className="flex items-center gap-1"><Terminal size={10} /> FLEET_SYNC_MONITOR</span>
-              <span>{isSyncMode ? 'MULTICAST_ON • /api/sync/execute' : 'P2P_ONLY'}</span>
+              <span>{isSyncMode ? 'MULTICAST_ON • ESP-NOW mirror' : 'P2P_ONLY'}</span>
             </div>
             <div className="overflow-y-auto flex-1 custom-scrollbar space-y-1">
               {logs.length === 0 && (

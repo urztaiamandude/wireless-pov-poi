@@ -5,7 +5,7 @@ Two mechanisms exist in `firmware/esp32_firmware`. They do not do the same job. 
 | Path | Code | What it actually does |
 |---|---|---|
 | ESP-NOW | `src/espnow_sync.h`, routes under `/api/multipoi/` | Pairing and live control. This is the path the firmware uses for mirror and per-peer commands. |
-| Legacy HTTP | `/api/sync/*`, mDNS `_povpoi._tcp` | A peer list plus a settings POST that the receiver does not apply. |
+| Legacy HTTP | `GET /api/sync/status`, `POST /api/sync/discover`, `GET /api/sync/data` | An mDNS peer table. `POST /api/sync/push` and `POST /api/sync/execute` are removed. |
 
 ## ESP-NOW pairing
 
@@ -45,17 +45,17 @@ This catch-up broadcast is the Supernova V2 pattern (full state about once a sec
 
 `POST /api/multipoi/syncmode` with `"mirror"` (or `0`) or `"independent"` (or `1`). Default after a blank store is mirror. The choice is saved.
 
-**Mirror is still partial.** The show heartbeat carries:
+The show heartbeat carries:
 
 - display mode and index
-- pattern slot, type, two RGB colors, and speed (not an image)
+- pattern slot, type, two RGB colors, and speed
 - brightness, clamped to `MAX_BRIGHTNESS` (199)
 - frame rate
 - the leader clock, as above
 
-Mirror does **not** send image uploads, sequences, live frames, SD operations, or the LED-count configuration. A power-mode change is not a message of its own; the frame-rate write, and a brightness write if the cap lowered it, are the bytes that go out.
+In mirror mode a `POST /api/image` or `POST /api/sequence` is also copied to every paired peer. The scaled RGB (row 0 is LED 0) does not fit one ESP-NOW frame, so the sender unicasts `MSG_CONTENT_BEGIN` (`0x50`), then `MSG_CONTENT_CHUNK` (`0x51`) packets of at most 230 data bytes, and the receiver answers each with `MSG_CONTENT_ACK` (`0x52`) and a bitmap of the chunks it holds. Chunks are accepted only from the peer that sent the begin. A missing chunk is sent again. The reassembled bytes must match the CRC-32 in the begin packet before the receiver writes UART `0x0B`/`0x02` or `0x04` through `g_teensyUart` and waits for the Teensy ack. A busy writer or a missing ack leaves the receive buffer held so the next `loop()` can retry. A stored slot stays in 0–127 and advances `nextImageSlot` so a later local upload does not reuse it. The receiver caches the copy and does not send it back. A begin that arrives while that buffer is held is retried for up to 16 seconds. A sequence body is applied only when the slot is 1–4, the item count is 1–10 and matches the length, and each pattern index is 0–18. When a peer comes back online, or mirror starts, only the leader sends the last cached image and sequence. After an ESP32 reboot that cache is empty until the next upload on a poi that still holds it. Mirror still does **not** send live frames, SD load/save, or the LED-count configuration. An SD load never gives the ESP32 the pixels, so that path cannot copy the image. A power-mode change is not a message of its own; the frame-rate write, and a brightness write if the cap lowered it, are the bytes that go out.
 
-**Independent** turns the show heartbeat and the clock off. `POST /api/multipoi/peercmd` can still unicast `mode`, `pattern`, `brightness`, or `framerate` to one peer index. `MSG_PEER_CMD` (`0x40`) is defined and not sent. The unicast uses `MSG_SET_*`, and a paired receiver applies those only while it is in independent mode. Independent mode ignores the show heartbeat and `MSG_SYNC_TIME`. A local edit in this mode does not replace the saved mirror show.
+**Independent** turns the show heartbeat, the clock, and image/sequence copy off. `POST /api/multipoi/peercmd` can still unicast `mode`, `pattern`, `brightness`, or `framerate` to one peer index. `MSG_PEER_CMD` (`0x40`) is defined and not sent. The unicast uses `MSG_SET_*`. A paired receiver applies a `MSG_SET_*` only when the packet is tagged for its own MAC and the poi is in independent mode. A broadcast `MSG_SET_*` is ignored, same as the show heartbeat and `MSG_SYNC_TIME`. Mirror mode ignores every `MSG_SET_*`. A local edit in independent mode does not replace the saved mirror show.
 
 ### What you can try on two poi
 
@@ -68,7 +68,7 @@ Mirror does **not** send image uploads, sequences, live frames, SD operations, o
 7. Make the same change on the follower. The leader should adopt it and the follower should stay there. `stateSeq` on the leader increases. Brightness above 199 is stored and sent as 199.
 8. Reboot either board. The pair is still in `GET /api/multipoi/status` (offline until the heartbeat). Do not pair again. The follower catches up to the leader's saved show.
 9. `POST /api/multipoi/unpair` on one poi. The clock offset on a poi with no peers returns to 0.
-10. Uploading an image still does not copy it to the other poi.
+10. With `syncMode` `"mirror"`, upload an image or a sequence on one poi. The other poi should store the same slot. A live frame still does not copy.
 
 `{"status":"ok","message":"Pairing window open","windowMs":30000}` means the window was opened and the request was queued. It does not mean the other poi answered.
 
@@ -88,24 +88,18 @@ The window length is the constant `kSyncPairingWindowMs`. There is no runtime se
 
 ## Legacy HTTP sync
 
-This is a stub. Do not use it to copy a show.
+These routes only list mDNS peers. They do not copy a show. `POST /api/sync/push` and `POST /api/sync/execute` are gone: the first acknowledged a body it did not apply, and the second reported `settingsUpdated: true` even when nothing was sent. Use `/api/multipoi/*` and mirror mode.
 
 | Route | Behavior |
 |---|---|
 | `GET /api/sync/status` | This device's id, name, group, `autoSync`, `syncInterval` (milliseconds, default 30000), and the mDNS peer table (at most 5). |
 | `POST /api/sync/discover` | Runs mDNS discovery and returns who answered. |
 | `GET /api/sync/data` | Live brightness, frame rate, mode, and index, plus a hardcoded image list (ids 0–2) and a hardcoded pattern list (ids 0–17). Pattern 18 is missing. This is not the SD card. |
-| `POST /api/sync/push` | Prints the body and returns `{"status":"ok","message":"Sync data received"}`. The settings are not applied. |
-| `POST /api/sync/execute` | Requires `peerId`. Other JSON fields are ignored. It GETs the peer's `/api/sync/data` and POSTs local settings to `/api/sync/push`. The reply always says `itemsSynced: 1`, `imagesAdded: 0`, `patternsAdded: 0`, `settingsUpdated: true`, including when the peer was offline and nothing was sent. |
 
-`autoSync` defaults to false. When it is true, `loop()` calls `performSync` on an online legacy peer. That call has the same limit: the receiver does not apply the POST.
-
-There is no timestamp merge, no user-selected direction, and no image or pattern transfer on this path.
+`autoSync` is still stored. `loop()` no longer POSTs settings to a legacy peer.
 
 ## Known gaps
 
-- Mirror does not copy images, sequences, or live frames.
-- Independent mode still applies a paired `MSG_SET_*` (that is how `peercmd` is delivered). It does ignore the show heartbeat and the clock.
+- Mirror does not copy live frames, SD loads, or LED-count configuration. After an ESP32 reboot the image cache is empty until the next upload.
 - `syncGroup` does not select who may pair.
-- Legacy HTTP sync does not apply received settings and does not sync content.
 - None of this has been confirmed on two real poi.

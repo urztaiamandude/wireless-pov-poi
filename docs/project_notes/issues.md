@@ -58,6 +58,9 @@ Current issue tracker aligned to the present repository structure.
 - 2026-12-20: FIX-017 — BLE `CC_SET_PATTERN` inserts slot 0 on an 8-byte type-first body and forwards a 9-byte slot-first body. BUG-017.
 - 2026-12-20: FIX-018 — Mode 2 index `0xFF` auto-cycles active pattern slots. BLE `CC_SET_PATTERN_ALL` uses that trigger. BUG-018.
 - 2026-12-20: FIX-016 — Pattern Library review fixes: inspiration credits, matching family tab and selection, Fire preview reset, Shuffle tab sync, square spin canvas on resize, and accurate Live Stream wording. BUG-016.
+- 2026-12-20: FEATURE — Mirror mode copies HTTP image and sequence uploads over ESP-NOW chunks. Independent mode applies `MSG_SET_*` only as a unicast. The broken `/api/sync/push` and `/api/sync/execute` routes are removed. ADR-026. BUG-021.
+- 2026-12-20: FIX — Mirror content receive holds the UART buffer, applies ACKs on `loop()`, checks the begin sender, advances the image slot, and lets only the leader catch-up send a cache. BUG-022.
+- 2026-12-20: FIX — A received mirror copy is cached and not sent back. Begin retries cover the UART hold. A mirrored sequence is checked before the UART write. BUG-023.
 
 ---
 
@@ -81,8 +84,7 @@ Current issue tracker aligned to the present repository structure.
 
 - 🐛 mDNS hostname reliability can vary by client OS/network setup (fallback: direct IP)
 - 🐛 Serial link currently has no flow-control lines; packet framing remains required
-- 🐛 `POST /api/sync/push` acknowledges JSON and does not apply it. `POST /api/sync/execute` still reports `settingsUpdated: true`.
-- 🐛 Mirror mode does not copy images or sequences. Independent mode still applies paired `MSG_SET_*` (that is `peercmd`). Show heartbeats and the clock are ignored in independent mode.
+- 🐛 Mirror mode still does not copy live frames or an SD load. ESP-NOW sync has not been tried on two real poi.
 
 ---
 

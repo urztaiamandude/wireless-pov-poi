@@ -4,6 +4,42 @@ Entries are reverse-chronological. Search this file before debugging any recurri
 
 ---
 
+### 2026-12-20 — BUG-023: Mirror content echoed, stalled the next copy, and accepted a bad sequence
+
+**Issue**: A poi that received a mirrored image or sequence cached it and sent it back to every peer, including the sender, so the copy bounced and kept rewriting the Teensy. While that receive buffer stayed held for UART or for a cache copy waiting on an in-flight send, the next begin was rejected, and a send longer than the begin retries dropped the following copy. `applySequenceToTeensy()` forwarded a reassembled body after only a length check, so a count above 10 could make the Teensy read past the 10-item arrays.
+
+**Root Cause**: `commitContentCache()` set `_txNeedImage` and `_txNeedSeq` on every receiver. The UART hold reused the reassembly buffer. The receive path did not apply the HTTP sequence checks.
+
+**Solution**: A received copy is cached and not sent back. The receive buffer stays held until UART and the cache copy finish, and begin retries last 16 seconds so a following copy is not dropped during that hold. Sequence bodies are applied only when the slot is 1–4, the count is 1–10 and matches the length, loop is 0 or 1, and each pattern index is 0–18.
+
+**Prevention**: Do not rebroadcast a received mirror copy. Keep the receive buffer until UART finishes. Reject a sequence the HTTP upload would reject. `test_sync_logic` covers the no-echo rule, the held-begin reject, the retry budget, and the sequence body checks.
+
+---
+
+### 2026-12-20 — BUG-022: Mirror content copy could tear a UART write or mix two senders
+
+**Issue**: After a mirrored image finished reassembly, the receive buffer was released before the UART write finished, so a new begin could overwrite the bytes still going to the Teensy. Content ACKs updated send state from the radio callback while `loop()` was sending. Chunks were accepted from any paired peer with the same transfer id. A mirrored slot did not advance `nextImageSlot`. Entering mirror made every poi push its own cache. Unpairing during a send could skip the next peer. A receive that finished while this poi was sending left the old cache in place.
+
+**Root Cause**: Content begin, chunk, and ACK ran in the ESP-NOW callback. `_imageReady` was cleared before `applyImageToTeensy()`. `_rxMac` was stored and never checked. Catch-up was armed on every poi that entered mirror.
+
+**Solution**: Hold the receive buffer until the UART write and the cache copy finish. Apply ACKs on `loop()`. Accept chunks only from the begin sender. Advance the slot allocator after a mirrored store. Only the leader catch-up sends cached content. Unpair restarts the current content send. A newer receive updates the cache once the in-flight send is idle, then that cache is sent.
+
+**Prevention**: Keep content TX state on `loop()`. Do not reuse `_rxImage` or `_rxSeq` while UART is reading them. `test_sync_logic` covers the begin decision, the chunk sender check, the slot advance, and leader-only catch-up.
+
+---
+
+### 2026-12-20 — BUG-021: Mirror skipped images, and legacy sync routes reported success without applying
+
+**Issue**: Mirror mode copied mode, pattern, brightness, frame rate, and the clock, and left an uploaded image or sequence on the poi that received the HTTP request. `POST /api/sync/push` acknowledged a body it did not apply. `POST /api/sync/execute` answered `settingsUpdated: true` even when the peer was offline and nothing was sent. Independent mode applied every paired `MSG_SET_*`, including a broadcast.
+
+**Root Cause**: The show heartbeat has no image bytes, and ESP-NOW frames stop at 250 bytes. The HTTP sync handlers were stubs. `MSG_SET_*` had no unicast check, so a broadcast could override a poi in independent mode. `peercmd` is the intentional unicast of those same messages.
+
+**Solution**: Mirror unicasts the scaled RGB or the sequence body as `MSG_CONTENT_BEGIN` / `MSG_CONTENT_CHUNK` / `MSG_CONTENT_ACK`, 230 data bytes per chunk, with a CRC-32 check before the UART write. Independent mode applies `MSG_SET_*` only when the HMAC is tagged for this MAC. The two broken HTTP routes are removed. `test_sync_logic` covers chunk reassembly, the unicast filter, and the removed routes.
+
+**Prevention**: Keep image copy on the ESP-NOW path. Do not restore an HTTP sync route that reports success without applying the body. Leave the two-poi hardware check open until it has been run.
+
+---
+
 ### 2026-12-20 — BUG-020: UART frames could interleave, and a dropped byte desynced the next command
 
 **Issue**: BLE callbacks and HTTP handlers could both write the ESP32 `Serial2` link, so two frames interleaved. Most HTTP routes answered `{"status":"ok"}` as soon as the bytes left the ESP32, even when the Teensy never acked. A dropped `0xFF`, payload byte, or trailer left the Teensy parser waiting on a length that no longer matched the next frame.

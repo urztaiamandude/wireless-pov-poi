@@ -18,8 +18,6 @@
 #include <WebServer.h>
 #include <ESPmDNS.h>
 #include <SPIFFS.h>
-#include <HTTPClient.h>
-#include <WiFiClient.h>
 #include <Preferences.h>
 #include <ArduinoJson.h>
 
@@ -84,9 +82,7 @@ void noteCutoffFromUart();
 // Sync function declarations (legacy HTTP sync)
 void handleSyncStatus();
 void handleSyncDiscover();
-void handleSyncExecute();
 void handleSyncData();
-void handleSyncPush();
 void handleDeviceConfig();
 void handleDeviceConfigUpdate();
 void handleGetLEDConfig();
@@ -97,7 +93,6 @@ void handleWifiConnect();
 void handleWifiDisconnect();
 void saveWifiStaConfig(const String& ssid, const String& pass);
 void discoverPeers();
-void performSync(String peerId);
 String getDeviceId();
 void loadDeviceConfig();
 void saveDeviceConfig();
@@ -114,6 +109,9 @@ void applyPatternToTeensy(uint8_t idx, uint8_t type, uint8_t r1, uint8_t g1, uin
 void applyBrightnessToTeensy(uint8_t brightness);
 void applyFrameRateToTeensy(uint16_t fps);
 void applySyncTimeToTeensy(int32_t offsetMs);
+bool applyImageToTeensy(uint8_t slot, uint16_t width, uint16_t height,
+                        const uint8_t* rgb, uint32_t rgbLen);
+bool applySequenceToTeensy(const uint8_t* payload, uint8_t len);
 
 // WiFi Configuration
 const char* ssid = "POV-POI-WiFi";
@@ -349,19 +347,6 @@ void loop() {
     discoverPeers();
   }
   
-  // Auto-sync if enabled
-  if (deviceConfig.autoSync && peerCount > 0 && 
-      millis() - state.lastSync > deviceConfig.syncInterval) {
-    state.lastSync = millis();
-    // Auto-sync with first available peer
-    for (int i = 0; i < peerCount; i++) {
-      if (peers[i].online) {
-        Serial.println("Auto-syncing with peer: " + peers[i].deviceName);
-        performSync(peers[i].deviceId);
-        break;
-      }
-    }
-  }
 }
 
 void onWiFiEvent(WiFiEvent_t event) {
@@ -440,9 +425,7 @@ void setupWebServer() {
   // Sync API endpoints
   server.on("/api/sync/status", HTTP_GET, handleSyncStatus);
   server.on("/api/sync/discover", HTTP_POST, handleSyncDiscover);
-  server.on("/api/sync/execute", HTTP_POST, handleSyncExecute);
   server.on("/api/sync/data", HTTP_GET, handleSyncData);
-  server.on("/api/sync/push", HTTP_POST, handleSyncPush);
   
   // Device configuration endpoints
   server.on("/api/device/config", HTTP_GET, handleDeviceConfig);
@@ -2907,6 +2890,19 @@ void handleUploadSequence() {
   }
   if (!teensyAckOrFail(0x04, payload, dataLen)) return;
 
+  uint8_t seqPayload[3 + (kMaxSeqItems * 3)];
+  seqPayload[0] = seqIndex;
+  seqPayload[1] = itemCount;
+  seqPayload[2] = loop ? (uint8_t)1 : (uint8_t)0;
+  for (uint8_t i = 0; i < itemCount; i++) {
+    seqPayload[3 + (i * 3)] = itemBytes[i];
+    seqPayload[4 + (i * 3)] = durHi[i];
+    seqPayload[5 + (i * 3)] = durLo[i];
+  }
+  if (!_syncCommandInProgress) {
+    espNowSync.mirrorSequence(seqPayload, dataLen);
+  }
+
   Serial.printf("[SEQ] Uploaded sequence %u (%u items, loop=%u) to Teensy\n",
                 seqIndex, itemCount, (unsigned)loop);
 
@@ -3041,12 +3037,15 @@ void handleUploadImage() {
     // 0xFF 0x02 len_hi len_lo width_lo width_hi height_lo height_hi RGB 0xFE
     // len is the RGB byte count only. The length sizes the frame, so a
     // pixel value of 0xFE is data, not the trailer.
+    // Keep the scaled frame so mirror mode can copy the same bytes over ESP-NOW.
     bool imageOk = g_teensyUart.writeImageHeader((uint16_t)pixelBytes, fitted.width, fitted.height);
-    static uint8_t scaledRow[kPovImageMaxWidth * 3];
+    static uint8_t scaledImage[kPovImageMaxWidth * kPovImageHeight * 3];
     for (uint16_t y = 0; imageOk && y < fitted.height; y++) {
       scalePovImageRow(imageBuffer, imageWidth, imageHeight,
-                       scaledRow, fitted.width, fitted.height, y);
-      imageOk = g_teensyUart.writeBytes(scaledRow, (size_t)fitted.width * 3u);
+                       scaledImage + ((uint32_t)y * fitted.width * 3u),
+                       fitted.width, fitted.height, y);
+      imageOk = g_teensyUart.writeBytes(scaledImage + ((uint32_t)y * fitted.width * 3u),
+                                        (size_t)fitted.width * 3u);
     }
     imageOk = imageOk && g_teensyUart.writeTrailer() &&
               g_teensyUart.waitAck(0x02, 2000) == kTeensyAckOk;
@@ -3057,6 +3056,10 @@ void handleUploadImage() {
     }
 
     Serial.printf("Image forwarded to Teensy (slot %u)\n", assignedSlot);
+    if (!_syncCommandInProgress) {
+      espNowSync.mirrorImage(assignedSlot, fitted.width, fitted.height,
+                             scaledImage, pixelBytes);
+    }
     
     // Track uploaded images
     if (state.imageCount < 255) state.imageCount++;
@@ -3069,6 +3072,9 @@ void handleUploadImage() {
       g_teensyUart.endSession();
       server.send(504, "application/json", "{\"error\":\"Teensy did not acknowledge the command\"}");
       return;
+    }
+    if (!_syncCommandInProgress) {
+      espNowSync.broadcastModeChange(state.currentMode, state.currentIndex);
     }
     
     // Auto-save to SD card if present
@@ -3772,6 +3778,15 @@ void setupESPNowSync() {
       peer->name, peer->online, peer->state);
   });
 
+  espNowSync.onImage([](uint8_t slot, uint16_t width, uint16_t height,
+                        const uint8_t* rgb, uint32_t rgbLen) {
+    return applyImageToTeensy(slot, width, height, rgb, rgbLen);
+  });
+
+  espNowSync.onSequence([](const uint8_t* payload, uint8_t len) {
+    return applySequenceToTeensy(payload, len);
+  });
+
   Serial.println("[SYNC] ESP-NOW multi-poi sync ready");
 }
 
@@ -3830,6 +3845,48 @@ void applyFrameRateToTeensy(uint16_t fps) {
   noteCutoffFromUart();
   Serial.printf("[SYNC] Applied fps=%d from peer\n", fps);
   _syncCommandInProgress = false;
+}
+
+bool applyImageToTeensy(uint8_t slot, uint16_t width, uint16_t height,
+                        const uint8_t* rgb, uint32_t rgbLen) {
+  // Drop a body the strip cannot store. Returning true releases the receive
+  // buffer. A busy writer or a missing ack returns false so loop() retries.
+  if (!rgb || !imageSlotIsValid(slot) || width == 0 || height == 0 ||
+      rgbLen != (uint32_t)width * (uint32_t)height * 3u || rgbLen > 65535u) {
+    return true;
+  }
+  _syncCommandInProgress = true;
+  if (!g_teensyUart.beginSession(50)) {
+    _syncCommandInProgress = false;
+    return false;
+  }
+  bool ok = false;
+  if (g_teensyUart.commandAck(0x0B, &slot, 1, 400) == kTeensyAckOk) {
+    bool imageOk = g_teensyUart.writeImageHeader((uint16_t)rgbLen, width, height);
+    imageOk = imageOk && g_teensyUart.writeBytes(rgb, rgbLen);
+    imageOk = imageOk && g_teensyUart.writeTrailer();
+    ok = imageOk && g_teensyUart.waitAck(0x02, 2000) == kTeensyAckOk;
+  }
+  g_teensyUart.endSession();
+  noteCutoffFromUart();
+  if (ok) {
+    state.nextImageSlot = syncNextImageSlotAfterStore(state.nextImageSlot, slot);
+    Serial.printf("[SYNC] Applied image slot=%u %ux%u from peer\n", slot, width, height);
+  }
+  _syncCommandInProgress = false;
+  return ok;
+}
+
+bool applySequenceToTeensy(const uint8_t* payload, uint8_t len) {
+  if (!syncSequencePayloadValid(payload, len)) return true;
+  _syncCommandInProgress = true;
+  const TeensyAckResult result = g_teensyUart.commandAck(0x04, payload, len, 400);
+  noteCutoffFromUart();
+  if (result == kTeensyAckOk) {
+    Serial.printf("[SYNC] Applied sequence %u from peer\n", payload[0]);
+  }
+  _syncCommandInProgress = false;
+  return result == kTeensyAckOk || result == kTeensyAckRejected;
 }
 
 void applySyncTimeToTeensy(int32_t offsetMs) {
@@ -4150,68 +4207,6 @@ void discoverPeers() {
   }
 }
 
-// Perform sync with peer device
-void performSync(String peerId) {
-  // Find peer
-  PeerDevice* peer = nullptr;
-  for (int i = 0; i < peerCount; i++) {
-    if (peers[i].deviceId == peerId) {
-      peer = &peers[i];
-      break;
-    }
-  }
-  
-  if (peer == nullptr || !peer->online) {
-    Serial.println("Peer not found or offline");
-    return;
-  }
-  
-  Serial.printf("Syncing with %s (%s)...\n", peer->deviceName.c_str(), peer->ipAddress.c_str());
-  
-  // Create HTTP client
-  HTTPClient http;
-  WiFiClient client;
-  
-  // Get peer's data
-  String url = "http://" + peer->ipAddress + "/api/sync/data";
-  http.begin(client, url);
-  
-  int httpCode = http.GET();
-  if (httpCode == HTTP_CODE_OK) {
-    String payload = http.getString();
-    Serial.println("Received sync data from peer");
-    
-    // Push our data to peer
-    http.end();
-    url = "http://" + peer->ipAddress + "/api/sync/push";
-    http.begin(client, url);
-    http.addHeader("Content-Type", "application/json");
-    
-    // Build sync data JSON (simplified - just settings for now)
-    String syncData = "{";
-    syncData += "\"deviceId\":\"" + deviceConfig.deviceId + "\",";
-    syncData += "\"deviceName\":\"" + deviceConfig.deviceName + "\",";
-    syncData += "\"settings\":{";
-    syncData += "\"brightness\":" + String(state.brightness) + ",";
-    syncData += "\"framerate\":" + String(state.frameRate) + ",";
-    syncData += "\"mode\":" + String(state.currentMode) + ",";
-    syncData += "\"index\":" + String(state.currentIndex) + ",";
-    syncData += "\"timestamp\":" + String(millis());
-    syncData += "}}";
-    
-    httpCode = http.POST(syncData);
-    if (httpCode == HTTP_CODE_OK) {
-      Serial.println("Successfully synced with peer");
-    } else {
-      Serial.printf("Sync push failed: %d\n", httpCode);
-    }
-  } else {
-    Serial.printf("Sync failed: %d\n", httpCode);
-  }
-  
-  http.end();
-}
-
 // Handle sync status request
 void handleSyncStatus() {
   String json = "{";
@@ -4259,39 +4254,6 @@ void handleSyncDiscover() {
   server.send(200, "application/json", json);
 }
 
-// Handle sync execution request
-void handleSyncExecute() {
-  if (!server.hasArg("plain")) {
-    server.send(400, "application/json", "{\"error\":\"No data\"}");
-    return;
-  }
-
-  String body = server.arg("plain");
-
-  // Parse peer ID using ArduinoJson
-  JsonDocument doc;
-  if (deserializeJson(doc, body) || !doc["peerId"].is<const char*>()) {
-    server.send(400, "application/json", "{\"error\":\"Missing peerId\"}");
-    return;
-  }
-
-  String peerId = doc["peerId"].as<String>();
-  
-  // Perform sync
-  performSync(peerId);
-  state.lastSync = millis();
-  
-  String json = "{";
-  json += "\"status\":\"ok\",";
-  json += "\"itemsSynced\":1,";
-  json += "\"imagesAdded\":0,";
-  json += "\"patternsAdded\":0,";
-  json += "\"settingsUpdated\":true";
-  json += "}";
-  
-  server.send(200, "application/json", json);
-}
-
 // Handle sync data request (GET)
 void handleSyncData() {
   String json = "{";
@@ -4332,29 +4294,6 @@ void handleSyncData() {
   json += "\"index\":" + String(state.currentIndex) + ",";
   json += "\"timestamp\":" + String(millis());
   json += "}}";
-  
-  server.send(200, "application/json", json);
-}
-
-// Handle sync push request (POST)
-void handleSyncPush() {
-  if (!server.hasArg("plain")) {
-    server.send(400, "application/json", "{\"error\":\"No data\"}");
-    return;
-  }
-  
-  String body = server.arg("plain");
-  Serial.println("Received sync data:");
-  Serial.println(body);
-  
-  // Parse and apply sync data (simplified)
-  // In full implementation, would parse JSON and update settings/images/patterns
-  
-  // For now, just acknowledge receipt
-  String json = "{";
-  json += "\"status\":\"ok\",";
-  json += "\"message\":\"Sync data received\"";
-  json += "}";
   
   server.send(200, "application/json", json);
 }
