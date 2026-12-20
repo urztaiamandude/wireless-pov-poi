@@ -68,7 +68,7 @@ The Teensy sends an ack from `parseCommand()`. Most ESP32 routes still answer HT
 
 Images (`.pov` in `/poi_images`) and pattern presets (`.pat` in `/poi_patterns`) are saved. Sequences persist to `/poi_sequences/default.seq` and reload on boot.
 
-- [x] Save sequences to the SD card and reload them on boot. The Teensy replaces `/poi_sequences/default.seq` after a valid `0x04` upload and reloads that file after the demo sequence is created. Boot accepts only a file whose size is exactly one SEQ1 record.
+- [x] Save sequences to the SD card and reload them on boot. The Teensy replaces `/poi_sequences/default.seq` after a valid `0x04` upload and reloads that file after the demo sequence is created. The new record is written to `default.tmp` first, and `default.seq` is replaced only after that write is complete. Boot accepts only a file whose size is exactly one SEQ1 record.
 - [x] PSRAM `MAX_IMAGES` is 128. Boot auto-load fills slots from 5 through 127. Sequence items still store the image index in 7 bits, so every allocated slot is selectable.
 - [x] `POST /api/sd/load` uses the next user slot (5–127) when `slot` is omitted. An explicit slot must be an integer 0–127. Demo slot 0 is used only when the client asks for it.
 

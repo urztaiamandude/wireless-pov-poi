@@ -157,6 +157,8 @@ const uint8_t kPatternSpeedDivisor = 20;
   #define SD_PATTERN_DIR "/poi_patterns"
   #define SD_SEQUENCE_DIR "/poi_sequences"
   #define SD_SEQUENCE_FILE "/poi_sequences/default.seq"
+  #define SD_SEQUENCE_TMP "/poi_sequences/default.tmp"
+  #define SD_SEQUENCE_BAK "/poi_sequences/default.bak"
   #define MAX_FILENAME_LEN 32
   #define MAX_SD_FILES 100   // 64GB card can hold thousands; 100 files visible in UI
   #define MAX_FILEPATH_LEN 64
@@ -2355,8 +2357,46 @@ void autoLoadPatternPreset() {
   }
 }
 
+bool sequenceFileHasRecordSize(const char* path) {
+  File file = SD.open(path, FILE_READ);
+  if (!file) return false;
+  const bool ok = ((uint32_t)file.size() == kSequenceFileBytes);
+  file.close();
+  return ok;
+}
+
+void recoverSequenceFile() {
+  if (sequenceFileHasRecordSize(SD_SEQUENCE_FILE)) {
+    if (SD.exists(SD_SEQUENCE_TMP)) SD.remove(SD_SEQUENCE_TMP);
+    if (SD.exists(SD_SEQUENCE_BAK)) SD.remove(SD_SEQUENCE_BAK);
+    return;
+  }
+
+  const char* source = nullptr;
+  if (sequenceFileHasRecordSize(SD_SEQUENCE_TMP)) {
+    source = SD_SEQUENCE_TMP;
+  } else if (sequenceFileHasRecordSize(SD_SEQUENCE_BAK)) {
+    source = SD_SEQUENCE_BAK;
+  }
+  if (!source) return;
+
+  if (SD.exists(SD_SEQUENCE_FILE) && !SD.remove(SD_SEQUENCE_FILE)) {
+    Serial.println("recoverSequences: failed to drop an incomplete default.seq");
+    return;
+  }
+  if (!SD.rename(source, SD_SEQUENCE_FILE)) {
+    Serial.println("recoverSequences: failed to restore default.seq");
+    return;
+  }
+  Serial.println("recoverSequences: restored default.seq");
+  if (SD.exists(SD_SEQUENCE_TMP)) SD.remove(SD_SEQUENCE_TMP);
+  if (SD.exists(SD_SEQUENCE_BAK)) SD.remove(SD_SEQUENCE_BAK);
+}
+
 void autoLoadSequencesFromSD() {
   if (!sdInitialized) return;
+
+  recoverSequenceFile();
 
   if (!SD.exists(SD_SEQUENCE_FILE)) {
     Serial.println("autoLoadSequences: no default.seq, keeping the demo sequence");
@@ -2377,6 +2417,8 @@ void saveSequencesToSD() {
     SD.mkdir(SD_SEQUENCE_DIR);
   }
 
+  recoverSequenceFile();
+
   uint8_t fileBytes[kSequenceFileBytes];
   uint32_t written = 0;
   if (!sequenceSerialize(sequences, MAX_SEQUENCES, fileBytes, sizeof(fileBytes), &written)) {
@@ -2384,23 +2426,47 @@ void saveSequencesToSD() {
     return;
   }
 
-  // Teensy FILE_WRITE is O_AT_END, so an existing file would keep the old
-  // record and append the new one. Remove first so the next open starts empty.
-  if (SD.exists(SD_SEQUENCE_FILE) && !SD.remove(SD_SEQUENCE_FILE)) {
-    Serial.println("saveSequences: failed to replace default.seq");
+  // Write the new record beside the current file. Teensy FILE_WRITE appends,
+  // so a leftover temp file is removed before this open.
+  if (SD.exists(SD_SEQUENCE_TMP) && !SD.remove(SD_SEQUENCE_TMP)) {
+    Serial.println("saveSequences: failed to clear default.tmp");
     return;
   }
 
-  File file = SD.open(SD_SEQUENCE_FILE, FILE_WRITE);
+  File file = SD.open(SD_SEQUENCE_TMP, FILE_WRITE);
   if (!file) {
-    Serial.println("saveSequences: failed to create default.seq");
+    Serial.println("saveSequences: failed to create default.tmp");
     return;
   }
   const size_t wrote = file.write(fileBytes, written);
   file.close();
   if (wrote != written) {
+    SD.remove(SD_SEQUENCE_TMP);
     Serial.println("saveSequences: short write");
     return;
+  }
+
+  // Keep the last good record until the new file is in place.
+  if (SD.exists(SD_SEQUENCE_BAK) && !SD.remove(SD_SEQUENCE_BAK)) {
+    SD.remove(SD_SEQUENCE_TMP);
+    Serial.println("saveSequences: failed to clear default.bak");
+    return;
+  }
+  if (SD.exists(SD_SEQUENCE_FILE) && !SD.rename(SD_SEQUENCE_FILE, SD_SEQUENCE_BAK)) {
+    SD.remove(SD_SEQUENCE_TMP);
+    Serial.println("saveSequences: failed to keep the previous default.seq");
+    return;
+  }
+  if (!SD.rename(SD_SEQUENCE_TMP, SD_SEQUENCE_FILE)) {
+    if (SD.exists(SD_SEQUENCE_BAK)) {
+      SD.rename(SD_SEQUENCE_BAK, SD_SEQUENCE_FILE);
+    }
+    if (SD.exists(SD_SEQUENCE_TMP)) SD.remove(SD_SEQUENCE_TMP);
+    Serial.println("saveSequences: failed to install default.seq");
+    return;
+  }
+  if (SD.exists(SD_SEQUENCE_BAK)) {
+    SD.remove(SD_SEQUENCE_BAK);
   }
   Serial.println("Sequences saved to /poi_sequences/default.seq");
 }

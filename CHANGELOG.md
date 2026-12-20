@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Sequences persist to `/poi_sequences/default.seq` and reload on boot. A later save replaces that file; boot accepts only an exact SEQ1 record.
+- Sequences persist to `/poi_sequences/default.seq` and reload on boot. A later save writes a temp file and replaces `default.seq` only after that write is complete; boot accepts only an exact SEQ1 record.
 
 ### Fixed
 
