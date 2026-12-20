@@ -106,4 +106,4 @@ Leash poi. The rotation center is the performer's hand, not LED 0 and not the mi
 - The ESP32-S3 hosts WiFi, BLE, and the web UI, and forwards control data over UART.
 - `POST /api/pattern` clamps pattern index and type to 0–18. `POST /api/hardware/leds` rejects `numLeds` outside 2–32.
 - ESP-NOW peers, sync mode, the last show, and removed-MAC receive counters are stored in one Preferences blob, namespace `poi_sync`, version 4. A version 2 blob is ignored. A version 3 blob still loads. The lowest MAC is the show and clock leader. A new peer needs a 30 s pairing window on both poi. Removing a peer, including the last one, keeps that MAC's receive counter. Pairing it again drops that entry. Legacy `POST /api/sync/push` does not apply its body.
-- BLE `CC_SET_PATTERN` copies the payload with no slot byte. An 8-byte type-first body is stored one field early. See `docs/BLE_PROTOCOL.md`.
+- BLE `CC_SET_PATTERN` forwards a 9-byte Teensy body. An 8-byte type-first payload gets slot 0 inserted. `CC_SET_PATTERN_ALL` starts pattern auto-cycle (mode 2, index `0xFF`, 4 s per active slot). See `docs/BLE_PROTOCOL.md`.

@@ -46,9 +46,9 @@ The length byte is dropped. A Teensy ack is `0xFF 0xAA <cmd> 0xFE` (four bytes, 
 |---|---|---|
 | `0x02` | `CC_SET_BRIGHTNESS` | `0xFF 0x06 0x01 <brightness> 0xFE` |
 | `0x03` | `CC_SET_SPEED` | `0xFF 0x07 <len> <payload> 0xFE`. One payload byte is the legacy delay in milliseconds, not the 16-bit FPS the web API sends. |
-| `0x04` | `CC_SET_PATTERN` | Opcode rewritten to `0x03`. Payload copied unchanged. See the known issue below. |
+| `0x04` | `CC_SET_PATTERN` | Opcode rewritten to `0x03`. An 8-byte type-first body gets slot `0` inserted. A 9-byte slot-first body is forwarded as-is. Other lengths are dropped. See below. |
 | `0x05` | `CC_SET_PATTERN_SLOT` | `0xFF 0x01 0x02 0x02 <slot> 0xFE` (mode 2, that index). The slot byte is not range-checked. |
-| `0x06` | `CC_SET_PATTERN_ALL` | `0xFF 0x01 0x02 0x02 0xFF 0xFE`. **Not implemented** on the Teensy: index 255 is `>= MAX_PATTERNS`, so `displayPattern()` clears the LEDs. There is no auto-cycle. |
+| `0x06` | `CC_SET_PATTERN_ALL` | `0xFF 0x01 0x02 0x02 0xFF 0xFE`. Mode 2 with index `0xFF` auto-cycles active pattern slots on the Teensy. |
 | `0x0E` | `CC_SET_SEQUENCER` | Opcode rewritten to `0x04`. Payload copied unchanged. |
 | `0x0F` | `CC_START_SEQUENCER` | `0xFF 0x01 0x02 0x03 <index> 0xFE` (mode 3, that sequence index). |
 | anything else | pass-through | `0xFF <same opcode> <len> <payload> 0xFE`. The Teensy has no handler for `0x00` or `0x01`. |
@@ -97,9 +97,7 @@ seqIndex  count  loop  (item  duration_hi  duration_lo) × count
 
 A payload that starts at `count` and omits `seqIndex` and `loop` is stored shifted. That layout is not implemented as a translator.
 
-## Known issue: `CC_SET_PATTERN` is off by one
-
-`CC_SET_PATTERN` (`0x04`) only changes the opcode to Teensy `0x03` and copies the BLE payload into the UART frame (`ble_bridge.cpp`, `translateBLEtoInternalProtocol`).
+### `0x04` set pattern
 
 The Teensy stores nine data bytes (`receivePattern()`):
 
@@ -109,28 +107,34 @@ slot  type  r1  g1  b1  r2  g2  b2  speed
 
 `slot` must be 0–18. `type` is the pattern id, also 0–18.
 
-The bytes that match that layout are:
+The bridge accepts two BLE bodies and always forwards the nine-byte Teensy form as `0xFF 0x03 0x09 … 0xFE`:
+
+1. Eight bytes, type first: `type, r1, g1, b1, r2, g2, b2, speed`. Slot `0` is inserted. This is the layout this page used to specify.
+2. Nine bytes, slot first: `slot, type, r1, g1, b1, r2, g2, b2, speed`. Same layout as `POST /api/pattern`.
+
+A type or slot outside 0–18, or any other length, is dropped and nothing is written to the UART.
+
+Eight-byte rainbow, speed 50:
+
+```
+D0 04  00  FF 00 00  00 00 FF  32  D1
+```
+
+The Teensy receives slot 0, type 0, color1 red, color2 blue, speed 50.
+
+Nine-byte form of the same pattern:
 
 ```
 D0 04  00 00  FF 00 00  00 00 FF  32  D1
 ```
 
-slot 0, type 0 (rainbow), color1 red, color2 blue, speed 50.
+### `0x06` auto-cycle patterns
 
-An eight-byte body that starts at `type` (the layout this document used to specify, and the layout an Open-Pixel-Poi-style client sends) is one field early:
+```
+D0 06 D1
+```
 
-| Byte the client meant | Byte the Teensy stores |
-|---|---|
-| type | slot |
-| color1.r | type |
-| color1.g | color1.r |
-| … | … |
-| speed | color2.b |
-| (none) | speed is whatever byte follows, or 0 |
-
-Example: `D0 04 00 FF 00 00 00 00 FF 32 D1` was documented as "rainbow, speed 50". The Teensy reads slot 0, **type 0xFF**, and color1 starting at `00 00 00`. The bridge does not insert a slot byte and does not reject the short body. Until that is fixed in firmware, clients have to send the nine-byte form above.
-
-`POST /api/pattern` already sends the nine-byte form. The bug is the BLE path only.
+The bridge sends mode 2, index `0xFF`. The Teensy keeps `currentIndex` at `0xFF` and walks every **active** pattern slot in order, 4 seconds each, then wraps. Inactive slots are skipped. Status reports index 255 while auto-cycle is running. A second `0x06` while already cycling does not restart the dwell. Selecting a single slot with `CC_SET_PATTERN_SLOT` leaves auto-cycle.
 
 ## What is not on BLE
 
@@ -163,7 +167,20 @@ void onNotify(List<int> value) {
 }
 ```
 
-A pattern write that lines up with `receivePattern()`:
+A type-first pattern write (slot 0 is inserted by the bridge):
+
+```dart
+await rx.write([
+  0xD0, 0x04,
+  0x00,       // type (rainbow)
+  0xFF, 0x00, 0x00,
+  0x00, 0x00, 0xFF,
+  0x32,       // speed
+  0xD1,
+]);
+```
+
+The nine-byte slot-first form is also accepted:
 
 ```dart
 await rx.write([
@@ -177,10 +194,14 @@ await rx.write([
 ]);
 ```
 
+Auto-cycle:
+
+```dart
+await rx.write([0xD0, 0x06, 0xD1]);
+```
+
 ## Known gaps
 
-- `CC_SET_PATTERN` does not add the slot byte. An 8-byte type-first payload is stored one field early.
-- `CC_SET_PATTERN_ALL` does not cycle patterns. Index `0xFF` clears the strip.
 - Success and error opcodes `0x00` and `0x01` are not emitted. Acks are `0xAA` with the command byte dropped.
 - `CC_SET_SPEED` is a millisecond delay when the payload is one byte. It is not the web API's frames-per-second field.
 - `CC_SET_SEQUENCER` is a raw copy. The Teensy layout is `seqIndex, count, loop, items…`.

@@ -32,6 +32,7 @@
 #include "UartFrame.h"
 #include "PovImageScale.h"
 #include "PovImageFile.h"
+#include "PatternAutoCycle.h"
 
 // Teensy 4.1 PSRAM support - declare external_psram_size if not already declared
 #ifdef ARDUINO_TEENSY41
@@ -140,6 +141,7 @@ static_assert(IMAGE_MAX_WIDTH == kPovImageMaxWidth, "image width cap");
 #endif
 static_assert(IMAGE_HEIGHT == kPovImageHeight, "image height is the 32-pixel strip");
 #define MAX_PATTERNS 19
+static_assert(MAX_PATTERNS == kPatternSlotCount, "auto-cycle walks every pattern slot");
 #define MAX_SEQUENCES 5
 const uint8_t kPatternSpeedDivisor = 20;
 
@@ -211,6 +213,10 @@ Sequence sequences[MAX_SEQUENCES];
 // Display state
 uint8_t currentMode = 0;  // 0=idle, 1=image, 2=pattern, 3=sequence, 4=live
 uint8_t currentIndex = 0;
+// Slot shown while mode 2 index is 0xFF. currentIndex stays 0xFF so status
+// still reports auto-cycle. 0xFF here means no active pattern slot.
+uint8_t g_autoCycleSlot = kPatternAutoCycleNone;
+uint32_t g_autoCycleLastMs = 0;
 uint32_t lastUpdate = 0;
 uint32_t frameDelay = 20;  // 50 FPS default
 uint16_t currentColumn = 0;
@@ -707,6 +713,32 @@ void setup() {
   #endif
 }
 
+void fillPatternActiveFlags(uint8_t* active) {
+  for (uint8_t i = 0; i < MAX_PATTERNS; i++) {
+    active[i] = patterns[i].active ? 1 : 0;
+  }
+}
+
+uint8_t patternDisplayIndex() {
+  if (!patternAutoCycleRequested(currentMode, currentIndex)) return currentIndex;
+  return g_autoCycleSlot;
+}
+
+void startPatternAutoCycle() {
+  uint8_t active[MAX_PATTERNS];
+  fillPatternActiveFlags(active);
+  g_autoCycleSlot = firstActivePatternSlot(active, MAX_PATTERNS);
+  g_autoCycleLastMs = millis();
+}
+
+void servicePatternAutoCycle() {
+  if (!patternAutoCycleRequested(currentMode, currentIndex)) return;
+  uint8_t active[MAX_PATTERNS];
+  fillPatternActiveFlags(active);
+  patternAutoCycleTick(active, MAX_PATTERNS, millis(), kPatternAutoCycleDwellMs,
+                       &g_autoCycleSlot, &g_autoCycleLastMs);
+}
+
 void loop() {
   // Process serial commands from ESP32
   processSerialCommands();
@@ -738,13 +770,19 @@ void loop() {
     return;
   }
 
+  servicePatternAutoCycle();
+
   // Retro Strobe (pattern 18) needs >1500 Hz FastLED.show() rate.
   // Bypass the normal frameDelay gate and use microsecond-precision timing.
   // The gyro stays off this path so an I2C read cannot stretch a 300 µs phase.
-  if (currentMode == 2 && currentIndex < MAX_PATTERNS &&
-      patterns[currentIndex].active && patterns[currentIndex].type == RETRO_STROBE_PATTERN_TYPE) {
-    displayRetroStrobe();
-    return;
+  // Auto-cycle uses the slot currently on the strip, not the 0xFF index.
+  {
+    const uint8_t playIndex = patternDisplayIndex();
+    if (currentMode == 2 && playIndex < MAX_PATTERNS &&
+        patterns[playIndex].active && patterns[playIndex].type == RETRO_STROBE_PATTERN_TYPE) {
+      displayRetroStrobe();
+      return;
+    }
   }
 
   // Image columns follow the gyro when columnPeriodUs() is non-zero.
@@ -1081,6 +1119,8 @@ void parseCommand() {
       if (dataLen >= 2) {
         uint8_t newMode = cmdBuffer[3];
         uint8_t newIndex = cmdBuffer[4];
+        const bool restartAutoCycle = patternAutoCycleShouldRestart(
+            currentMode, currentIndex, newMode, newIndex);
         
         // Reset sequence state when changing modes
         if (newMode != currentMode || newIndex != currentIndex) {
@@ -1091,6 +1131,11 @@ void parseCommand() {
         
         currentMode = newMode;
         currentIndex = newIndex;
+        if (restartAutoCycle) {
+          startPatternAutoCycle();
+        } else if (!patternAutoCycleRequested(currentMode, currentIndex)) {
+          g_autoCycleSlot = kPatternAutoCycleNone;
+        }
         Serial.print("Mode set to: ");
         Serial.println(currentMode);
       }
@@ -1509,12 +1554,13 @@ void displayImage() {
 }
 
 void displayPattern() {
-  if (currentIndex >= MAX_PATTERNS || !patterns[currentIndex].active) {
+  const uint8_t playIndex = patternDisplayIndex();
+  if (playIndex >= MAX_PATTERNS || !patterns[playIndex].active) {
     FastLED.clear();
     return;
   }
 
-  Pattern& pat = patterns[currentIndex];
+  Pattern& pat = patterns[playIndex];
   // Use millis-based time with sync offset so paired poi animate in phase.
   // Dividing by frameDelay approximates the old frame-counter behavior
   // while being clock-aligned across devices.
@@ -1952,7 +1998,13 @@ void displayRetroStrobe() {
   if (now - lastStrobeUs < strobeMicros) return;
   lastStrobeUs = now;
 
-  Pattern& pat = patterns[currentIndex];
+  const uint8_t playIndex = patternDisplayIndex();
+  if (playIndex >= MAX_PATTERNS || !patterns[playIndex].active) {
+    FastLED.clear();
+    FastLED.show();
+    return;
+  }
+  Pattern& pat = patterns[playIndex];
 
   // Only re-decode timing when the speed byte actually changes
   if (pat.speed != lastSpeed) {

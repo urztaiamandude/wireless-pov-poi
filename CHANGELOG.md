@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- BLE `CC_SET_PATTERN` (`0x04`) now maps onto the Teensy 9-byte pattern body. An 8-byte type-first payload gets slot 0 inserted; a 9-byte slot-first payload is forwarded as-is.
+- BLE `CC_SET_PATTERN_ALL` (`0x06`) starts Teensy pattern auto-cycle: mode 2, index `0xFF`, active slots every 4 seconds.
+
 ### Added
 
 - Starter Bank A: 12 procedural image patterns (180 columns × 32 LEDs, slots A1–A12) defined in `scripts/generate_starter_bank.py` (PNGs generated into `pattern_images/starter_bank/`, not checked in) and mirrored in the web UI Pattern Library (`firmware/esp32_firmware/webui/starterBank.ts`, `components/StarterBank.tsx`), with family tabs, a leash-geometry spin preview with simulated gyro/idle, upload via `POST /api/image`, and special slots for Fire (firmware pattern 4), Blackout, and Shuffle. Live Stream stays disabled in Pattern Library because that slot is not wired yet; live frames already exist via `POST /api/live`, Teensy mode 4, and Dashboard LiveDraw. The idle preview is a simulation only.

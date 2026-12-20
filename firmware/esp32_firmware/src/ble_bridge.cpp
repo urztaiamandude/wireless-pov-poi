@@ -6,6 +6,7 @@
  */
 
 #include "ble_bridge.h"
+#include "BlePatternTranslate.h"
 
 BLEBridge::BLEBridge(HardwareSerial* serial) {
     teensySerial = serial;
@@ -182,9 +183,20 @@ void BLEBridge::translateBLEtoInternalProtocol(uint8_t* cmd, size_t length) {
         case CC_SET_SPEED:           // 0x03 -> 0x07
             internalCommand = 0x07;
             break;
-        case CC_SET_PATTERN:         // 0x04 -> 0x03
-            internalCommand = 0x03;
-            break;
+        case CC_SET_PATTERN: {       // 0x04 -> 0x03, slot-first 9-byte body
+            uint8_t packet[16];
+            const uint8_t packetLen = (dataLen <= 255)
+                ? bleSetPatternToUartFrame(
+                      (dataLen > 0) ? &cmd[1] : 0, (uint8_t)dataLen, packet, sizeof(packet))
+                : 0;
+            if (packetLen == 0) {
+                Serial.println("BLE: SET_PATTERN payload rejected");
+                return;
+            }
+            Serial.println("BLE: Mapped SET_PATTERN to Teensy slot,type,...");
+            teensySerial->write(packet, packetLen);
+            return;
+        }
         case CC_SET_PATTERN_SLOT:    // 0x05 -> 0x01 (mode 2 = pattern mode)
             internalCommand = 0x01;
             // Need to convert: [pattern_slot] -> [mode=2, pattern_index]
@@ -202,23 +214,13 @@ void BLEBridge::translateBLEtoInternalProtocol(uint8_t* cmd, size_t length) {
                 return;
             }
             break;
-        case CC_SET_PATTERN_ALL:     // 0x06 -> 0x01 (mode for auto-cycling)
-            internalCommand = 0x01;
-            // Auto-cycle patterns - use mode 2 with index 255 (special)
-            {
-                uint8_t packet[8];
-                packet[0] = 0xFF;
-                packet[1] = 0x01;  // Set mode command
-                packet[2] = 0x02;  // Data length = 2
-                packet[3] = 0x02;  // Mode 2 = pattern mode
-                packet[4] = 0xFF;  // 0xFF = auto-cycle all patterns
-                packet[5] = 0xFE;
-                
-                Serial.println("BLE: Mapped SET_PATTERN_ALL to SetMode(2, 255)");
-                teensySerial->write(packet, 6);
-                return;
-            }
-            break;
+        case CC_SET_PATTERN_ALL: {   // 0x06 -> 0x01 (mode 2, index 0xFF)
+            uint8_t packet[8];
+            const uint8_t packetLen = bleSetPatternAllToUartFrame(packet, sizeof(packet));
+            Serial.println("BLE: Mapped SET_PATTERN_ALL to SetMode(2, 255)");
+            teensySerial->write(packet, packetLen);
+            return;
+        }
         case CC_SET_SEQUENCER:       // 0x0E -> 0x04
             internalCommand = 0x04;
             break;

@@ -4,6 +4,30 @@ Entries are reverse-chronological. Search this file before debugging any recurri
 
 ---
 
+### 2026-12-20 — BUG-018: `CC_SET_PATTERN_ALL` blanked the strip
+
+**Issue**: BLE `CC_SET_PATTERN_ALL` (`0x06`) sent UART mode 2 with index `0xFF`. `displayPattern()` treated any index `>= MAX_PATTERNS` as invalid and cleared the LEDs.
+
+**Root Cause**: Auto-cycle was named in the BLE bridge and never implemented on the Teensy.
+
+**Solution**: Mode 2 index `0xFF` walks active pattern slots every 4 seconds and wraps. `currentIndex` stays `0xFF` so status still reports auto-cycle. A repeated `0xFF` command does not restart the dwell. Retro strobe uses the slot currently on the strip.
+
+**Prevention**: `test_ble_pattern` covers the dwell, skipped inactive slots, wrap, and the no-restart rule.
+
+---
+
+### 2026-12-20 — BUG-017: BLE `CC_SET_PATTERN` stored a type-first body one field early
+
+**Issue**: An 8-byte BLE pattern body `type, r1, g1, b1, r2, g2, b2, speed` was copied onto Teensy command `0x03`. `receivePattern()` reads `slot` first, so the type landed in `slot` and every later field shifted.
+
+**Root Cause**: The bridge swapped opcode `0x04` to `0x03` and forwarded the payload unchanged. The Teensy layout is nine bytes and starts with `slot`.
+
+**Solution**: `BlePatternTranslate.h` inserts slot 0 on an 8-byte type-first body and forwards a 9-byte slot-first body. Slot or type outside 0–18, and any other length, is dropped.
+
+**Prevention**: `test_ble_pattern` checks both accepted layouts and the reject cases. `docs/BLE_PROTOCOL.md` lists both bodies.
+
+---
+
 ### 2026-12-20 — BUG-016: Pattern Library opened on the wrong family and left Fire preview stuck
 
 **Issue**: Pattern Library opened on the Images tab while A1 Nebula Spiral (Generated) was selected, so no thumbnail started highlighted. Preview fire stayed on after switching or stepping families, uploading a pattern, or Blackout. Shuffle could pick a pattern outside the visible Generated or Images grid. The spin preview stretched on viewports narrower than 280 px and did not redraw on resize. The disabled Live Stream slot claimed the firmware had no live-stream support.
