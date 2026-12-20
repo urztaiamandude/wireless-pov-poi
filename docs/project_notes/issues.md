@@ -62,6 +62,7 @@ Current issue tracker aligned to the present repository structure.
 - 2026-12-20: FIX — Mirror content receive holds the UART buffer, applies ACKs on `loop()`, checks the begin sender, advances the image slot, and lets only the leader catch-up send a cache. BUG-022.
 - 2026-12-20: FIX — A received mirror copy is cached and not sent back. Begin retries cover the UART hold. A mirrored sequence is checked before the UART write. BUG-023.
 - 2026-12-20: FIX-024 — Vite production build emits one classic deferred script for SPIFFS and Capacitor. BUG-024.
+- 2026-12-20: FIX-025 — Move ESP32 image, sync, UART, and BLE staging buffers into PSRAM so Wi-Fi AP init has internal DRAM after BLE starts. BUG-025.
 
 ---
 

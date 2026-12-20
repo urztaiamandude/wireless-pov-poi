@@ -68,7 +68,7 @@ Checked against the sketches.
 - Microphone defines in the sketch: `AUDIO_PIN A0`, `AUDIO_SAMPLES 64`, `AUDIO_NOISE_FLOOR 50`. Power the MAX9814 from 3.3 V.
 - Battery: `BatteryMonitor.h` is included. Default pack is 1300 mAh 3S. The shunt assumption is 0.1 Ω (`R100`), calibration `4096`, current LSB 100 µA. UART battery command is `0x11` (reply marker `0xBE`). A bus voltage under 6 V is reported as no pack and does not cap brightness.
 - Spin: `SpinSensor.h` is included. GY-521 at 0x68 on the INA219's I2C pins. UART `0x14` (reply `0xBF`) is the rate. UART `0x15` / `0x16` (reply `0xB2`) are the speed-sync settings. Image columns use that rate only while sync is on, a sample is fresh, and the absolute rate is at least the minimum. Patterns, live frames, and the retro strobe keep their own timers. The strobe path does not read the gyro.
-- The ESP32 sources do not call `ps_malloc()` or `malloc()`. Do not rewrite allocations unless the change is about memory.
+- Large ESP32 staging buffers (HTTP image upload, scaled strip image, ESP-NOW mirror image cache, UART reply frame, BLE UART queue) are allocated from PSRAM with `heap_caps_malloc(..., MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)` and fall back to internal DRAM if PSRAM is missing. Small objects stay on the stack or in static DRAM. Do not put those large buffers back into static internal DRAM: Wi-Fi AP init needs that heap after BLE starts.
 
 ## Project memory
 

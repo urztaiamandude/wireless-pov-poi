@@ -19,6 +19,9 @@
 
 #include <Arduino.h>
 #include "UartFrame.h"
+#include "psram_buf.h"
+
+static const size_t kTeensyUartFrameBufSize = 4100;
 
 enum TeensyAckResult {
   kTeensyAckOk = 0,
@@ -66,8 +69,9 @@ private:
   SemaphoreHandle_t mutex_;
   bool cutoffNotice_;
   UartAckGate ackGate_;
-  uint8_t frameBuf_[4100];
+  uint8_t* frameBuf_;
 
+  bool ensureFrameBuf();
   void drainRxUnlocked();
   void discardLateAckUnlocked(uint8_t cmd, uint32_t graceMs);
   void discardLateRxUnlocked(uint32_t graceMs);

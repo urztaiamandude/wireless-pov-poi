@@ -17,6 +17,8 @@
 #include <BLEUtils.h>
 #include <BLE2902.h>
 
+#include "psram_buf.h"
+
 class TeensyUart;
 
 #ifndef BLE_ENABLED
@@ -71,11 +73,11 @@ private:
     // Pattern-list replies are sized up to 4096 payload bytes on the HTTP path.
     // The UART reply parser cap is 4100, so the BLE reply buffer matches that.
     static const int BLE_UART_REPLY_MAX = 4100;
-    uint8_t bleUartQueue[BLE_UART_QUEUE_SLOTS][BLE_UART_FRAME_MAX];
+    uint8_t* bleUartQueue;
     uint16_t bleUartQueueLen[BLE_UART_QUEUE_SLOTS];
     uint8_t bleUartQueueCmd[BLE_UART_QUEUE_SLOTS];
-    uint8_t bleReplyBuf[BLE_UART_REPLY_MAX];
-    uint8_t bleNotifyBuf[BLE_UART_REPLY_MAX];
+    uint8_t* bleReplyBuf;
+    uint8_t* bleNotifyBuf;
     volatile uint8_t bleUartQueueHead;
     volatile uint8_t bleUartQueueTail;
     volatile uint8_t bleQueueDropPending;
@@ -83,7 +85,7 @@ private:
     
     // Command buffer for BLE protocol (0xD0...0xD1)
     static const int BLE_CMD_BUFFER_SIZE = 1024;
-    uint8_t bleCmdBuffer[BLE_CMD_BUFFER_SIZE];
+    uint8_t* bleCmdBuffer;
     int bleCmdBufferIndex;
     bool inBLECommand;
     
@@ -132,6 +134,8 @@ public:
 private:
     void processBLECommand(uint8_t* cmd, size_t length);
     void translateBLEtoInternalProtocol(uint8_t* cmd, size_t length);
+    bool ensureBuffers();
+    uint8_t* bleQueueSlot(uint8_t slot);
     bool enqueueTeensyFrame(uint8_t cmd, const uint8_t* frame, uint16_t frameLen);
     void drainTeensyQueue();
     void notifyReject();

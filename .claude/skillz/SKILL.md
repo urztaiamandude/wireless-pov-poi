@@ -80,7 +80,7 @@ Facts that are current (verify against AGENTS.md before copying them elsewhere):
 - 32 clocked LEDs. APA102 is the default build. SK9822 is `POI_LED_SK9822` (`pio run -e teensy41_sk9822`). Sacrificial count default is 0 and stays configurable. `MAX_BRIGHTNESS` stays 199.
 - Level shift is two SN74AHCT1G125 buffers.
 - PSRAM on the Teensy is required. Large Teensy buffers in the sketch use `EXTMEM`.
-- The ESP32 sources do not call `ps_malloc()`. Do not rewrite allocations just to match an old note.
+- Large ESP32 staging buffers are allocated from PSRAM (`allocPreferPsram` in `firmware/esp32_firmware/src/psram_buf.h`) so Wi-Fi and BLE keep internal DRAM. Do not put those buffers back into static DRAM.
 - LED library is FastLED. Do not add another LED library.
 - WiFi AP address is `192.168.4.1`. mDNS hostname is `povpoi-` plus a short device id, not `povpoi.local`.
 - BLE is the Nordic UART Service. Multi-poi sync is peer-to-peer.

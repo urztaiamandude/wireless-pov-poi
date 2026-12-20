@@ -5,8 +5,18 @@
 TeensyUart g_teensyUart;
 
 TeensyUart::TeensyUart()
-    : serial_(nullptr), mutex_(nullptr), cutoffNotice_(false) {
+    : serial_(nullptr), mutex_(nullptr), cutoffNotice_(false), frameBuf_(nullptr) {
   uartAckGateInit(&ackGate_);
+}
+
+bool TeensyUart::ensureFrameBuf() {
+  if (frameBuf_ != nullptr) return true;
+  frameBuf_ = static_cast<uint8_t*>(allocPreferPsram(kTeensyUartFrameBufSize));
+  if (frameBuf_ == nullptr) {
+    Serial.println("Teensy UART frame buffer allocation failed");
+    return false;
+  }
+  return true;
 }
 
 void TeensyUart::begin(HardwareSerial& serial) {
@@ -14,6 +24,7 @@ void TeensyUart::begin(HardwareSerial& serial) {
   if (mutex_ == nullptr) {
     mutex_ = xSemaphoreCreateRecursiveMutex();
   }
+  ensureFrameBuf();
 }
 
 bool TeensyUart::beginSession(uint32_t timeoutMs) {
@@ -87,9 +98,9 @@ bool TeensyUart::noteReplyUnlocked(UartReplyParser& parser) {
 }
 
 void TeensyUart::drainRxUnlocked() {
-  if (serial_ == nullptr) return;
+  if (serial_ == nullptr || !ensureFrameBuf()) return;
   UartReplyParser parser;
-  uartReplyParserInit(&parser, frameBuf_, sizeof(frameBuf_), kUartFrameIdleTimeoutMs);
+  uartReplyParserInit(&parser, frameBuf_, kTeensyUartFrameBufSize, kUartFrameIdleTimeoutMs);
   const uint32_t start = millis();
   uint32_t lastByte = start;
   // Wait out a short idle so a byte already on the wire is not left for the
@@ -112,9 +123,9 @@ void TeensyUart::drainRxUnlocked() {
 }
 
 void TeensyUart::discardLateRxUnlocked(uint32_t graceMs) {
-  if (serial_ == nullptr) return;
+  if (serial_ == nullptr || !ensureFrameBuf()) return;
   UartReplyParser parser;
-  uartReplyParserInit(&parser, frameBuf_, sizeof(frameBuf_), kUartFrameIdleTimeoutMs);
+  uartReplyParserInit(&parser, frameBuf_, kTeensyUartFrameBufSize, kUartFrameIdleTimeoutMs);
   const uint32_t start = millis();
   uint32_t lastByte = start;
   while ((millis() - start) < graceMs) {
@@ -136,9 +147,9 @@ void TeensyUart::discardLateRxUnlocked(uint32_t graceMs) {
 
 void TeensyUart::discardLateAckUnlocked(uint8_t cmd, uint32_t graceMs) {
   uartAckGateTimeout(&ackGate_, cmd);
-  if (serial_ == nullptr) return;
+  if (serial_ == nullptr || !ensureFrameBuf()) return;
   UartReplyParser parser;
-  uartReplyParserInit(&parser, frameBuf_, sizeof(frameBuf_), kUartFrameIdleTimeoutMs);
+  uartReplyParserInit(&parser, frameBuf_, kTeensyUartFrameBufSize, kUartFrameIdleTimeoutMs);
   const uint32_t start = millis();
   while ((millis() - start) < graceMs && ackGate_.discardCmd != kUartAckGateNone) {
     uint8_t byte = 0;
@@ -154,9 +165,9 @@ void TeensyUart::discardLateAckUnlocked(uint8_t cmd, uint32_t graceMs) {
 }
 
 TeensyAckResult TeensyUart::waitAck(uint8_t cmd, uint32_t timeoutMs) {
-  if (serial_ == nullptr) return kTeensyAckTimeout;
+  if (serial_ == nullptr || !ensureFrameBuf()) return kTeensyAckTimeout;
   UartReplyParser parser;
-  uartReplyParserInit(&parser, frameBuf_, sizeof(frameBuf_), kUartFrameIdleTimeoutMs);
+  uartReplyParserInit(&parser, frameBuf_, kTeensyUartFrameBufSize, kUartFrameIdleTimeoutMs);
   const uint32_t start = millis();
   while ((millis() - start) < timeoutMs) {
     uint8_t byte = 0;
@@ -178,9 +189,9 @@ TeensyAckResult TeensyUart::waitAck(uint8_t cmd, uint32_t timeoutMs) {
 bool TeensyUart::readReply(uint8_t marker, uint8_t* payload, size_t maxLen, size_t& payloadLen,
                            uint32_t timeoutMs, int expectedPayload) {
   payloadLen = 0;
-  if (serial_ == nullptr || payload == nullptr) return false;
+  if (serial_ == nullptr || payload == nullptr || !ensureFrameBuf()) return false;
   UartReplyParser parser;
-  uartReplyParserInit(&parser, frameBuf_, sizeof(frameBuf_), kUartFrameIdleTimeoutMs);
+  uartReplyParserInit(&parser, frameBuf_, kTeensyUartFrameBufSize, kUartFrameIdleTimeoutMs);
   const uint32_t start = millis();
   while ((millis() - start) < timeoutMs) {
     uint8_t byte = 0;
@@ -196,7 +207,7 @@ bool TeensyUart::readReply(uint8_t marker, uint8_t* payload, size_t maxLen, size
       continue;
     }
     uint32_t frameLen = uartFixedReplyFrameLength(marker);
-    if (frameLen == 0) frameLen = uartNameListFrameLength(parser.buf, parser.filled, sizeof(frameBuf_));
+    if (frameLen == 0) frameLen = uartNameListFrameLength(parser.buf, parser.filled, kTeensyUartFrameBufSize);
     if (frameLen < 3 || parser.buf[frameLen - 1] != kUartFrameEnd) {
       uartReplyParserReset(&parser);
       continue;
@@ -216,9 +227,9 @@ bool TeensyUart::readReply(uint8_t marker, uint8_t* payload, size_t maxLen, size
 
 bool TeensyUart::readAnyReply(uint8_t* frame, size_t maxLen, size_t& frameLen, uint32_t timeoutMs) {
   frameLen = 0;
-  if (serial_ == nullptr || frame == nullptr) return false;
+  if (serial_ == nullptr || frame == nullptr || !ensureFrameBuf()) return false;
   UartReplyParser parser;
-  uartReplyParserInit(&parser, frameBuf_, sizeof(frameBuf_), kUartFrameIdleTimeoutMs);
+  uartReplyParserInit(&parser, frameBuf_, kTeensyUartFrameBufSize, kUartFrameIdleTimeoutMs);
   const uint32_t start = millis();
   while ((millis() - start) < timeoutMs) {
     uint8_t byte = 0;
@@ -229,7 +240,7 @@ bool TeensyUart::readAnyReply(uint8_t* frame, size_t maxLen, size_t& frameLen, u
       uartReplyParserReset(&parser);
       continue;
     }
-    const uint32_t readyLen = uartReplyFrameLength(parser.buf, parser.filled, sizeof(frameBuf_));
+    const uint32_t readyLen = uartReplyFrameLength(parser.buf, parser.filled, kTeensyUartFrameBufSize);
     if (readyLen < 3) {
       uartReplyParserReset(&parser);
       continue;
@@ -246,9 +257,9 @@ bool TeensyUart::readAnyReply(uint8_t* frame, size_t maxLen, size_t& frameLen, u
 bool TeensyUart::readCommandReply(uint8_t cmd, const uint8_t* payload, uint8_t len,
                                   uint8_t* frame, size_t maxLen, size_t& frameLen, uint32_t timeoutMs) {
   frameLen = 0;
-  if (serial_ == nullptr || frame == nullptr) return false;
+  if (serial_ == nullptr || frame == nullptr || !ensureFrameBuf()) return false;
   UartReplyParser parser;
-  uartReplyParserInit(&parser, frameBuf_, sizeof(frameBuf_), kUartFrameIdleTimeoutMs);
+  uartReplyParserInit(&parser, frameBuf_, kTeensyUartFrameBufSize, kUartFrameIdleTimeoutMs);
   const uint32_t start = millis();
   while ((millis() - start) < timeoutMs) {
     uint8_t byte = 0;
@@ -259,7 +270,7 @@ bool TeensyUart::readCommandReply(uint8_t cmd, const uint8_t* payload, uint8_t l
       uartReplyParserReset(&parser);
       continue;
     }
-    const uint32_t readyLen = uartReplyFrameLength(parser.buf, parser.filled, sizeof(frameBuf_));
+    const uint32_t readyLen = uartReplyFrameLength(parser.buf, parser.filled, kTeensyUartFrameBufSize);
     if (readyLen < 3) {
       uartReplyParserReset(&parser);
       continue;
