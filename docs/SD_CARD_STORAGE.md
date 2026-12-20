@@ -1,6 +1,6 @@
 # SD Card Storage Implementation
 
-> This page describes an `SDStorageManager` class and an `/images/` directory that are **not in the firmware**. The sketch talks to the SD library directly. Images are `/poi_images/*.pov`. Pattern presets are `/poi_patterns/*.pat`. `SD_SUPPORT` is already defined. Treat the API sketches below as unused design notes.
+> This page describes an `SDStorageManager` class and an `/images/` directory that are **not in the firmware**. The sketch talks to the SD library directly. Images are `/poi_images/*.pov`. Pattern presets are `/poi_patterns/*.pat`. Sequences are `/poi_sequences/default.seq`. `SD_SUPPORT` is already defined. Treat the API sketches below as unused design notes.
 
 ## Overview
 

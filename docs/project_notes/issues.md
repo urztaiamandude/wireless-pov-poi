@@ -64,6 +64,7 @@ Current issue tracker aligned to the present repository structure.
 
 - 🔄 Hardware validation of recent firmware and documentation changes
 - 🔄 Continued stabilization of ESP32/Teensy integration on physical devices
+- 2026-12-20: FIX-019 — Clamp frame rate to 10–1000 FPS, cap image slots at 127, persist sequences to SD, and stop SD load from defaulting to demo slot 0. BUG-019.
 
 ---
 
@@ -81,7 +82,6 @@ Current issue tracker aligned to the present repository structure.
 - 🐛 Serial link currently has no flow-control lines; packet framing remains required
 - 🐛 `POST /api/sync/push` acknowledges JSON and does not apply it. `POST /api/sync/execute` still reports `settingsUpdated: true`.
 - 🐛 Mirror mode does not copy images or sequences. Independent mode still applies paired `MSG_SET_*` (that is `peercmd`). Show heartbeats and the clock are ignored in independent mode.
-- 🐛 Image slots 128–199 exist in the Teensy array and are not reachable from the ESP32 API or from sequence playback.
 
 ---
 

@@ -506,9 +506,11 @@ const Dashboard: React.FC<DashboardProps> = ({ previewUrl }) => {
         body: JSON.stringify({ filename: file }),
       });
       if (res.ok) {
-        addLog(`[SD] Loaded "${file}" from SD card`, 'text-green-400');
+        const body = await res.json() as { slot?: number };
+        const slot = typeof body.slot === 'number' ? body.slot : undefined;
+        addLog(`[SD] Loaded "${file}" from SD card${slot !== undefined ? ` into slot ${slot}` : ''}`, 'text-green-400');
         setCurrentMode(1);
-        setContentIndex(0);
+        if (slot !== undefined) setContentIndex(slot);
       } else {
         addLog(`[SD] Failed to load "${file}": ${res.status}`, 'text-red-400');
       }
@@ -1309,7 +1311,7 @@ const Dashboard: React.FC<DashboardProps> = ({ previewUrl }) => {
                       <button
                         onClick={() => handleSdLoad(file)}
                         className="p-1.5 bg-cyan-600/80 hover:bg-cyan-500 text-white rounded-lg transition-all opacity-70 group-hover:opacity-100"
-                        title="Load image into PSRAM slot 0"
+                        title="Load image into the next user PSRAM slot"
                       >
                         <Download size={11} />
                       </button>

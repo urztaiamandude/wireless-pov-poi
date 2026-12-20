@@ -63,7 +63,7 @@ Pattern ids are **0–18** (`MAX_PATTERNS` is 19):
 | 17 | Theater chase |
 | 18 | Retro strobe |
 
-Image slots the ESP32 will assign, load, or put in a sequence are **0–127**. The Teensy PSRAM array is `MAX_IMAGES` 200, and a raw UART `0x0B` can name a higher slot, but sequence playback keeps only the low 7 bits of an image index. Slots 128–199 are not reachable from this API. Web uploads start at slot 5 and stop at 127.
+Image slots the ESP32 will assign, load, or put in a sequence are **0–127**. The Teensy PSRAM array is `MAX_IMAGES` 128, matching that 7-bit sequence index. UART `0x0B` accepts the same 0–127 range. Web uploads start at slot 5 and stop at 127.
 
 ## Routes
 
@@ -326,9 +326,9 @@ Success: **200** `{"status":"ok"}`. UART `0x06`. In mirror mode the leader publi
 
 `framerate` is required. Missing or non-integer: **400** `{"error":"Invalid data"}`.
 
-The value is cast to `uint16_t` and sent as big-endian FPS (UART `0x07`, two bytes). There is no 10–1000 limit on this route. `0` is still sent; the Teensy ignores a 2-byte FPS of 0 and leaves its delay unchanged. The ESP32's local delay estimate becomes 20 ms in that case.
+The integer is clamped to **10–1000** FPS and sent as big-endian FPS (UART `0x07`, two bytes). A value below 10 becomes 10. A value above 1000 becomes 1000. The Teensy clamps the same range again and sets its delay to `1000 / fps` milliseconds (1 ms at 1000 FPS). Missing or non-integer: **400** `{"error":"Invalid data"}`.
 
-Success: **200** `{"status":"ok"}`. In mirror mode the leader publishes this on the show heartbeat.
+Success: **200** `{"status":"ok","framerate":N,"requested":R,"clamped":true|false}`. `framerate` is the value stored and sent. In mirror mode the leader publishes this on the show heartbeat.
 
 ## POST `/api/power/mode`
 
@@ -394,7 +394,7 @@ Success: **200** `{"status":"ok"}`. UART `0x03`, nine bytes: `[index][type][r1][
 | pattern `index` | 0–18. Outside that range: **400**. |
 | `duration` | Milliseconds. Default 2000. Values under 100 are raised to 100. |
 
-Success: **200** `{"status":"ok","seqIndex":1,"itemCount":2}`. UART `0x04`. This route does not start playback. Send `POST /api/mode` with `"mode": 3` and the sequence index.
+Success: **200** `{"status":"ok","seqIndex":1,"itemCount":2}`. UART `0x04`. The Teensy stores the sequence in RAM and replaces `/poi_sequences/default.seq` only after the new record is fully written, then reloads that file on boot. This route does not start playback. Send `POST /api/mode` with `"mode": 3` and the sequence index.
 
 ## POST `/api/image`
 
@@ -517,14 +517,14 @@ The ESP32 does not mount the card. These routes send UART commands. `sdCardPrese
 | GET `/api/sd/list` | yes | `{"files":["name", ...]}` | **200** `{"error":"SD card not present","files":[]}` or `{"error":"Failed to read response","files":[]}` |
 | GET `/api/sd/info` | no UART call | `present`, `totalSpace` 0, `freeSpace` 0, `spaceAvailable` false, `note` | always **200**. Space is not read. Teensy `0x23` is not sent. |
 | POST `/api/sd/delete` | none | `{"status":"ok"}` | **400** if `filename` is missing |
-| POST `/api/sd/load` | none | `{"status":"ok","slot":N}` | **400** if `filename` is missing |
+| POST `/api/sd/load` | none | `{"status":"ok","slot":N}` | **400** if `filename` is missing, or if `slot` is present and not an integer 0–127 |
 | GET `/api/sd/pattern/list` | yes | `{"presets":["name", ...]}` | **200** with `error` and `"presets":[]` |
 | POST `/api/sd/pattern/save` | **503** if absent | `{"status":"ok"}` | **400** if `name` is missing or not `[A-Za-z0-9_-]{1,32}` |
 | POST `/api/sd/pattern/load` | **503** if absent | `{"status":"ok"}` | same name rules |
 
 Delete and load accept `{"filename":"name.pov"}`. A trailing `.pov` and any directory prefix are stripped. The stem is truncated to 32 bytes. Delete and load return `ok` after the bytes are written to the UART. They do not wait for a Teensy result.
 
-Load also accepts `"slot"`. The slot is used only when it is an integer from **0 to 127**. Any other value is ignored and slot **0** is sent. After the load command the ESP32 waits 100 ms and sends mode 1 for that slot.
+Load also accepts `"slot"`. An explicit slot must be an integer from **0 to 127**; any other value is **400**. When `slot` is omitted, the ESP32 uses the next user slot (**5–127**, the same counter as image upload) and advances that counter. It does not default to demo slot **0**. After the load command the ESP32 waits 100 ms and sends mode 1 for that slot.
 
 Pattern save and load use `{"name":"preset"}`.
 

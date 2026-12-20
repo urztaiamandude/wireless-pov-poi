@@ -4,6 +4,18 @@ Entries are reverse-chronological. Search this file before debugging any recurri
 
 ---
 
+### 2026-12-20 — BUG-019: Frame-rate delay overflow, unreachable PSRAM slots, RAM-only sequences, SD load into demo slot 0
+
+**Issue**: `POST /api/framerate` stored any `uint16` and wrote `cachedFrameDelay` as `(uint8_t)(1000 / frameRate)`, which overflows below 10 FPS. The Teensy PSRAM array held 200 images while sequence items and the ESP32 API only address slots 0–127, so boot auto-load could fill slots 128–199 that nothing could play. Sequences lived only in RAM. `POST /api/sd/load` defaulted a missing `slot` to 0 and overwrote the demo image.
+
+**Root Cause**: The HTTP route did not share the UI's 10–1000 FPS range. `MAX_IMAGES` was sized for PSRAM capacity rather than the 7-bit sequence index. `receiveSequence()` never wrote the SD card. The SD load handler treated a missing slot as 0.
+
+**Solution**: Clamp FPS to 10–1000 on the ESP32 and the Teensy (`FrameRate.h`). Set `MAX_IMAGES` to 128 and stop auto-load at slot 127 (`ImageSlots.h`). Validate and persist sequences to `/poi_sequences/default.seq` (`SequenceStore.h`) and reload them on boot. A later save writes `/poi_sequences/default.tmp` first, because Teensy `FILE_WRITE` appends, and replaces `default.seq` only after that write is complete. Boot reload accepts only a file whose size is exactly one SEQ1 record. An omitted SD load slot uses the next user slot 5–127.
+
+**Prevention**: Keep slot counts, sequence item encoding, and API bounds in the same headers the host tests compile. Do not default a load into a demo slot.
+
+---
+
 ### 2026-12-20 — BUG-018: `CC_SET_PATTERN_ALL` blanked the strip
 
 **Issue**: BLE `CC_SET_PATTERN_ALL` (`0x06`) sent UART mode 2 with index `0xFF`. `displayPattern()` treated any index `>= MAX_PATTERNS` as invalid and cleared the LEDs.
