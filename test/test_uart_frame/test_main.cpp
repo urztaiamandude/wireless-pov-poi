@@ -215,6 +215,56 @@ void testReplyParserAckThenStatus() {
   TEST_ASSERT_EQUAL_UINT8(0xBB, parser.marker);
 }
 
+void testBleNotifyDropsAckCommandByte() {
+  const uint8_t ack[] = {0xFF, 0xAA, 0x06, 0xFE};
+  uint8_t notify[8];
+  TEST_ASSERT_EQUAL_UINT32(3, uartReplyToBleNotify(ack, 4, notify, sizeof(notify)));
+  TEST_ASSERT_EQUAL_UINT8(0xD0, notify[0]);
+  TEST_ASSERT_EQUAL_UINT8(0xAA, notify[1]);
+  TEST_ASSERT_EQUAL_UINT8(0xD1, notify[2]);
+
+  const uint8_t reject[] = {0xFF, 0xAB, 0x13, 0xFE};
+  TEST_ASSERT_EQUAL_UINT32(3, uartReplyToBleNotify(reject, 4, notify, sizeof(notify)));
+  TEST_ASSERT_EQUAL_UINT8(0xAB, notify[1]);
+  TEST_ASSERT_EQUAL_UINT8(0xD1, notify[2]);
+}
+
+void testBleNotifyKeepsStatusAndBatteryPayload() {
+  uint8_t notify[16];
+  const uint8_t status[] = {0xFF, 0xBB, 0x01, 0x02, 0x01, 0xFE};
+  TEST_ASSERT_EQUAL_UINT32(6, uartReplyToBleNotify(status, 6, notify, sizeof(notify)));
+  TEST_ASSERT_EQUAL_UINT8(0xBB, notify[1]);
+  TEST_ASSERT_EQUAL_UINT8(0x01, notify[2]);
+  TEST_ASSERT_EQUAL_UINT8(0x02, notify[3]);
+  TEST_ASSERT_EQUAL_UINT8(0x01, notify[4]);
+  TEST_ASSERT_EQUAL_UINT8(0xD1, notify[5]);
+
+  const uint8_t battery[] = {0xFF, 0xBE, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0xFE};
+  TEST_ASSERT_EQUAL_UINT32(11, uartReplyToBleNotify(battery, 11, notify, sizeof(notify)));
+  TEST_ASSERT_EQUAL_UINT8(0xBE, notify[1]);
+  TEST_ASSERT_EQUAL_UINT8(0x08, notify[9]);
+  TEST_ASSERT_EQUAL_UINT8(0xD1, notify[10]);
+}
+
+void testLateAckAfterTimeoutIsDiscardedOnce() {
+  UartAckGate gate;
+  uartAckGateInit(&gate);
+  uartAckGateTimeout(&gate, 0x06);
+
+  const uint8_t lateAck[] = {0xFF, 0xAA, 0x06, 0xFE};
+  TEST_ASSERT_EQUAL_INT(1, uartAckGateDiscardLate(&gate, lateAck, 4));
+  TEST_ASSERT_EQUAL_UINT8(kUartAckGateNone, gate.discardCmd);
+
+  // The retry's own ack is not discarded.
+  TEST_ASSERT_EQUAL_INT(0, uartAckGateDiscardLate(&gate, lateAck, 4));
+  TEST_ASSERT_TRUE(uartAckMatches(lateAck, 4, 0x06));
+
+  uartAckGateTimeout(&gate, 0x06);
+  const uint8_t otherAck[] = {0xFF, 0xAA, 0x01, 0xFE};
+  TEST_ASSERT_EQUAL_INT(0, uartAckGateDiscardLate(&gate, otherAck, 4));
+  TEST_ASSERT_EQUAL_UINT8(0x06, gate.discardCmd);
+}
+
 void testNameListReplyUsesLengthsNotTheFirstFe() {
   uint8_t buf[64];
   UartReplyParser parser;
@@ -250,5 +300,8 @@ int main(int argc, char** argv) {
   RUN_TEST(testReplyParserKeepsPayloadFe);
   RUN_TEST(testReplyParserAckThenStatus);
   RUN_TEST(testNameListReplyUsesLengthsNotTheFirstFe);
+  RUN_TEST(testBleNotifyDropsAckCommandByte);
+  RUN_TEST(testBleNotifyKeepsStatusAndBatteryPayload);
+  RUN_TEST(testLateAckAfterTimeoutIsDiscardedOnce);
   return UNITY_END();
 }

@@ -66,13 +66,14 @@ private:
     bool deviceConnected;
     bool oldDeviceConnected;
     TeensyUart* teensyUart;
-    static const int BLE_UART_QUEUE_SLOTS = 4;
+    static const int BLE_UART_QUEUE_SLOTS = 8;
     static const int BLE_UART_FRAME_MAX = 1024;
     uint8_t bleUartQueue[BLE_UART_QUEUE_SLOTS][BLE_UART_FRAME_MAX];
     uint16_t bleUartQueueLen[BLE_UART_QUEUE_SLOTS];
     uint8_t bleUartQueueCmd[BLE_UART_QUEUE_SLOTS];
     volatile uint8_t bleUartQueueHead;
     volatile uint8_t bleUartQueueTail;
+    volatile uint8_t bleQueueDropPending;
     portMUX_TYPE bleUartMux;
     
     // Command buffer for BLE protocol (0xD0...0xD1)
@@ -128,6 +129,9 @@ private:
     void translateBLEtoInternalProtocol(uint8_t* cmd, size_t length);
     bool enqueueTeensyFrame(uint8_t cmd, const uint8_t* frame, uint16_t frameLen);
     void drainTeensyQueue();
+    void notifyReject();
+    void forwardTeensyReply(const uint8_t* frame, size_t frameLen);
+    uint32_t replyTimeoutMs(uint8_t cmd, const uint8_t* payload, uint8_t payloadLen) const;
 };
 
 #endif // BLE_BRIDGE_H

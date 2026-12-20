@@ -363,4 +363,73 @@ inline bool uartRejectMatches(const uint8_t* frame, uint32_t filled, uint8_t cmd
          frame[1] == kUartRejectMarker && frame[2] == cmd && frame[3] == kUartFrameEnd;
 }
 
+// Length of a complete Teensy reply already in buf, or 0 if it is not complete.
+inline uint32_t uartReplyFrameLength(const uint8_t* buf, uint32_t filled, uint32_t cap) {
+  if (uartReplyFrameStatus(buf, filled, cap) != kUartFrameReady) return 0;
+  const uint8_t marker = buf[1];
+  uint32_t frameLen = uartFixedReplyFrameLength(marker);
+  if (frameLen == 0) frameLen = uartNameListFrameLength(buf, filled, cap);
+  return frameLen;
+}
+
+// BLE notify from a complete Teensy reply, matching docs/BLE_PROTOCOL.md.
+// Ack and reject are four bytes with no length field, so the notify is
+// D0 AA D1 or D0 AB D1. 0xB4 drops its length byte. Other counted replies
+// have no length byte: D0 marker payload D1. Name lists keep count and names.
+inline uint32_t uartReplyToBleNotify(const uint8_t* frame, uint32_t frameLen,
+                                     uint8_t* out, uint32_t outCap) {
+  if (frame == 0 || out == 0 || frameLen < 3 || outCap < 3) return 0;
+  if (frame[0] != kUartFrameStart || frame[frameLen - 1] != kUartFrameEnd) return 0;
+  const uint8_t marker = frame[1];
+  out[0] = 0xD0;
+  out[1] = marker;
+  if (marker == kUartAckMarker || marker == kUartRejectMarker) {
+    out[2] = 0xD1;
+    return 3;
+  }
+  uint32_t payloadStart = 2;
+  if (marker == 0xB4) payloadStart = 3;
+  if (frameLen < payloadStart + 1u) return 0;
+  const uint32_t payloadLen = frameLen - payloadStart - 1u;
+  if (3u + payloadLen > outCap) return 0;
+  if (payloadLen > 0) memcpy(out + 2, frame + payloadStart, payloadLen);
+  out[2 + payloadLen] = 0xD1;
+  return 3u + payloadLen;
+}
+
+// After a command timeout, a matching ack can still be on the wire. Hold that
+// command id until the late ack is discarded, so a retry does not treat it as
+// its own success. 0xFF means nothing is waiting to be discarded.
+static const uint8_t kUartAckGateNone = 0xFF;
+
+struct UartAckGate {
+  uint8_t discardCmd;
+};
+
+inline void uartAckGateInit(UartAckGate* gate) {
+  if (gate == 0) return;
+  gate->discardCmd = kUartAckGateNone;
+}
+
+inline void uartAckGateTimeout(UartAckGate* gate, uint8_t cmd) {
+  if (gate == 0) return;
+  gate->discardCmd = cmd;
+}
+
+inline void uartAckGateClear(UartAckGate* gate) {
+  if (gate == 0) return;
+  gate->discardCmd = kUartAckGateNone;
+}
+
+// 1 if this frame is the late ack or reject and should be dropped.
+inline int uartAckGateDiscardLate(UartAckGate* gate, const uint8_t* frame, uint32_t filled) {
+  if (gate == 0 || gate->discardCmd == kUartAckGateNone) return 0;
+  if (uartAckMatches(frame, filled, gate->discardCmd) ||
+      uartRejectMatches(frame, filled, gate->discardCmd)) {
+    gate->discardCmd = kUartAckGateNone;
+    return 1;
+  }
+  return 0;
+}
+
 #endif

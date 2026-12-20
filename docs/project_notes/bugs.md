@@ -10,9 +10,9 @@ Entries are reverse-chronological. Search this file before debugging any recurri
 
 **Root Cause**: There was no single UART owner. Ack waits existed only on a few SD and config paths. Length-sized frames fixed a payload `0xFE`, but a missing byte still left a partial frame in `cmdBuffer` with no idle timeout.
 
-**Solution**: `g_teensyUart` is the only ESP32 writer. BLE queues frames for the Arduino loop. Command routes wait for `0xAA` or return 504/503. `POST /api/live` still returns after the write because `0x05` has no ack. `UartFrame.h` times out a partial frame after 50 ms and resyncs on the next `0xFF` after a bad length or trailer. The wire format is unchanged.
+**Solution**: `g_teensyUart` is the only ESP32 writer. BLE queues frames for the Arduino loop, which forwards the Teensy reply as `0xD0 AA D1` (or the matching status, battery, or list payload). A full queue or a missing reply notifies `0xD0 AB D1`. Command routes wait for `0xAA` or return 504/503. After a timeout the writer discards a late matching ack for 150 ms. `POST /api/live` still returns after the write because `0x05` has no ack. `UartFrame.h` times out a partial frame after 50 ms and resyncs on the next `0xFF` after a bad length or trailer. The wire format is unchanged.
 
-**Prevention**: Do not write `Serial2` except through `g_teensyUart`. Size every reply by its marker. `test_uart_frame` covers dropped start, payload, and trailer bytes, idle timeout, invalid length, and ack matching.
+**Prevention**: Do not write `Serial2` except through `g_teensyUart`. Size every reply by its marker. Keep the BLE notify as `0xD0 AA D1`. `test_uart_frame` covers dropped start, payload, and trailer bytes, idle timeout, invalid length, ack matching, BLE notify translation, and late-ack discard.
 
 ---
 

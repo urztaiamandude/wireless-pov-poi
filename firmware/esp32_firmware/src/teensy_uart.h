@@ -8,7 +8,9 @@
  *
  * Command routes wait for the Teensy ack (0xAA) or reject (0xAB). Live
  * frames (0x05) have no ack; sendLive() returns after the UART write so
- * POST /api/live stays responsive.
+ * POST /api/live stays responsive. After a timeout the writer holds the
+ * session for a short grace and discards a late matching ack, so a retry
+ * cannot treat that late ack as its own success.
  */
 
 #ifndef TEENSY_UART_H
@@ -41,6 +43,7 @@ public:
   TeensyAckResult waitAck(uint8_t cmd, uint32_t timeoutMs = 400);
   bool readReply(uint8_t marker, uint8_t* payload, size_t maxLen, size_t& payloadLen,
                  uint32_t timeoutMs, int expectedPayload = -1);
+  bool readAnyReply(uint8_t* frame, size_t maxLen, size_t& frameLen, uint32_t timeoutMs);
 
   TeensyAckResult commandAck(uint8_t cmd, const uint8_t* payload, uint8_t len,
                              uint32_t timeoutMs = 400);
@@ -49,6 +52,9 @@ public:
                     uint32_t timeoutMs, int expectedPayload = -1);
 
   bool sendLive(const uint8_t* rgb, uint8_t len);
+  bool commandForward(uint8_t cmd, const uint8_t* payload, uint8_t len,
+                      uint8_t* frame, size_t maxLen, size_t& frameLen,
+                      uint32_t timeoutMs);
 
   bool takeCutoffNotice();
 
@@ -56,11 +62,15 @@ private:
   HardwareSerial* serial_;
   SemaphoreHandle_t mutex_;
   bool cutoffNotice_;
+  UartAckGate ackGate_;
   uint8_t frameBuf_[4100];
 
   void drainRxUnlocked();
+  void discardLateAckUnlocked(uint8_t cmd, uint32_t graceMs);
+  void discardLateRxUnlocked(uint32_t graceMs);
   bool writeUnlocked(const uint8_t* data, size_t len);
   bool readByteUnlocked(uint8_t& byte, uint32_t startMs, uint32_t timeoutMs);
+  bool noteReplyUnlocked(UartReplyParser& parser);
 };
 
 extern TeensyUart g_teensyUart;
