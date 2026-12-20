@@ -3934,7 +3934,7 @@ void applyImageToTeensy(uint8_t slot, uint16_t width, uint16_t height,
 }
 
 void applySequenceToTeensy(const uint8_t* payload, uint8_t len) {
-  if (!payload || len < 3) return;
+  if (!syncSequencePayloadValid(payload, len)) return;
   _syncCommandInProgress = true;
   sendTeensyCommand(0x04, len);
   TEENSY_SERIAL.write(payload, len);

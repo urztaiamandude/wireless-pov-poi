@@ -458,6 +458,14 @@ void testMirrorSequenceFitsOneChunk() {
 
   begin.slot = 0;
   TEST_ASSERT_FALSE(syncContentBeginValid(begin));
+
+  TEST_ASSERT_TRUE(syncSequencePayloadValid(seq, sizeof(seq)));
+  uint8_t badCount[9] = {1, 255, 1, 5, 0x07, 0xD0, 0x80 | 3, 0x03, 0xE8};
+  TEST_ASSERT_FALSE(syncSequencePayloadValid(badCount, sizeof(badCount)));
+  uint8_t badPattern[6] = {1, 1, 1, 0x80 | 19, 0x00, 0x64};
+  TEST_ASSERT_FALSE(syncSequencePayloadValid(badPattern, sizeof(badPattern)));
+  uint8_t shortSeq[3] = {1, 1, 1};
+  TEST_ASSERT_FALSE(syncSequencePayloadValid(shortSeq, sizeof(shortSeq)));
 }
 
 void testLegacySyncRoutesRemoved() {
@@ -486,6 +494,8 @@ void testContentBeginSenderAndApplyHold() {
                         syncDecideContentBegin(false, true, true, false));
   TEST_ASSERT_EQUAL_INT(SYNC_CONTENT_BEGIN_START,
                         syncDecideContentBegin(false, false, false, false));
+  TEST_ASSERT_FALSE(syncReceivedContentShouldSend());
+  TEST_ASSERT_TRUE(kSyncContentMaxRetries >= 20);
 
   TEST_ASSERT_TRUE(syncAcceptContentChunk(true, true));
   TEST_ASSERT_FALSE(syncAcceptContentChunk(true, false));

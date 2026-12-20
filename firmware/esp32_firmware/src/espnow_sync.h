@@ -36,7 +36,8 @@
  * larger than one ESP-NOW frame, so it is split into 230-byte chunks and
  * reassembled with a bitmap ACK. Content ACKs are applied on loop(), not in
  * the radio callback. The receive buffer stays held until the UART write
- * finishes. Only the leader catch-up sends a cached image. Independent mode
+ * finishes. A received copy is cached and is not sent back. Begin retries
+ * cover that hold. Only the leader catch-up sends a cached image. Independent mode
  * ignores MSG_SET_* unless the packet is a unicast peercmd, which
  * docs/POI_PAIRING.md still delivers that way.
  */
@@ -526,8 +527,7 @@ public:
   }
 
   bool mirrorSequence(const uint8_t* payload, uint8_t len) {
-    if (!payload || len < 3 || len > kSyncMaxSeqBytes) return false;
-    if (payload[0] == 0 || payload[0] >= 5) return false;
+    if (!syncSequencePayloadValid(payload, len)) return false;
     _txPhase = TX_IDLE;
     memcpy(_txSeq, payload, len);
     _txSeqLen = len;
@@ -1932,14 +1932,18 @@ private:
       _txImageLen = _rx.begin.totalBytes;
       _txImageValid = true;
       _imageCachePending = false;
-      if (_syncMode == SYNC_MIRROR && hasPairedSlot()) _txNeedImage = true;
+      if (syncReceivedContentShouldSend() && _syncMode == SYNC_MIRROR && hasPairedSlot()) {
+        _txNeedImage = true;
+      }
     }
     if (_seqCachePending) {
       memcpy(_txSeq, _rxSeq, _rxSeqLen);
       _txSeqLen = _rxSeqLen;
       _txSeqValid = true;
       _seqCachePending = false;
-      if (_syncMode == SYNC_MIRROR && hasPairedSlot()) _txNeedSeq = true;
+      if (syncReceivedContentShouldSend() && _syncMode == SYNC_MIRROR && hasPairedSlot()) {
+        _txNeedSeq = true;
+      }
     }
   }
 
@@ -2022,12 +2026,19 @@ private:
       syncContentRxReset(&_rx);
       return;
     }
+    if (_rx.begin.kind == kSyncContentKindSequence) {
+      _rxSeqLen = (uint8_t)_rx.begin.totalBytes;
+      if (!syncSequencePayloadValid(_rxSeq, _rxSeqLen) || _rxSeq[0] != _rx.begin.slot) {
+        Serial.println("[SYNC] Sequence payload rejected");
+        syncContentRxReset(&_rx);
+        return;
+      }
+    }
     if (_rx.begin.kind == kSyncContentKindImage) {
       _imageReady = true;
       _imageApplied = false;
       _imageCachePending = true;
     } else {
-      _rxSeqLen = (uint8_t)_rx.begin.totalBytes;
       _seqReady = true;
       _seqApplied = false;
       _seqCachePending = true;

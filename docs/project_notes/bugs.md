@@ -4,6 +4,18 @@ Entries are reverse-chronological. Search this file before debugging any recurri
 
 ---
 
+### 2026-12-20 — BUG-021: Mirror content echoed, stalled the next copy, and accepted a bad sequence
+
+**Issue**: A poi that received a mirrored image or sequence cached it and sent it back to every peer, including the sender, so the copy bounced and kept rewriting the Teensy. While that receive buffer stayed held for UART or for a cache copy waiting on an in-flight send, the next begin was rejected, and a send longer than the begin retries dropped the following copy. `applySequenceToTeensy()` forwarded a reassembled body after only a length check, so a count above 10 could make the Teensy read past the 10-item arrays.
+
+**Root Cause**: `commitContentCache()` set `_txNeedImage` and `_txNeedSeq` on every receiver. The UART hold reused the reassembly buffer. The receive path did not apply the HTTP sequence checks.
+
+**Solution**: A received copy is cached and not sent back. The receive buffer stays held until UART and the cache copy finish, and begin retries last 16 seconds so a following copy is not dropped during that hold. Sequence bodies are applied only when the slot is 1–4, the count is 1–10 and matches the length, loop is 0 or 1, and each pattern index is 0–18.
+
+**Prevention**: Do not rebroadcast a received mirror copy. Keep the receive buffer until UART finishes. Reject a sequence the HTTP upload would reject. `test_sync_logic` covers the no-echo rule, the held-begin reject, the retry budget, and the sequence body checks.
+
+---
+
 ### 2026-12-20 — BUG-020: Mirror content copy could tear a UART write or mix two senders
 
 **Issue**: After a mirrored image finished reassembly, the receive buffer was released before the UART write finished, so a new begin could overwrite the bytes still going to the Teensy. Content ACKs updated send state from the radio callback while `loop()` was sending. Chunks were accepted from any paired peer with the same transfer id. A mirrored slot did not advance `nextImageSlot`. Entering mirror made every poi push its own cache. Unpairing during a send could skip the next peer. A receive that finished while this poi was sending left the old cache in place.

@@ -527,9 +527,11 @@ enum SyncContentBeginDecision {
   SYNC_CONTENT_BEGIN_REACK = 2
 };
 
-// Hold the receive buffer while UART is still writing it. A begin from
-// another peer must not replace an active copy. The same sender repeating
-// the same transfer id is a retry and only needs the current ACK.
+// Hold the receive buffer while UART is still writing it, and while the
+// cache copy waits for an in-flight send. A begin from another peer must
+// not replace an active copy. The same sender repeating the same transfer
+// id is a retry and only needs the current ACK. The sender keeps retrying
+// the begin until this hold ends.
 inline SyncContentBeginDecision syncDecideContentBegin(bool rxHeld, bool rxActive,
                                                        bool sameSender,
                                                        bool sameTransfer) {
@@ -537,6 +539,12 @@ inline SyncContentBeginDecision syncDecideContentBegin(bool rxHeld, bool rxActiv
   if (rxActive && !sameSender) return SYNC_CONTENT_BEGIN_REJECT;
   if (rxActive && sameSender && sameTransfer) return SYNC_CONTENT_BEGIN_REACK;
   return SYNC_CONTENT_BEGIN_START;
+}
+
+// A received image or sequence is cached for leader catch-up. Sending it
+// back out would echo the copy to the poi that just uploaded it.
+inline bool syncReceivedContentShouldSend() {
+  return false;
 }
 
 inline bool syncAcceptContentChunk(bool rxActive, bool sameSender) {
@@ -594,7 +602,9 @@ static const uint8_t kSyncContentKindSequence = 2;
 static const uint8_t kSyncContentBeginLen = 18;
 static const uint8_t kSyncContentAckLen = 2 + kSyncContentBitmapBytes;
 static const uint32_t kSyncContentAckWaitMs = 250;
-static const uint8_t kSyncContentMaxRetries = 8;
+// A held receive can last through a UART image write (about 3.3 s at
+// 115200) and an in-flight content send. 64 retries at 250 ms is 16 s.
+static const uint8_t kSyncContentMaxRetries = 64;
 static const uint8_t kSyncContentChunksPerLoop = 4;
 
 static_assert(kSyncAuthHeaderLen + kSyncMaxPayload + kSyncAuthTagLen == kSyncEspNowFrameMax,
@@ -602,6 +612,24 @@ static_assert(kSyncAuthHeaderLen + kSyncMaxPayload + kSyncAuthTagLen == kSyncEsp
 static_assert(kSyncChunkHeaderLen + kSyncChunkDataMax == kSyncMaxPayload,
               "chunk header plus data fills the payload cap");
 static_assert(kSyncMaxImageBytes == 38400u, "strip image is 400x32 RGB");
+
+// Sequence UART body: slot 1–4, 1–10 items, loop 0 or 1, and a length that
+// matches the item count. Pattern items are 0–18. Image items use 7 bits.
+inline bool syncSequencePayloadValid(const uint8_t* payload, uint8_t len) {
+  if (!payload || len < 3) return false;
+  uint8_t slot = payload[0];
+  uint8_t count = payload[1];
+  uint8_t loop = payload[2];
+  if (slot == 0 || slot >= 5) return false;
+  if (count < 1 || count > kSyncMaxSeqItems) return false;
+  if (loop > 1) return false;
+  if (len != (uint8_t)(3u + (uint8_t)(count * 3u))) return false;
+  for (uint8_t i = 0; i < count; i++) {
+    uint8_t item = payload[3u + (uint8_t)(i * 3u)];
+    if ((item & 0x80u) != 0 && (item & 0x7Fu) > 18) return false;
+  }
+  return true;
+}
 static_assert(kSyncContentAckLen <= 64, "ACK fits the outbound queue slot");
 static_assert(kSyncContentBeginLen <= kSyncMaxPayload, "begin fits one packet");
 
