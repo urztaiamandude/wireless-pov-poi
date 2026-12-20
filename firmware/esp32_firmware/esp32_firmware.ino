@@ -3780,11 +3780,11 @@ void setupESPNowSync() {
 
   espNowSync.onImage([](uint8_t slot, uint16_t width, uint16_t height,
                         const uint8_t* rgb, uint32_t rgbLen) {
-    applyImageToTeensy(slot, width, height, rgb, rgbLen);
+    return applyImageToTeensy(slot, width, height, rgb, rgbLen);
   });
 
   espNowSync.onSequence([](const uint8_t* payload, uint8_t len) {
-    applySequenceToTeensy(payload, len);
+    return applySequenceToTeensy(payload, len);
   });
 
   Serial.println("[SYNC] ESP-NOW multi-poi sync ready");
