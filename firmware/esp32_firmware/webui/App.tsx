@@ -7,6 +7,7 @@ import RetroStrobe from './components/RetroStrobe';
 import WiringGuide from './components/WiringGuide';
 import AdvancedSettings from './components/AdvancedSettings';
 import ImageLab from './components/ImageLab';
+import StarterBank from './components/StarterBank';
 import NativeToolbar from './components/NativeToolbar';
 import {
   LayoutDashboard,
@@ -16,7 +17,8 @@ import {
   Settings2,
   ImageIcon,
   Sparkles,
-  Zap
+  Zap,
+  LibraryBig
 } from 'lucide-react';
 import { isNativePlatform, setDarkStatusBar, CapturedPhoto } from './nativeFeatures';
 import { loadDeviceHost } from './deviceAddress';
@@ -49,6 +51,8 @@ const App: React.FC = () => {
         return <PatternPreview ledCount={ledCount} />;
       case ViewMode.RETRO_STROBE:
         return <RetroStrobe />;
+      case ViewMode.LIBRARY:
+        return <StarterBank />;
       case ViewMode.IMAGE_LAB:
         return <ImageLab onPreviewUpdate={setGlobalPreviewUrl} initialPreview={globalPreviewUrl} ledCount={ledCount} setLedCount={setLedCount} />;
       case ViewMode.ADVANCED_SETTINGS:
@@ -103,6 +107,12 @@ const App: React.FC = () => {
           onClick={() => setView(ViewMode.IMAGE_LAB)}
           icon={<ImageIcon size={20} className="text-pink-400" />}
           label="Image Lab"
+        />
+        <NavItem
+          active={view === ViewMode.LIBRARY}
+          onClick={() => setView(ViewMode.LIBRARY)}
+          icon={<LibraryBig size={20} className="text-emerald-400" />}
+          label="Pattern Library"
         />
         <NavItem
           active={view === ViewMode.ADVANCED_SETTINGS}

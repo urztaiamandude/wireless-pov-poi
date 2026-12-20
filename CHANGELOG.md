@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Starter Bank A: 12 procedural image patterns (180 columns × 32 LEDs, slots A1–A12) defined in `scripts/generate_starter_bank.py` (PNGs generated into `pattern_images/starter_bank/`, not checked in) and mirrored in the web UI Pattern Library (`firmware/esp32_firmware/webui/starterBank.ts`, `components/StarterBank.tsx`), with family tabs, a leash-geometry spin preview with simulated gyro/idle, upload via `POST /api/image`, and special slots for Fire (firmware pattern 4), Blackout, and Shuffle. Live Stream stays disabled in Pattern Library because that slot is not wired yet; live frames already exist via `POST /api/live`, Teensy mode 4, and Dashboard LiveDraw. The idle preview is a simulation only.
+
 ### Changed
 
 - Documentation corrected against the current sketches: Teensy UART is ESP32 GPIO 16/17 (not 43/44), `docs/API.md` lists only routes registered in `esp32_firmware.ino`, image slots reachable from the ESP32 are 0–127, and the pairing and BLE pages describe what the code does, including the `CC_SET_PATTERN` off-by-one. The [1.0.0] specification block later in this file is that release, not the current sketch.

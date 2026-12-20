@@ -54,6 +54,7 @@ Current issue tracker aligned to the present repository structure.
 - 2026-12-17: FIX — Those counters are in the same Preferences blob as the paired peers (version 4), so one write cannot save the peer list and drop the counter. ADR-022.
 - 2026-12-17: FIX — Dropping the last peer keeps that MAC's receive counter. A missed unpair can restore the old group key on the next pair. ADR-022.
 - 2026-12-18: FEATURE — Teensy builds can select SK9822 (`pio run -e teensy41_sk9822`, or `teensy41_sk9822_carrier` on the carrier). APA102 stays the default. `MAX_BRIGHTNESS` stays 199. ADR-023.
+- 2026-12-20: FIX-016 — Pattern Library review fixes: inspiration credits, matching family tab and selection, Fire preview reset, Shuffle tab sync, square spin canvas on resize, and accurate Live Stream wording. BUG-016.
 
 ---
 
