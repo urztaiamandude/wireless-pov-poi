@@ -23,7 +23,7 @@ There is no authentication. Any client that can reach the device can call every 
 
 ## Responses
 
-Command handlers that accept a request answer **HTTP 200** with `"status": "ok"`. That means the ESP32 parsed the body and, where the route says so, wrote a UART or ESP-NOW frame. It does not mean the Teensy applied the command, that an SD file changed, or that a peer received it. Several routes return `ok` even when the operation was a no-op (legacy sync execute, sync push, SD delete and load with no card check).
+Command handlers that talk to the Teensy wait for the UART ack (`0xAA`) or the matching framed reply before they answer **HTTP 200** with `"status": "ok"`. That means the Teensy accepted the frame. It does not mean an SD file changed, or that a peer received an ESP-NOW copy. A missing ack is **504** `{"error":"Teensy did not acknowledge the command"}`. A busy UART writer is **503**. `POST /api/live` is the exception: UART `0x05` has no ack, so that route returns after the write. Several routes still return `ok` even when the operation was a no-op (legacy sync execute, sync push).
 
 Validation failures use **400**, **413**, **500**, or **503** and a body `{"error":"..."}`. They do not use `"status": "ok"`.
 
@@ -422,7 +422,7 @@ The Teensy pixel array is 400 columns by **32** rows (`IMAGE_HEIGHT`). `receiveI
 
 Pixels are RGB bytes. Only the first `displayLeds()` pixels are used (`numLeds - sacrificialLeds`, at most 32). Missing channels default to 0. A body that is present but not valid JSON still returns **200** `{"status":"ok"}` and sends a black frame. A missing body is **400** `{"error":"No data"}`.
 
-UART `0x05`. This route does not set mode 4. The Teensy shows `liveBuffer` only when the current mode is 4.
+UART `0x05`. This route does not set mode 4. The Teensy shows `liveBuffer` only when the current mode is 4. Live frames are high-rate and the Teensy does not ack `0x05`, so the handler returns after the UART write. A busy writer is **503**.
 
 ## Hardware LEDs
 
@@ -516,13 +516,13 @@ The ESP32 does not mount the card. These routes send UART commands. `sdCardPrese
 |---|---|---|---|
 | GET `/api/sd/list` | yes | `{"files":["name", ...]}` | **200** `{"error":"SD card not present","files":[]}` or `{"error":"Failed to read response","files":[]}` |
 | GET `/api/sd/info` | no UART call | `present`, `totalSpace` 0, `freeSpace` 0, `spaceAvailable` false, `note` | always **200**. Space is not read. Teensy `0x23` is not sent. |
-| POST `/api/sd/delete` | none | `{"status":"ok"}` | **400** if `filename` is missing |
-| POST `/api/sd/load` | none | `{"status":"ok","slot":N}` | **400** if `filename` is missing, or if `slot` is present and not an integer 0–127 |
+| POST `/api/sd/delete` | none | `{"status":"ok"}` | **400** if `filename` is missing. **504** if the Teensy does not ack |
+| POST `/api/sd/load` | none | `{"status":"ok","slot":N}` | **400** if `filename` is missing, or if `slot` is present and not an integer 0–127. **504** if the Teensy does not ack |
 | GET `/api/sd/pattern/list` | yes | `{"presets":["name", ...]}` | **200** with `error` and `"presets":[]` |
 | POST `/api/sd/pattern/save` | **503** if absent | `{"status":"ok"}` | **400** if `name` is missing or not `[A-Za-z0-9_-]{1,32}` |
 | POST `/api/sd/pattern/load` | **503** if absent | `{"status":"ok"}` | same name rules |
 
-Delete and load accept `{"filename":"name.pov"}`. A trailing `.pov` and any directory prefix are stripped. The stem is truncated to 32 bytes. Delete and load return `ok` after the bytes are written to the UART. They do not wait for a Teensy result.
+Delete and load accept `{"filename":"name.pov"}`. A trailing `.pov` and any directory prefix are stripped. The stem is truncated to 32 bytes. Delete and load wait for the Teensy ack. A missing ack is **504**. The ack means the Teensy handled the command, not that a later directory listing already shows the change.
 
 Load also accepts `"slot"`. An explicit slot must be an integer from **0 to 127**; any other value is **400**. When `slot` is omitted, the ESP32 uses the next user slot (**5–127**, the same counter as image upload) and advances that counter. It does not default to demo slot **0**. After the load command the ESP32 waits 100 ms and sends mode 1 for that slot.
 

@@ -53,6 +53,7 @@ Current issue tracker aligned to the present repository structure.
 - 2026-12-17: FIX — Removed-MAC receive counters are saved apart from the six paired peers, and pairing a MAC again drops it from that table. ADR-022.
 - 2026-12-17: FIX — Those counters are in the same Preferences blob as the paired peers (version 4), so one write cannot save the peer list and drop the counter. ADR-022.
 - 2026-12-17: FIX — Dropping the last peer keeps that MAC's receive counter. A missed unpair can restore the old group key on the next pair. ADR-022.
+- 2026-12-20: FIX-020 — One ESP32 UART writer, command routes wait for the Teensy ack, a dropped frame byte times out or resyncs on the next `0xFF`, and BLE forwards only the reply that belongs to the command just sent. BUG-020.
 - 2026-12-18: FEATURE — Teensy builds can select SK9822 (`pio run -e teensy41_sk9822`, or `teensy41_sk9822_carrier` on the carrier). APA102 stays the default. `MAX_BRIGHTNESS` stays 199. ADR-023.
 - 2026-12-20: FIX-017 — BLE `CC_SET_PATTERN` inserts slot 0 on an 8-byte type-first body and forwards a 9-byte slot-first body. BUG-017.
 - 2026-12-20: FIX-018 — Mode 2 index `0xFF` auto-cycles active pattern slots. BLE `CC_SET_PATTERN_ALL` uses that trigger. BUG-018.

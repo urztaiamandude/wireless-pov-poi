@@ -18,7 +18,8 @@ How the pieces talk. The bytes below are what `firmware/teensy_firmware/teensy_f
 0xFF  CMD  LEN  DATA…  0xFE
 ```
 
-- `0xFF` starts a frame. The length field sizes the frame. `0xFE` is the trailer and is accepted only after that many payload bytes. A pixel, a color channel, or any other payload byte of `0xFE` does not end the frame. The same rule is how the ESP32 reads a reply whose size it knows (`0xBE` is 8 bytes, `0xB1` is 9, `0xBF` and `0xB2` are 8, `0xB4` is its length byte plus 24).
+- `0xFF` starts a frame. The length field sizes the frame. `0xFE` is the trailer and is accepted only after that many payload bytes. A pixel, a color channel, or any other payload byte of `0xFE` does not end the frame. The same rule is how the ESP32 reads a reply whose size it knows (`0xBE` is 8 bytes, `0xB1` is 9, `0xBF` and `0xB2` are 8, `0xB4` is its length byte plus 24). There is no extra checksum byte. Existing tools keep this layout.
+- A partial frame that sits idle for 50 ms is dropped. The parser then waits for the next `0xFF`. A length that cannot fit the buffer, or a trailer that is not `0xFE` after the counted bytes, also resets the parser and hunts for `0xFF`. If that hunt finds a start marker already in the buffer, those bytes become the next frame. A dropped start byte is ignored until a later `0xFF`.
 - For every command except image upload (`0x02`), `LEN` is one byte and is the payload length. The frame is `4 + LEN` bytes, trailer included.
 - For `0x02`, the two bytes after the command are a 16-bit pixel-byte count (high byte first). That count does not include the four dimension bytes. The frame is `9 + count` bytes: start, command, two length bytes, width and height as little-endian uint16, the RGB bytes, then `0xFE`.
 
@@ -142,7 +143,11 @@ The Teensy rejects `0x16` unless the radius is 10–150 cm, the column pitch is 
 
 Column time, while tracking, is `degreesPerColumn / abs(deg/s)` seconds. Image width is not in that formula. The column index wraps at the bitmap width, so the picture tiles. LED pitch is the compile-time constant `GYRO_LED_PITCH_MM` (1000/144 mm). Auto pitch is `(pitch_mm / (radius_cm × 10)) × (180 / π)` degrees.
 
-Most commands get a short ack from the Teensy. Status, battery, and SD list replies use their own framed packets (`0xBB`, `0xBE`, `0xCC`, and others). When you add a command, follow this framing. Do not add a parallel text protocol.
+Most commands get a short ack from the Teensy: `0xFF 0xAA CMD 0xFE`. A rejected battery or spin set is `0xFF 0xAB CMD 0xFE`. Status, battery, and SD list replies use their own framed packets (`0xBB`, `0xBE`, `0xCC`, and others). Live frames (`0x05`) have no ack.
+
+The ESP32 owns `Serial2` through one mutex-guarded writer (`firmware/esp32_firmware/src/teensy_uart.cpp`). HTTP handlers, BLE, ESP-NOW apply paths, and the status poll take that writer for the whole request/response exchange, so two frames cannot interleave. BLE callbacks queue a frame and the Arduino loop sends one command, then forwards the Teensy reply as `0xD0 … 0xD1` ([BLE_PROTOCOL.md](BLE_PROTOCOL.md)). That forward accepts only the ack or reject for the command just sent, or that command's data marker. A self-test keeps the writer until the finished `0xB4` report. After an ack timeout the writer waits 150 ms and discards a late matching `0xAA` or `0xAB`, so a retry cannot treat that late ack as its own success.
+
+Command routes wait for that ack, or for the matching framed reply, before they answer HTTP. A missing ack is **504**. A busy UART is **503**. `POST /api/live` is the high-rate exception: the Teensy does not ack `0x05`, so the route returns after the UART write. When you add a command, follow this framing. Do not add a parallel text protocol.
 
 ## WiFi and HTTP
 
@@ -155,7 +160,7 @@ The ESP32-S3 is AP+STA.
 | AP address | `http://192.168.4.1` |
 | mDNS | `http://povpoi-<id>.local` printed at boot. Not `povpoi.local`. |
 
-HTTP is the API both UIs use. The endpoint list in the firmware is the authority; [API.md](API.md) is the written version of every route `setupWebServer()` registers. There is no authentication, and `server.enableCORS(true)` leaves CORS open. Handlers that accept a command answer `"status": "ok"` without a Teensy confirmation. Common routes:
+HTTP is the API both UIs use. The endpoint list in the firmware is the authority; [API.md](API.md) is the written version of every route `setupWebServer()` registers. There is no authentication, and `server.enableCORS(true)` leaves CORS open. Command handlers that wait for a Teensy ack answer `"status": "ok"` only after that ack. `POST /api/live` answers after the UART write because live frames have no ack. Common routes:
 
 | Method | Path | Role |
 |---|---|---|

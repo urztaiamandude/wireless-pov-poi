@@ -38,6 +38,8 @@
 #include "ImageSlots.h"
 #include "SequenceStore.h"
 #include "SyncClock.h"
+#include "UartFrame.h"
+#include "src/teensy_uart.h"
 static_assert(180 <= MAX_BRIGHTNESS, "powersave brightness cap is under the LED budget");
 static_assert(80 <= MAX_BRIGHTNESS, "ultrasave brightness cap is under the LED budget");
 
@@ -75,8 +77,9 @@ void handleManifest();
 void handleServiceWorker();
 void handleNotFound();
 void sendFile(const char* path, const char* contentType);
-void sendTeensyCommand(uint8_t cmd, uint8_t dataLen);
-bool readTeensyResponse(uint8_t expectedMarker, uint8_t* buffer, size_t maxLen, size_t& bytesRead, unsigned long timeout = 500, int expectedPayload = -1);
+void sendTeensyAckFailure(TeensyAckResult result);
+bool teensyAckOrFail(uint8_t cmd, const uint8_t* payload, uint8_t len, uint32_t timeoutMs = 400);
+void noteCutoffFromUart();
 
 // Sync function declarations (legacy HTTP sync)
 void handleSyncStatus();
@@ -251,8 +254,9 @@ void setup() {
   delay(1000);
   Serial.println("\n\nESP32 Nebula Poi Controller Starting...");
   
-  // Initialize Teensy Serial
+  // Initialize Teensy Serial. All later writes go through g_teensyUart.
   TEENSY_SERIAL.begin(SERIAL_BAUD, SERIAL_8N1, SERIAL_RX_PIN, SERIAL_TX_PIN);
+  g_teensyUart.begin(TEENSY_SERIAL);
   
   // Initialize SPIFFS for web files
   if (!SPIFFS.begin(true)) {
@@ -270,7 +274,7 @@ void setup() {
   
   // Initialize BLE Bridge (before WiFi to avoid conflicts)
   #ifdef BLE_ENABLED
-  bleBridge = new BLEBridge(&TEENSY_SERIAL);
+  bleBridge = new BLEBridge(&g_teensyUart);
   bleBridge->setup();
   Serial.println("BLE Bridge initialized");
   #endif
@@ -2300,16 +2304,14 @@ void handleStatus() {
 
 void handleBattery() {
   // Teensy command 0x11. Reply marker 0xBE, 8 payload bytes, then 0xFE.
-  sendTeensyCommand(0x11, 0);
-  TEENSY_SERIAL.write(0xFE);
-
   uint8_t buffer[16];
   size_t bytesRead = 0;
   JsonDocument doc;
   doc["shuntOhms"] = kBatteryShuntOhms;
   doc["buckEnPin"] = kTeensyBuckEnPin;
 
-  if (readTeensyResponse(0xBE, buffer, sizeof(buffer), bytesRead, 300, 8) && bytesRead >= 8) {
+  if (g_teensyUart.commandReply(0x11, nullptr, 0, 0xBE, buffer, sizeof(buffer), bytesRead, 300, 8) && bytesRead >= 8) {
+    noteCutoffFromUart();
     const uint8_t flags = buffer[0];
     const uint16_t centiVolts = ((uint16_t)buffer[1] << 8) | buffer[2];
     const int16_t milliAmps = (int16_t)(((uint16_t)buffer[3] << 8) | buffer[4]);
@@ -2341,6 +2343,7 @@ void handleBattery() {
     doc["low"] = false;
     doc["critical"] = false;
     doc["cutoffPending"] = false;
+    noteCutoffFromUart();
     doc["cutoffLatched"] = g_packCutoffNotice;
     doc["error"] = "no battery reading";
   }
@@ -2379,9 +2382,6 @@ static void writeBatteryConfigJson(JsonDocument& doc, float warn, float critical
 }
 
 void handleGetBatteryConfig() {
-  sendTeensyCommand(0x12, 0);
-  TEENSY_SERIAL.write(0xFE);
-
   uint8_t buffer[16];
   size_t bytesRead = 0;
   JsonDocument doc;
@@ -2391,7 +2391,8 @@ void handleGetBatteryConfig() {
   bool enabled = true;
   int capacity = kBatteryCapacityMah;
   bool fromTeensy = false;
-  if (readTeensyResponse(0xB1, buffer, sizeof(buffer), bytesRead, 300, 9) && bytesRead >= 9) {
+  if (g_teensyUart.commandReply(0x12, nullptr, 0, 0xB1, buffer, sizeof(buffer), bytesRead, 300, 9) && bytesRead >= 9) {
+    noteCutoffFromUart();
     warn = (((uint16_t)buffer[0] << 8) | buffer[1]) / 100.0f;
     critical = (((uint16_t)buffer[2] << 8) | buffer[3]) / 100.0f;
     cutoff = (((uint16_t)buffer[4] << 8) | buffer[5]) / 100.0f;
@@ -2436,23 +2437,21 @@ void handleSetBatteryConfig() {
   const uint16_t criticalCenti = (uint16_t)batteryCenti(critical);
   const uint16_t cutoffCenti = (uint16_t)batteryCenti(cutoff);
   const uint16_t capacityMah = (uint16_t)(capacity + 0.5f);
-  sendTeensyCommand(0x13, 9);
-  TEENSY_SERIAL.write((uint8_t)(warnCenti >> 8));
-  TEENSY_SERIAL.write((uint8_t)(warnCenti & 0xFF));
-  TEENSY_SERIAL.write((uint8_t)(criticalCenti >> 8));
-  TEENSY_SERIAL.write((uint8_t)(criticalCenti & 0xFF));
-  TEENSY_SERIAL.write((uint8_t)(cutoffCenti >> 8));
-  TEENSY_SERIAL.write((uint8_t)(cutoffCenti & 0xFF));
-  TEENSY_SERIAL.write(enabled ? (uint8_t)1 : (uint8_t)0);
-  TEENSY_SERIAL.write((uint8_t)(capacityMah >> 8));
-  TEENSY_SERIAL.write((uint8_t)(capacityMah & 0xFF));
-  TEENSY_SERIAL.write(0xFE);
-
-  uint8_t buffer[8];
-  size_t bytesRead = 0;
-  const bool acked = readTeensyResponse(0xAA, buffer, sizeof(buffer), bytesRead, 400) && bytesRead >= 1 && buffer[0] == 0x13;
-  if (!acked) {
+  uint8_t payload[9] = {
+    (uint8_t)(warnCenti >> 8), (uint8_t)(warnCenti & 0xFF),
+    (uint8_t)(criticalCenti >> 8), (uint8_t)(criticalCenti & 0xFF),
+    (uint8_t)(cutoffCenti >> 8), (uint8_t)(cutoffCenti & 0xFF),
+    enabled ? (uint8_t)1 : (uint8_t)0,
+    (uint8_t)(capacityMah >> 8), (uint8_t)(capacityMah & 0xFF)
+  };
+  const TeensyAckResult ack = g_teensyUart.commandAck(0x13, payload, 9, 400);
+  noteCutoffFromUart();
+  if (ack == kTeensyAckRejected) {
     server.send(400, "application/json", "{\"error\":\"Teensy rejected the pack limits\"}");
+    return;
+  }
+  if (ack != kTeensyAckOk) {
+    sendTeensyAckFailure(ack);
     return;
   }
   JsonDocument reply;
@@ -2490,13 +2489,11 @@ static void writeSpinJson(JsonDocument& doc, uint8_t flags, uint8_t axis, int de
 
 void handleSpin() {
   // Teensy command 0x14. Reply marker 0xBF, 8 payload bytes, then 0xFE.
-  sendTeensyCommand(0x14, 0);
-  TEENSY_SERIAL.write(0xFE);
-
   uint8_t buffer[16];
   size_t bytesRead = 0;
   JsonDocument doc;
-  if (readTeensyResponse(0xBF, buffer, sizeof(buffer), bytesRead, 300, 8) && bytesRead >= 8) {
+  if (g_teensyUart.commandReply(0x14, nullptr, 0, 0xBF, buffer, sizeof(buffer), bytesRead, 300, 8) && bytesRead >= 8) {
+    noteCutoffFromUart();
     const uint8_t flags = buffer[0];
     const uint8_t axis = buffer[1];
     const int16_t dps = (int16_t)(((uint16_t)buffer[2] << 8) | buffer[3]);
@@ -2529,9 +2526,6 @@ static void writeSpinConfigJson(JsonDocument& doc, bool enabled, bool autoPitch,
 }
 
 void handleGetSpinConfig() {
-  sendTeensyCommand(0x15, 0);
-  TEENSY_SERIAL.write(0xFE);
-
   uint8_t buffer[16];
   size_t bytesRead = 0;
   JsonDocument doc;
@@ -2542,7 +2536,8 @@ void handleGetSpinConfig() {
   int minRate = kSpinMinRateDps;
   uint8_t axis = kSpinAxisIndex;
   bool fromTeensy = false;
-  if (readTeensyResponse(0xB2, buffer, sizeof(buffer), bytesRead, 300, 8) && bytesRead >= 8) {
+  if (g_teensyUart.commandReply(0x15, nullptr, 0, 0xB2, buffer, sizeof(buffer), bytesRead, 300, 8) && bytesRead >= 8) {
+    noteCutoffFromUart();
     enabled = buffer[0] != 0;
     autoPitch = buffer[1] != 0;
     radius = buffer[2];
@@ -2582,21 +2577,23 @@ void handleSetSpinConfig() {
   }
   const int effective = autoPitch ? columnCentidegForRadius(radius) : centi;
 
-  sendTeensyCommand(0x16, 7);
-  TEENSY_SERIAL.write(enabled ? (uint8_t)1 : (uint8_t)0);
-  TEENSY_SERIAL.write(autoPitch ? (uint8_t)1 : (uint8_t)0);
-  TEENSY_SERIAL.write((uint8_t)radius);
-  TEENSY_SERIAL.write((uint8_t)((centi >> 8) & 0xFF));
-  TEENSY_SERIAL.write((uint8_t)(centi & 0xFF));
-  TEENSY_SERIAL.write((uint8_t)((minRate >> 8) & 0xFF));
-  TEENSY_SERIAL.write((uint8_t)(minRate & 0xFF));
-  TEENSY_SERIAL.write(0xFE);
-
-  uint8_t buffer[8];
-  size_t bytesRead = 0;
-  const bool acked = readTeensyResponse(0xAA, buffer, sizeof(buffer), bytesRead, 400) && bytesRead >= 1 && buffer[0] == 0x16;
-  if (!acked) {
+  uint8_t payload[7] = {
+    enabled ? (uint8_t)1 : (uint8_t)0,
+    autoPitch ? (uint8_t)1 : (uint8_t)0,
+    (uint8_t)radius,
+    (uint8_t)((centi >> 8) & 0xFF),
+    (uint8_t)(centi & 0xFF),
+    (uint8_t)((minRate >> 8) & 0xFF),
+    (uint8_t)(minRate & 0xFF)
+  };
+  const TeensyAckResult ack = g_teensyUart.commandAck(0x16, payload, 7, 400);
+  noteCutoffFromUart();
+  if (ack == kTeensyAckRejected) {
     server.send(400, "application/json", "{\"error\":\"Teensy rejected the spin settings\"}");
+    return;
+  }
+  if (ack != kTeensyAckOk) {
+    sendTeensyAckFailure(ack);
     return;
   }
   JsonDocument reply;
@@ -2622,11 +2619,8 @@ void handleSetMode() {
       state.currentIndex = doc["index"].as<uint8_t>();
     }
     
-    // Send command to Teensy
-    sendTeensyCommand(0x01, 2);
-    TEENSY_SERIAL.write(state.currentMode);
-    TEENSY_SERIAL.write(state.currentIndex);
-    TEENSY_SERIAL.write(0xFE);
+    uint8_t payload[2] = {state.currentMode, state.currentIndex};
+    if (!teensyAckOrFail(0x01, payload, 2)) return;
 
     // Broadcast to paired peers via ESP-NOW (mirror mode)
     if (!_syncCommandInProgress) {
@@ -2649,10 +2643,7 @@ void handleSetBrightness() {
     }
     state.brightness = clampBrightness(doc["brightness"].as<int>());
 
-    // Send command to Teensy
-    sendTeensyCommand(0x06, 1);
-    TEENSY_SERIAL.write(state.brightness);
-    TEENSY_SERIAL.write(0xFE);
+    if (!teensyAckOrFail(0x06, &state.brightness, 1)) return;
 
     // Broadcast to paired peers via ESP-NOW (mirror mode)
     if (!_syncCommandInProgress) {
@@ -2679,10 +2670,8 @@ void handleSetFrameRate() {
 
     // Send FPS to Teensy via 2-byte protocol (Teensy clamps again)
     uint16_t fps = state.frameRate;
-    sendTeensyCommand(0x07, 2);
-    TEENSY_SERIAL.write((uint8_t)(fps >> 8));     // high byte
-    TEENSY_SERIAL.write((uint8_t)(fps & 0xFF));   // low byte
-    TEENSY_SERIAL.write(0xFE);
+    uint8_t payload[2] = {(uint8_t)(fps >> 8), (uint8_t)(fps & 0xFF)};
+    if (!teensyAckOrFail(0x07, payload, 2)) return;
 
     // Broadcast to paired peers via ESP-NOW (mirror mode)
     if (!_syncCommandInProgress) {
@@ -2739,19 +2728,15 @@ void handlePowerMode() {
       state.cachedFrameDelay = cachedFrameDelayFromFps(state.frameRate);
       // Send FPS to Teensy via 2-byte protocol
       uint16_t fps = state.frameRate;
-      sendTeensyCommand(0x07, 2);
-      TEENSY_SERIAL.write((uint8_t)(fps >> 8));     // high byte
-      TEENSY_SERIAL.write((uint8_t)(fps & 0xFF));   // low byte
-      TEENSY_SERIAL.write(0xFE);
+      uint8_t fpsPayload[2] = {(uint8_t)(fps >> 8), (uint8_t)(fps & 0xFF)};
+      if (!teensyAckOrFail(0x07, fpsPayload, 2)) return;
       if (!_syncCommandInProgress) {
         espNowSync.broadcastFrameRate(state.frameRate);
       }
 
       if (brightnessLimit < state.brightness) {
         state.brightness = brightnessLimit;
-        sendTeensyCommand(0x06, 1);
-        TEENSY_SERIAL.write(state.brightness);
-        TEENSY_SERIAL.write(0xFE);
+        if (!teensyAckOrFail(0x06, &state.brightness, 1)) return;
         if (!_syncCommandInProgress) {
           espNowSync.broadcastBrightness(state.brightness);
         }
@@ -2804,17 +2789,8 @@ void handleUploadPattern() {
     // Send pattern to Teensy (simple protocol)
     // Data format expected by Teensy:
     // [index][type][r1][g1][b1][r2][g2][b2][speed]  (9 bytes)
-    sendTeensyCommand(0x03, 9);
-    TEENSY_SERIAL.write(index);
-    TEENSY_SERIAL.write(type);
-    TEENSY_SERIAL.write(r1);
-    TEENSY_SERIAL.write(g1);
-    TEENSY_SERIAL.write(b1);
-    TEENSY_SERIAL.write(r2);
-    TEENSY_SERIAL.write(g2);
-    TEENSY_SERIAL.write(b2);
-    TEENSY_SERIAL.write(speed);
-    TEENSY_SERIAL.write(0xFE);
+    uint8_t payload[9] = {index, type, r1, g1, b1, r2, g2, b2, speed};
+    if (!teensyAckOrFail(0x03, payload, 9)) return;
 
     // Broadcast to paired peers via ESP-NOW (mirror mode)
     if (!_syncCommandInProgress) {
@@ -2920,16 +2896,16 @@ void handleUploadSequence() {
 
   // dataLen = seqIndex(1) + itemCount(1) + loop(1) + items(itemCount*3)
   uint8_t dataLen = 3 + itemCount * 3;
-  sendTeensyCommand(0x04, dataLen);
-  TEENSY_SERIAL.write(seqIndex);
-  TEENSY_SERIAL.write(itemCount);
-  TEENSY_SERIAL.write(loop ? (uint8_t)1 : (uint8_t)0);
+  uint8_t payload[3 + 10 * 3];
+  payload[0] = seqIndex;
+  payload[1] = itemCount;
+  payload[2] = loop ? (uint8_t)1 : (uint8_t)0;
   for (uint8_t i = 0; i < itemCount; i++) {
-    TEENSY_SERIAL.write(itemBytes[i]);
-    TEENSY_SERIAL.write(durHi[i]);
-    TEENSY_SERIAL.write(durLo[i]);
+    payload[3 + i * 3] = itemBytes[i];
+    payload[4 + i * 3] = durHi[i];
+    payload[5 + i * 3] = durLo[i];
   }
-  TEENSY_SERIAL.write(0xFE);
+  if (!teensyAckOrFail(0x04, payload, dataLen)) return;
 
   Serial.printf("[SEQ] Uploaded sequence %u (%u items, loop=%u) to Teensy\n",
                 seqIndex, itemCount, (unsigned)loop);
@@ -3049,32 +3025,37 @@ void handleUploadImage() {
     // Advance to next slot; wrap back to 5 (preserving demo images 0-4)
     state.nextImageSlot = nextUserImageSlot(assignedSlot);
     
+    if (!g_teensyUart.beginSession(2000)) {
+      server.send(503, "application/json", "{\"error\":\"Teensy UART is busy\"}");
+      return;
+    }
+
     // Send "set upload slot" command 0x0B to Teensy before the image
-    sendTeensyCommand(0x0B, 1);
-    TEENSY_SERIAL.write(assignedSlot);
-    TEENSY_SERIAL.write(0xFE);
-    
+    if (g_teensyUart.commandAck(0x0B, &assignedSlot, 1, 400) != kTeensyAckOk) {
+      g_teensyUart.endSession();
+      server.send(504, "application/json", "{\"error\":\"Teensy did not acknowledge the command\"}");
+      return;
+    }
+
     // Send image data to Teensy for processing.
     // 0xFF 0x02 len_hi len_lo width_lo width_hi height_lo height_hi RGB 0xFE
     // len is the RGB byte count only. The length sizes the frame, so a
     // pixel value of 0xFE is data, not the trailer.
-    TEENSY_SERIAL.write(0xFF);
-    TEENSY_SERIAL.write(0x02);
-    TEENSY_SERIAL.write((uint8_t)((pixelBytes >> 8) & 0xFF));
-    TEENSY_SERIAL.write((uint8_t)(pixelBytes & 0xFF));
-    TEENSY_SERIAL.write((uint8_t)(fitted.width & 0xFF));
-    TEENSY_SERIAL.write((uint8_t)((fitted.width >> 8) & 0xFF));
-    TEENSY_SERIAL.write((uint8_t)(fitted.height & 0xFF));
-    TEENSY_SERIAL.write((uint8_t)((fitted.height >> 8) & 0xFF));
-
+    bool imageOk = g_teensyUart.writeImageHeader((uint16_t)pixelBytes, fitted.width, fitted.height);
     static uint8_t scaledRow[kPovImageMaxWidth * 3];
-    for (uint16_t y = 0; y < fitted.height; y++) {
+    for (uint16_t y = 0; imageOk && y < fitted.height; y++) {
       scalePovImageRow(imageBuffer, imageWidth, imageHeight,
                        scaledRow, fitted.width, fitted.height, y);
-      TEENSY_SERIAL.write(scaledRow, (size_t)fitted.width * 3u);
+      imageOk = g_teensyUart.writeBytes(scaledRow, (size_t)fitted.width * 3u);
     }
-    TEENSY_SERIAL.write(0xFE);
-    
+    imageOk = imageOk && g_teensyUart.writeTrailer() &&
+              g_teensyUart.waitAck(0x02, 2000) == kTeensyAckOk;
+    if (!imageOk) {
+      g_teensyUart.endSession();
+      server.send(504, "application/json", "{\"error\":\"Teensy did not acknowledge the command\"}");
+      return;
+    }
+
     Serial.printf("Image forwarded to Teensy (slot %u)\n", assignedSlot);
     
     // Track uploaded images
@@ -3083,17 +3064,16 @@ void handleUploadImage() {
     // Set mode to image display
     state.currentMode = 1;
     state.currentIndex = assignedSlot;
-    sendTeensyCommand(0x01, 2);
-    TEENSY_SERIAL.write(state.currentMode);
-    TEENSY_SERIAL.write(state.currentIndex);
-    TEENSY_SERIAL.write(0xFE);
+    uint8_t modePayload[2] = {state.currentMode, state.currentIndex};
+    if (g_teensyUart.commandAck(0x01, modePayload, 2, 400) != kTeensyAckOk) {
+      g_teensyUart.endSession();
+      server.send(504, "application/json", "{\"error\":\"Teensy did not acknowledge the command\"}");
+      return;
+    }
     
     // Auto-save to SD card if present
     // Check SD status first (from last status check)
     if (state.sdCardPresent) {
-      // Reduced delay for serial processing
-      delay(10);
-      
       // Generate FAT-friendly base filename (8.3-compatible stem).
       // Teensy adds ".pov" itself when writing to SD.
       uint32_t timestamp = millis() % 100000;
@@ -3103,14 +3083,15 @@ void handleUploadImage() {
       
       // Teensy save protocol (0x20):
       // [filename_len][filename][img_index]
-      uint8_t totalDataLen = 1 + filenameLen + 1;
-      
-      // Save the assigned slot to SD using provided filename stem.
-      sendTeensyCommand(0x20, totalDataLen);
-      TEENSY_SERIAL.write(filenameLen);
-      TEENSY_SERIAL.write((const uint8_t*)filename, filenameLen);
-      TEENSY_SERIAL.write(assignedSlot);  // image slot index
-      TEENSY_SERIAL.write(0xFE);
+      uint8_t savePayload[1 + 16 + 1];
+      savePayload[0] = filenameLen;
+      memcpy(savePayload + 1, filename, filenameLen);
+      savePayload[1 + filenameLen] = assignedSlot;
+      if (g_teensyUart.commandAck(0x20, savePayload, (uint8_t)(2 + filenameLen), 2000) != kTeensyAckOk) {
+        g_teensyUart.endSession();
+        server.send(504, "application/json", "{\"error\":\"Teensy did not acknowledge the command\"}");
+        return;
+      }
       
       Serial.print("Auto-saving image to SD: ");
       Serial.print(filename);
@@ -3118,6 +3099,8 @@ void handleUploadImage() {
     } else {
       Serial.println("SD card not present - skipping auto-save");
     }
+    g_teensyUart.endSession();
+    noteCutoffFromUart();
     
     // Return the assigned slot so callers (e.g. sequence builder) know where to find it
     JsonDocument resp;
@@ -3157,79 +3140,17 @@ void handleLiveFrame() {
       }
     }
 
-    // Send live frame command to Teensy
-    sendTeensyCommand(0x05, ledCount * 3);  // display LEDs * 3 bytes
-    for (int i = 0; i < ledCount * 3; i++) {
-      TEENSY_SERIAL.write(rgb[i]);
+    // Live frames are high-rate. The Teensy does not ack 0x05, so this
+    // returns after the UART write instead of waiting for a reply.
+    if (!g_teensyUart.sendLive(rgb, (uint8_t)(ledCount * 3))) {
+      server.send(503, "application/json", "{\"error\":\"Teensy UART is busy\"}");
+      return;
     }
-    TEENSY_SERIAL.write(0xFE);
-    
+
     server.send(200, "application/json", "{\"status\":\"ok\"}");
   } else {
     server.send(400, "application/json", "{\"error\":\"No data\"}");
   }
-}
-
-bool readTeensyResponse(uint8_t expectedMarker, uint8_t* buffer, size_t maxLen, size_t& bytesRead, unsigned long timeout, int expectedPayload) {
-  bytesRead = 0;
-  unsigned long start = millis();
-  
-  // Wait for start marker
-  while (millis() - start < timeout) {
-    if (TEENSY_SERIAL.available() > 0) {
-      if (TEENSY_SERIAL.read() == 0xFF) {
-        unsigned long markerWait = millis();
-        while (TEENSY_SERIAL.available() == 0 && millis() - start < timeout && millis() - markerWait < 20) {
-          // The marker byte follows 0xFF in the same frame. Wait for it.
-        }
-        if (TEENSY_SERIAL.available() > 0) {
-          uint8_t marker = TEENSY_SERIAL.read();
-          if (marker != expectedMarker) {
-            // Drain the rest of this frame so a cutoff notice (0xBC) or a
-            // rejected config (0xAB) cannot shift the next reply.
-            if (marker == 0xBC) g_packCutoffNotice = true;
-            unsigned long drainStart = millis();
-            while (millis() - start < timeout && millis() - drainStart < 30) {
-              if (TEENSY_SERIAL.available() > 0 && TEENSY_SERIAL.read() == 0xFE) break;
-            }
-            continue;
-          }
-          if (marker == expectedMarker) {
-            // A counted payload may contain 0xFE (spin rate and column pitch do).
-            // Read that many bytes, then require the trailer.
-            if (expectedPayload >= 0) {
-              if ((size_t)expectedPayload >= maxLen) return false;
-              while (millis() - start < timeout && (int)bytesRead < expectedPayload) {
-                if (TEENSY_SERIAL.available() > 0) {
-                  buffer[bytesRead++] = (uint8_t)TEENSY_SERIAL.read();
-                }
-              }
-              if ((int)bytesRead < expectedPayload) return false;
-              unsigned long tailWait = millis();
-              while (millis() - start < timeout && millis() - tailWait < 20) {
-                if (TEENSY_SERIAL.available() > 0) {
-                  return TEENSY_SERIAL.read() == 0xFE;
-                }
-              }
-              return false;
-            }
-            // Read data until 0xFE
-            while (millis() - start < timeout && bytesRead < maxLen - 1) {
-              if (TEENSY_SERIAL.available() > 0) {
-                uint8_t byte = TEENSY_SERIAL.read();
-                if (byte == 0xFE) {
-                  return true;
-                }
-                buffer[bytesRead++] = byte;
-              }
-            }
-            return bytesRead > 0;
-          }
-        }
-      }
-    }
-  }
-  return false;
 }
 
 SelfTestReport g_selfTestReport;
@@ -3290,14 +3211,16 @@ static String selfTestJson(bool ran) {
 }
 
 static bool runSelfTestBlocking(uint8_t token) {
-  sendTeensyCommand(kSelfTestCommand, 1);
-  TEENSY_SERIAL.write(token);
-  TEENSY_SERIAL.write(0xFE);
+  if (!g_teensyUart.beginSession(2000)) return false;
+  if (!g_teensyUart.writeCommand(kSelfTestCommand, &token, 1)) {
+    g_teensyUart.endSession();
+    return false;
+  }
   const unsigned long start = millis();
   while (millis() - start < 8000) {
     uint8_t buffer[40];
     size_t bytesRead = 0;
-    if (!readTeensyResponse(kSelfTestMarker, buffer, sizeof(buffer), bytesRead, 400, 1 + kSelfTestPayloadBytes)) {
+    if (!g_teensyUart.readReply(kSelfTestMarker, buffer, sizeof(buffer), bytesRead, 400, 1 + kSelfTestPayloadBytes)) {
       continue;
     }
     if (bytesRead < (size_t)(1 + kSelfTestPayloadBytes) || buffer[0] != kSelfTestPayloadBytes) continue;
@@ -3305,9 +3228,13 @@ static bool runSelfTestBlocking(uint8_t token) {
     g_selfTestRan = true;
     if (!g_selfTestReport.running) {
       if (g_selfTestReport.token != token) g_selfTestReport.uart = kSelfTestFail;
+      g_teensyUart.endSession();
+      noteCutoffFromUart();
       return true;
     }
   }
+  g_teensyUart.endSession();
+  noteCutoffFromUart();
   return false;
 }
 
@@ -3360,14 +3287,11 @@ void handleSDList() {
   }
   
   // Teensy protocol: 0x21 = list SD images
-  sendTeensyCommand(0x21, 0);
-  TEENSY_SERIAL.write(0xFE);
-  
-  // readTeensyResponse has its own timeout, no need for delay
   uint8_t buffer[2048];
   size_t bytesRead = 0;
-  
-  if (readTeensyResponse(0xCC, buffer, sizeof(buffer), bytesRead, 500)) {
+
+  if (g_teensyUart.commandReply(0x21, nullptr, 0, 0xCC, buffer, sizeof(buffer), bytesRead, 500) && bytesRead > 0) {
+    noteCutoffFromUart();
     if (bytesRead > 0) {
       uint8_t count = buffer[0];
       
@@ -3438,10 +3362,10 @@ void handleSDDelete() {
 
     // Teensy protocol: 0x22 = delete SD image
     // Payload: [filename_len][filename_bytes...]
-    sendTeensyCommand(0x22, filenameLen + 1);
-    TEENSY_SERIAL.write(filenameLen);
-    TEENSY_SERIAL.write((const uint8_t*)filename.c_str(), filenameLen);
-    TEENSY_SERIAL.write(0xFE);
+    uint8_t payload[1 + MAX_SD_FILENAME_LEN];
+    payload[0] = filenameLen;
+    memcpy(payload + 1, filename.c_str(), filenameLen);
+    if (!teensyAckOrFail(0x22, payload, (uint8_t)(filenameLen + 1), 2000)) return;
 
     server.send(200, "application/json", "{\"status\":\"ok\"}");
   } else {
@@ -3492,20 +3416,17 @@ void handleSDLoad() {
 
     // Teensy protocol: 0x24 = load SD image into slot
     // Payload: [filename_len][filename_bytes...][imgIndex]
-    sendTeensyCommand(0x24, filenameLen + 2);
-    TEENSY_SERIAL.write(filenameLen);
-    TEENSY_SERIAL.write((const uint8_t*)filename.c_str(), filenameLen);
-    TEENSY_SERIAL.write(targetSlot);
-    TEENSY_SERIAL.write(0xFE);
+    uint8_t payload[2 + MAX_SD_FILENAME_LEN];
+    payload[0] = filenameLen;
+    memcpy(payload + 1, filename.c_str(), filenameLen);
+    payload[1 + filenameLen] = targetSlot;
+    if (!teensyAckOrFail(0x24, payload, (uint8_t)(filenameLen + 2), 2000)) return;
 
     // Switch to image mode after loading
-    delay(100);
     state.currentMode = 1;
     state.currentIndex = targetSlot;
-    sendTeensyCommand(0x01, 2);
-    TEENSY_SERIAL.write(state.currentMode);
-    TEENSY_SERIAL.write(state.currentIndex);
-    TEENSY_SERIAL.write(0xFE);
+    uint8_t modePayload[2] = {state.currentMode, state.currentIndex};
+    if (!teensyAckOrFail(0x01, modePayload, 2)) return;
 
     JsonDocument resp;
     resp["status"] = "ok";
@@ -3541,15 +3462,13 @@ void handleSDPatternList() {
 
   // Teensy cmd 0x30 sub-cmd 0x03: list pattern presets
   // Response marker 0xCD: [count][nameLen][name...]...0xFE
-  sendTeensyCommand(0x30, 1);
-  TEENSY_SERIAL.write((uint8_t)0x03);  // sub-cmd: list
-  TEENSY_SERIAL.write(0xFE);
-
+  const uint8_t listCmd = 0x03;
   // Buffer sized for worst-case payload: MAX_SD_FILES(100) × (1 + MAX_FILENAME_LEN(32)) + 1 count byte ≈ 3301 bytes.
   // Use 4096 to avoid truncation that would leave the 0xFE terminator in the UART RX buffer.
   uint8_t buffer[4096];
   size_t bytesRead = 0;
-  if (readTeensyResponse(0xCD, buffer, sizeof(buffer), bytesRead, 1000)) {
+  if (g_teensyUart.commandReply(0x30, &listCmd, 1, 0xCD, buffer, sizeof(buffer), bytesRead, 1000)) {
+    noteCutoffFromUart();
     JsonDocument doc;
     JsonArray presets = doc["presets"].to<JsonArray>();
     if (bytesRead > 0) {
@@ -3601,11 +3520,11 @@ void handleSDPatternSave() {
 
   uint8_t nameLen = (uint8_t)presetName.length();
   // Teensy cmd 0x30 sub-cmd 0x01: save preset
-  sendTeensyCommand(0x30, 2 + nameLen);
-  TEENSY_SERIAL.write((uint8_t)0x01);
-  TEENSY_SERIAL.write(nameLen);
-  TEENSY_SERIAL.write((const uint8_t*)presetName.c_str(), nameLen);
-  TEENSY_SERIAL.write(0xFE);
+  uint8_t payload[2 + MAX_SD_FILENAME_LEN];
+  payload[0] = 0x01;
+  payload[1] = nameLen;
+  memcpy(payload + 2, presetName.c_str(), nameLen);
+  if (!teensyAckOrFail(0x30, payload, (uint8_t)(2 + nameLen), 2000)) return;
 
   server.send(200, "application/json", "{\"status\":\"ok\"}");
 }
@@ -3636,11 +3555,11 @@ void handleSDPatternLoad() {
 
   uint8_t nameLen = (uint8_t)presetName.length();
   // Teensy cmd 0x30 sub-cmd 0x02: load preset
-  sendTeensyCommand(0x30, 2 + nameLen);
-  TEENSY_SERIAL.write((uint8_t)0x02);
-  TEENSY_SERIAL.write(nameLen);
-  TEENSY_SERIAL.write((const uint8_t*)presetName.c_str(), nameLen);
-  TEENSY_SERIAL.write(0xFE);
+  uint8_t payload[2 + MAX_SD_FILENAME_LEN];
+  payload[0] = 0x02;
+  payload[1] = nameLen;
+  memcpy(payload + 2, presetName.c_str(), nameLen);
+  if (!teensyAckOrFail(0x30, payload, (uint8_t)(2 + nameLen), 2000)) return;
 
   server.send(200, "application/json", "{\"status\":\"ok\"}");
 }
@@ -3754,10 +3673,28 @@ void sendFile(const char* path, const char* contentType) {
   }
 }
 
-void sendTeensyCommand(uint8_t cmd, uint8_t dataLen) {
-  TEENSY_SERIAL.write(0xFF);  // Start marker
-  TEENSY_SERIAL.write(cmd);
-  TEENSY_SERIAL.write(dataLen);
+void noteCutoffFromUart() {
+  if (g_teensyUart.takeCutoffNotice()) g_packCutoffNotice = true;
+}
+
+void sendTeensyAckFailure(TeensyAckResult result) {
+  if (result == kTeensyAckRejected) {
+    server.send(400, "application/json", "{\"error\":\"Teensy rejected the command\"}");
+    return;
+  }
+  if (result == kTeensyAckBusy) {
+    server.send(503, "application/json", "{\"error\":\"Teensy UART is busy\"}");
+    return;
+  }
+  server.send(504, "application/json", "{\"error\":\"Teensy did not acknowledge the command\"}");
+}
+
+bool teensyAckOrFail(uint8_t cmd, const uint8_t* payload, uint8_t len, uint32_t timeoutMs) {
+  const TeensyAckResult result = g_teensyUart.commandAck(cmd, payload, len, timeoutMs);
+  noteCutoffFromUart();
+  if (result == kTeensyAckOk) return true;
+  sendTeensyAckFailure(result);
+  return false;
 }
 
 void checkTeensyConnection() {
@@ -3765,30 +3702,21 @@ void checkTeensyConnection() {
   static unsigned long lastDisconnectLog = 0;
 
   // Request status from Teensy
-  sendTeensyCommand(0x10, 0);
-  TEENSY_SERIAL.write(0xFE);
-  
-  // Wait for response (simplified)
   // Format: 0xFF 0xBB mode index sd_present 0xFE
-  unsigned long start = millis();
-  while (millis() - start < 100) {
-    int av = TEENSY_SERIAL.available();
-    if (av >= 6) {  // 6 bytes: 0xFF 0xBB mode index sd_present 0xFE
-      uint8_t b0 = TEENSY_SERIAL.read();
-      uint8_t b1 = TEENSY_SERIAL.read();
-      if (b0 == 0xFF && b1 == 0xBB) {
-        state.currentMode = TEENSY_SERIAL.read();
-        state.currentIndex = TEENSY_SERIAL.read();
-        state.sdCardPresent = (TEENSY_SERIAL.read() != 0);
-        TEENSY_SERIAL.read();  // consume trailing 0xFE to prevent UART desync
-        state.connected = true;
-        if (!lastConnected) {
-          Serial.println("[LINK] Teensy connection established");
-        }
-        lastConnected = true;
-        return;
-      }
+  uint8_t statusPayload[8];
+  size_t statusLen = 0;
+  if (g_teensyUart.commandReply(0x10, nullptr, 0, 0xBB, statusPayload, sizeof(statusPayload), statusLen, 100, 3) &&
+      statusLen >= 3) {
+    noteCutoffFromUart();
+    state.currentMode = statusPayload[0];
+    state.currentIndex = statusPayload[1];
+    state.sdCardPresent = (statusPayload[2] != 0);
+    state.connected = true;
+    if (!lastConnected) {
+      Serial.println("[LINK] Teensy connection established");
     }
+    lastConnected = true;
+    return;
   }
   state.connected = false;
   state.sdCardPresent = false;
@@ -3855,10 +3783,9 @@ void applyModeToTeensy(uint8_t mode, uint8_t index) {
   _syncCommandInProgress = true;
   state.currentMode = mode;
   state.currentIndex = index;
-  sendTeensyCommand(0x01, 2);
-  TEENSY_SERIAL.write(mode);
-  TEENSY_SERIAL.write(index);
-  TEENSY_SERIAL.write(0xFE);
+  uint8_t payload[2] = {mode, index};
+  g_teensyUart.commandAck(0x01, payload, 2);
+  noteCutoffFromUart();
   Serial.printf("[SYNC] Applied mode=%d index=%d from peer\n", mode, index);
   _syncCommandInProgress = false;
 }
@@ -3868,25 +3795,15 @@ void applyPatternToTeensy(uint8_t idx, uint8_t type,
                           uint8_t r2, uint8_t g2, uint8_t b2,
                           uint8_t speed) {
   _syncCommandInProgress = true;
-  sendTeensyCommand(0x03, 9);
-  TEENSY_SERIAL.write(idx);
-  TEENSY_SERIAL.write(type);
-  TEENSY_SERIAL.write(r1);
-  TEENSY_SERIAL.write(g1);
-  TEENSY_SERIAL.write(b1);
-  TEENSY_SERIAL.write(r2);
-  TEENSY_SERIAL.write(g2);
-  TEENSY_SERIAL.write(b2);
-  TEENSY_SERIAL.write(speed);
-  TEENSY_SERIAL.write(0xFE);
+  uint8_t patternPayload[9] = {idx, type, r1, g1, b1, r2, g2, b2, speed};
+  g_teensyUart.commandAck(0x03, patternPayload, 9);
 
   // Also set mode to pattern display
   state.currentMode = 2;
   state.currentIndex = idx;
-  sendTeensyCommand(0x01, 2);
-  TEENSY_SERIAL.write(state.currentMode);
-  TEENSY_SERIAL.write(state.currentIndex);
-  TEENSY_SERIAL.write(0xFE);
+  uint8_t modePayload[2] = {state.currentMode, state.currentIndex};
+  g_teensyUart.commandAck(0x01, modePayload, 2);
+  noteCutoffFromUart();
 
   Serial.printf("[SYNC] Applied pattern type=%d from peer\n", type);
   _syncCommandInProgress = false;
@@ -3896,9 +3813,8 @@ void applyBrightnessToTeensy(uint8_t brightness) {
   _syncCommandInProgress = true;
   brightness = clampBrightness(brightness);
   state.brightness = brightness;
-  sendTeensyCommand(0x06, 1);
-  TEENSY_SERIAL.write(brightness);
-  TEENSY_SERIAL.write(0xFE);
+  g_teensyUart.commandAck(0x06, &brightness, 1);
+  noteCutoffFromUart();
   Serial.printf("[SYNC] Applied brightness=%d from peer\n", brightness);
   _syncCommandInProgress = false;
 }
@@ -3909,10 +3825,9 @@ void applyFrameRateToTeensy(uint16_t fps) {
   state.cachedFrameDelay = cachedFrameDelayFromFps(state.frameRate);
   fps = state.frameRate;
   // Send FPS to Teensy via 2-byte protocol
-  sendTeensyCommand(0x07, 2);
-  TEENSY_SERIAL.write((uint8_t)(fps >> 8));     // high byte
-  TEENSY_SERIAL.write((uint8_t)(fps & 0xFF));   // low byte
-  TEENSY_SERIAL.write(0xFE);
+  uint8_t payload[2] = {(uint8_t)(fps >> 8), (uint8_t)(fps & 0xFF)};
+  g_teensyUart.commandAck(0x07, payload, 2);
+  noteCutoffFromUart();
   Serial.printf("[SYNC] Applied fps=%d from peer\n", fps);
   _syncCommandInProgress = false;
 }
@@ -3922,18 +3837,20 @@ void applySyncTimeToTeensy(int32_t offsetMs) {
   // offset = received - teensyMillis, so pattern phase and auto-cycle
   // follow this clock even when the Teensy and ESP32 uptimes differ.
   // Payload 0 clears the latch. Protocol: 0xFF 0x08 4 [clock_bytes:4] 0xFE
-  int32_t payload = 0;
+  int32_t clockMs = 0;
   const bool mirrorClock = espNowSync.getSyncMode() == SYNC_MIRROR &&
       (espNowSync.sendsClock() || !espNowSync.isLeader());
   if (mirrorClock) {
-    payload = syncClockWireMs((int32_t)millis(), offsetMs);
+    clockMs = syncClockWireMs((int32_t)millis(), offsetMs);
   }
-  sendTeensyCommand(0x08, 4);
-  TEENSY_SERIAL.write((uint8_t)(payload >> 24));
-  TEENSY_SERIAL.write((uint8_t)(payload >> 16));
-  TEENSY_SERIAL.write((uint8_t)(payload >> 8));
-  TEENSY_SERIAL.write((uint8_t)(payload & 0xFF));
-  TEENSY_SERIAL.write(0xFE);
+  uint8_t payload[4] = {
+    (uint8_t)(clockMs >> 24),
+    (uint8_t)(clockMs >> 16),
+    (uint8_t)(clockMs >> 8),
+    (uint8_t)(clockMs & 0xFF)
+  };
+  g_teensyUart.commandAck(0x08, payload, 4);
+  noteCutoffFromUart();
 }
 
 // REST API endpoints for multi-poi control
@@ -4661,10 +4578,7 @@ void handleSetLEDConfig() {
 
   // Forward to Teensy (command 0x09): [numLeds:1][sacrificialLeds:1]
   uint8_t cfg[2] = { newNum, newSac };
-  sendTeensyCommand(0x09, 2);
-  TEENSY_SERIAL.write(cfg[0]);
-  TEENSY_SERIAL.write(cfg[1]);
-  TEENSY_SERIAL.write(0xFE);
+  if (!teensyAckOrFail(0x09, cfg, 2)) return;
 
   JsonDocument resp;
   resp["status"]         = "ok";

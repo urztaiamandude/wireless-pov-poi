@@ -104,7 +104,7 @@ Leash poi. The rotation center is the performer's hand, not LED 0 and not the mi
 ## Notes
 
 - Teensy is the only controller physically driving the LED strips (APA102 by default, SK9822 when that env is built).
-- The ESP32-S3 hosts WiFi, BLE, and the web UI, and forwards control data over UART.
+- The ESP32-S3 hosts WiFi, BLE, and the web UI, and forwards control data over UART. `g_teensyUart` is the only `Serial2` writer. Command routes wait for the Teensy ack. Live frames (`0x05`) do not. A partial UART frame times out after 50 ms.
 - `POST /api/pattern` clamps pattern index and type to 0–18. `POST /api/hardware/leds` rejects `numLeds` outside 2–32.
 - ESP-NOW peers, sync mode, the last show, and removed-MAC receive counters are stored in one Preferences blob, namespace `poi_sync`, version 4. A version 2 blob is ignored. A version 3 blob still loads. The lowest MAC is the show and clock leader. A new peer needs a 30 s pairing window on both poi. Removing a peer, including the last one, keeps that MAC's receive counter. Pairing it again drops that entry. Legacy `POST /api/sync/push` does not apply its body.
 - BLE `CC_SET_PATTERN` forwards a 9-byte Teensy body. An 8-byte type-first payload gets slot 0 inserted. `CC_SET_PATTERN_ALL` starts pattern auto-cycle (mode 2, index `0xFF`, 4 s per active slot). See `docs/BLE_PROTOCOL.md`.
