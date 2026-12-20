@@ -54,6 +54,7 @@
 #include <string.h>
 
 #include "sync_logic.h"
+#include "psram_buf.h"
 
 #define SYNC_MAGIC_0 0x4E  // 'N' for Nebula
 #define SYNC_MAGIC_1 0x50  // 'P' for Poi
@@ -203,8 +204,8 @@ public:
                  _autoPairEnabled(false), _timeOffset(0) {
     memset(_peers, 0, sizeof(_peers));
     memset(_retired, 0, sizeof(_retired));
-    memset(_txImage, 0, sizeof(_txImage));
-    memset(_rxImage, 0, sizeof(_rxImage));
+    _txImage = nullptr;
+    _rxImage = nullptr;
     memset(_txSeq, 0, sizeof(_txSeq));
     memset(_rxSeq, 0, sizeof(_rxSeq));
     memset(_txAcked, 0, sizeof(_txAcked));
@@ -227,7 +228,27 @@ public:
     _mux = portMUX_INITIALIZER_UNLOCKED;
   }
 
+  bool ensureImageBuffers() {
+    if (_txImage != nullptr && _rxImage != nullptr) return true;
+    if (_txImage == nullptr) {
+      _txImage = static_cast<uint8_t*>(allocPreferPsram(kSyncMaxImageBytes));
+      if (_txImage != nullptr) memset(_txImage, 0, kSyncMaxImageBytes);
+    }
+    if (_rxImage == nullptr) {
+      _rxImage = static_cast<uint8_t*>(allocPreferPsram(kSyncMaxImageBytes));
+      if (_rxImage != nullptr) memset(_rxImage, 0, kSyncMaxImageBytes);
+    }
+    if (_txImage == nullptr || _rxImage == nullptr) {
+      Serial.println("[SYNC] Image buffer allocation failed");
+      return false;
+    }
+    return true;
+  }
+
   bool begin(const char* deviceName) {
+    if (!ensureImageBuffers()) {
+      Serial.println("[SYNC] Mirror image copy is disabled until buffers allocate");
+    }
     strncpy(_localName, deviceName, sizeof(_localName) - 1);
     _localName[sizeof(_localName) - 1] = '\0';
     WiFi.macAddress(_localMac);
@@ -513,6 +534,7 @@ public:
     }
     uint32_t expect = (uint32_t)width * (uint32_t)height * 3u;
     if (rgbLen != expect || rgbLen > kSyncMaxImageBytes) return false;
+    if (!ensureImageBuffers()) return false;
     _txPhase = TX_IDLE;
     memcpy(_txImage, rgb, rgbLen);
     _txImageSlot = slot;
@@ -673,8 +695,8 @@ private:
   SyncImageCallback _onImage;
   SyncSequenceCallback _onSequence;
 
-  uint8_t _txImage[kSyncMaxImageBytes];
-  uint8_t _rxImage[kSyncMaxImageBytes];
+  uint8_t* _txImage;
+  uint8_t* _rxImage;
   uint8_t _txSeq[kSyncMaxSeqBytes];
   uint8_t _rxSeq[kSyncMaxSeqBytes];
   uint8_t _txImageSlot = 0;
@@ -1731,7 +1753,8 @@ private:
   }
 
   const uint8_t* contentBytes() const {
-    return _txKind == kSyncContentKindSequence ? _txSeq : _txImage;
+    if (_txKind == kSyncContentKindSequence) return _txSeq;
+    return _txImage;
   }
 
   uint32_t contentLen() const {
@@ -1750,6 +1773,7 @@ private:
       _txBegin.totalBytes = _txSeqLen;
       _txBegin.crc32 = syncCrc32(_txSeq, _txSeqLen);
     } else {
+      if (_txImage == nullptr) return;
       _txBegin.slot = _txImageSlot;
       _txBegin.width = _txImageWidth;
       _txBegin.height = _txImageHeight;
@@ -1771,7 +1795,7 @@ private:
 
   void startContentTx(uint8_t kind) {
     if (_syncMode != SYNC_MIRROR || !hasPairedSlot()) return;
-    if (kind == kSyncContentKindImage && !_txImageValid) return;
+    if (kind == kSyncContentKindImage && (!_txImageValid || _txImage == nullptr)) return;
     if (kind == kSyncContentKindSequence && !_txSeqValid) return;
     if (kind == kSyncContentKindImage) _txNeedImage = true;
     if (kind == kSyncContentKindSequence) _txNeedSeq = true;
@@ -1824,10 +1848,11 @@ private:
   void sendContentChunk(uint16_t index) {
     uint8_t payload[kSyncMaxPayload];
     uint8_t dataLen = syncChunkDataLen(_txBegin.totalBytes, index);
-    if (dataLen == 0) return;
+    const uint8_t* bytes = contentBytes();
+    if (dataLen == 0 || bytes == nullptr) return;
     syncPersistWriteU16(payload, _txBegin.transferId);
     syncPersistWriteU16(payload + 2, index);
-    memcpy(payload + 4, contentBytes() + syncChunkOffset(index), dataLen);
+    memcpy(payload + 4, bytes + syncChunkOffset(index), dataLen);
     sendMessage(_txMac, MSG_CONTENT_CHUNK, payload, (uint8_t)(4 + dataLen));
   }
 
@@ -1925,15 +1950,19 @@ private:
   void commitContentCache() {
     if (_txPhase != TX_IDLE) return;
     if (_imageCachePending) {
-      memcpy(_txImage, _rxImage, _rx.begin.totalBytes);
-      _txImageSlot = _rx.begin.slot;
-      _txImageWidth = _rx.begin.width;
-      _txImageHeight = _rx.begin.height;
-      _txImageLen = _rx.begin.totalBytes;
-      _txImageValid = true;
-      _imageCachePending = false;
-      if (syncReceivedContentShouldSend() && _syncMode == SYNC_MIRROR && hasPairedSlot()) {
-        _txNeedImage = true;
+      if (_txImage == nullptr || _rxImage == nullptr) {
+        _imageCachePending = false;
+      } else {
+        memcpy(_txImage, _rxImage, _rx.begin.totalBytes);
+        _txImageSlot = _rx.begin.slot;
+        _txImageWidth = _rx.begin.width;
+        _txImageHeight = _rx.begin.height;
+        _txImageLen = _rx.begin.totalBytes;
+        _txImageValid = true;
+        _imageCachePending = false;
+        if (syncReceivedContentShouldSend() && _syncMode == SYNC_MIRROR && hasPairedSlot()) {
+          _txNeedImage = true;
+        }
       }
     }
     if (_seqCachePending) {
@@ -1961,9 +1990,11 @@ private:
   void drainContentApply() {
     if (_imageReady && !_imageApplied) {
       bool applied = true;
-      if (_onImage) {
+      if (_onImage && _rxImage != nullptr) {
         applied = _onImage(_rx.begin.slot, _rx.begin.width, _rx.begin.height, _rxImage,
                            _rx.begin.totalBytes);
+      } else if (_rxImage == nullptr) {
+        applied = false;
       }
       if (applied) {
         if (_show.mode == 1 && _show.index == _rx.begin.slot && _onModeChange) {
@@ -1997,6 +2028,7 @@ private:
       sendContentAck(mac);
       return;
     }
+    if (begin.kind == kSyncContentKindImage && !ensureImageBuffers()) return;
     if (!syncContentRxStart(&_rx, begin)) return;
     memcpy(_rxMac, mac, 6);
     if (begin.kind == kSyncContentKindImage) memset(_rxImage, 0, begin.totalBytes);
@@ -2018,6 +2050,7 @@ private:
     uint8_t* dest = _rx.begin.kind == kSyncContentKindSequence ? _rxSeq : _rxImage;
     uint32_t cap = _rx.begin.kind == kSyncContentKindSequence ? kSyncMaxSeqBytes
                                                              : kSyncMaxImageBytes;
+    if (dest == nullptr) return;
     if (!syncContentRxTakeChunk(&_rx, dest, cap, transferId, chunkIndex, chunk, chunkLen)) {
       return;
     }

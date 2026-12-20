@@ -38,6 +38,7 @@
 #include "SyncClock.h"
 #include "UartFrame.h"
 #include "src/teensy_uart.h"
+#include "src/psram_buf.h"
 static_assert(180 <= MAX_BRIGHTNESS, "powersave brightness cap is under the LED budget");
 static_assert(80 <= MAX_BRIGHTNESS, "ultrasave brightness cap is under the LED budget");
 
@@ -167,6 +168,27 @@ static_assert(MAX_IMAGE_WIDTH == kPovImageMaxWidth, "upload width cap matches th
 #define MAX_IMAGE_HEIGHT 64
 #define MAX_SD_FILENAME_LEN 32  // Must match Teensy MAX_FILENAME_LEN
 
+// HTTP upload staging lives in PSRAM. These used to be static DRAM arrays
+// (76,800 + 38,400 bytes) and left too little internal heap for Wi-Fi.
+static const size_t kUploadImageBytes = (size_t)MAX_IMAGE_WIDTH * MAX_IMAGE_HEIGHT * 3;
+static const size_t kScaledImageBytes = (size_t)kPovImageMaxWidth * kPovImageHeight * 3;
+static uint8_t* g_uploadImageBuffer = nullptr;
+static uint8_t* g_scaledImageBuffer = nullptr;
+
+static bool ensureUploadBuffers() {
+  if (g_uploadImageBuffer == nullptr) {
+    g_uploadImageBuffer = static_cast<uint8_t*>(allocPreferPsram(kUploadImageBytes));
+  }
+  if (g_scaledImageBuffer == nullptr) {
+    g_scaledImageBuffer = static_cast<uint8_t*>(allocPreferPsram(kScaledImageBytes));
+  }
+  if (g_uploadImageBuffer == nullptr || g_scaledImageBuffer == nullptr) {
+    Serial.println("Image upload buffer allocation failed");
+    return false;
+  }
+  return true;
+}
+
 // Sync Configuration
 #define AUTO_SYNC_ENABLED false
 #define AUTO_SYNC_INTERVAL 30000  // 30 seconds
@@ -251,10 +273,14 @@ void setup() {
   Serial.begin(115200);
   delay(1000);
   Serial.println("\n\nESP32 Nebula Poi Controller Starting...");
+  logMemoryHeadroom("boot");
   
   // Initialize Teensy Serial. All later writes go through g_teensyUart.
   TEENSY_SERIAL.begin(SERIAL_BAUD, SERIAL_8N1, SERIAL_RX_PIN, SERIAL_TX_PIN);
   g_teensyUart.begin(TEENSY_SERIAL);
+  ensureUploadBuffers();
+  espNowSync.ensureImageBuffers();
+  logMemoryHeadroom("after staging buffers");
   
   // Initialize SPIFFS for web files
   if (!SPIFFS.begin(true)) {
@@ -275,16 +301,20 @@ void setup() {
   bleBridge = new BLEBridge(&g_teensyUart);
   bleBridge->setup();
   Serial.println("BLE Bridge initialized");
+  logMemoryHeadroom("after BLE");
   #endif
   
   // Initialize WiFi Access Point
   setupWiFi();
+  logMemoryHeadroom("after WiFi");
 
   // Initialize ESP-NOW multi-poi sync (must be after WiFi init)
   setupESPNowSync();
+  logMemoryHeadroom("after ESP-NOW");
 
   // Initialize web server
   setupWebServer();
+  logMemoryHeadroom("after web server");
 
   // Initialize mDNS
   mdnsHostname = "povpoi-" + deviceConfig.deviceId.substring(deviceConfig.deviceId.length() - 6);
@@ -315,6 +345,7 @@ void setup() {
   Serial.println("ESP32 Nebula Poi Controller Ready!");
   Serial.print("IP Address: ");
   Serial.println(WiFi.softAPIP());
+  logMemoryHeadroom("ready");
 }
 
 void loop() {
@@ -2922,17 +2953,20 @@ void handleUploadImage() {
   // Filename encodes dimensions: image_WxH.rgb
   
   HTTPUpload& upload = server.upload();
-  static uint8_t imageBuffer[MAX_IMAGE_WIDTH * MAX_IMAGE_HEIGHT * 3];  // Max image buffer
   static size_t bufferIndex = 0;
   static bool uploadRejected = false;
   static uint16_t imageWidth = 32;
   static uint16_t imageHeight = 32;
-  static const size_t MAX_UPLOAD_BYTES = (size_t)MAX_IMAGE_WIDTH * MAX_IMAGE_HEIGHT * 3;
+  static const size_t MAX_UPLOAD_BYTES = kUploadImageBytes;
   
   if (upload.status == UPLOAD_FILE_START) {
     Serial.printf("Upload Start: %s\n", upload.filename.c_str());
     bufferIndex = 0;
     uploadRejected = false;
+    if (!ensureUploadBuffers()) {
+      uploadRejected = true;
+      return;
+    }
     
     // Parse dimensions from filename (format: image_WxH.rgb)
     String fname = upload.filename;
@@ -2967,7 +3001,7 @@ void handleUploadImage() {
     Serial.printf("Parsed dimensions: %dx%d\n", imageWidth, imageHeight);
     
   } else if (upload.status == UPLOAD_FILE_WRITE) {
-    if (uploadRejected) return;
+    if (uploadRejected || g_uploadImageBuffer == nullptr) return;
     // Reject if received data would overflow buffer
     if (bufferIndex + upload.currentSize > MAX_UPLOAD_BYTES) {
       Serial.printf("Upload rejected: received data exceeds buffer (%u bytes)\n",
@@ -2976,7 +3010,7 @@ void handleUploadImage() {
       return;
     }
     
-    memcpy(imageBuffer + bufferIndex, upload.buf, upload.currentSize);
+    memcpy(g_uploadImageBuffer + bufferIndex, upload.buf, upload.currentSize);
     bufferIndex += upload.currentSize;
     
     Serial.printf("Upload Write: %d bytes (total: %u)\n", upload.currentSize, (unsigned)bufferIndex);
@@ -3039,12 +3073,12 @@ void handleUploadImage() {
     // pixel value of 0xFE is data, not the trailer.
     // Keep the scaled frame so mirror mode can copy the same bytes over ESP-NOW.
     bool imageOk = g_teensyUart.writeImageHeader((uint16_t)pixelBytes, fitted.width, fitted.height);
-    static uint8_t scaledImage[kPovImageMaxWidth * kPovImageHeight * 3];
+    if (!ensureUploadBuffers()) imageOk = false;
     for (uint16_t y = 0; imageOk && y < fitted.height; y++) {
-      scalePovImageRow(imageBuffer, imageWidth, imageHeight,
-                       scaledImage + ((uint32_t)y * fitted.width * 3u),
+      scalePovImageRow(g_uploadImageBuffer, imageWidth, imageHeight,
+                       g_scaledImageBuffer + ((uint32_t)y * fitted.width * 3u),
                        fitted.width, fitted.height, y);
-      imageOk = g_teensyUart.writeBytes(scaledImage + ((uint32_t)y * fitted.width * 3u),
+      imageOk = g_teensyUart.writeBytes(g_scaledImageBuffer + ((uint32_t)y * fitted.width * 3u),
                                         (size_t)fitted.width * 3u);
     }
     imageOk = imageOk && g_teensyUart.writeTrailer() &&
@@ -3058,7 +3092,7 @@ void handleUploadImage() {
     Serial.printf("Image forwarded to Teensy (slot %u)\n", assignedSlot);
     if (!_syncCommandInProgress) {
       espNowSync.mirrorImage(assignedSlot, fitted.width, fitted.height,
-                             scaledImage, pixelBytes);
+                             g_scaledImageBuffer, pixelBytes);
     }
     
     // Track uploaded images

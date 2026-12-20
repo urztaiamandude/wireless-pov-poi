@@ -4,6 +4,18 @@ Entries are reverse-chronological. Search this file before debugging any recurri
 
 ---
 
+### 2026-12-20 — BUG-025: Wi-Fi AP failed with ESP_ERR_NO_MEM after BLE started
+
+**Issue**: On an ESP32-S3 N16R8, firmware built from `main` (`e3bf7b2`) used 81.5% static RAM (267020 of 327680 bytes). BLE initialized, then `esp_wifi_init` returned 257 (`ESP_ERR_NO_MEM`) with `Expected to init 4 rx buffer, actual is 1`. The AP stayed at `0.0.0.0` and `POV-POI-WiFi` never appeared. The same board booted Wi-Fi AP, BLE, and ESP-NOW together at `facd33b`, before PRs #231–#234.
+
+**Root Cause**: Those PRs added static internal DRAM buffers: `handleUploadImage` `imageBuffer` (76,800 bytes) and `scaledImage` (38,400), `ESPNowSync` `_txImage` and `_rxImage` (38,400 each, inside the 78,780-byte `espNowSync` object), `g_teensyUart.frameBuf_` (4,100), and the heap `BLEBridge` UART queue and reply buffers. PlatformIO counts the static arrays in the 81.5% figure. After BLE claimed its share of the remaining internal heap, Wi-Fi could not allocate its RX buffers.
+
+**Solution**: `allocPreferPsram()` in `src/psram_buf.h` places those staging buffers in PSRAM and falls back to internal DRAM only if PSRAM is missing. Boot order stays BLE, then Wi-Fi AP+STA, then ESP-NOW. Startup logs print free internal heap, the largest internal block, and free PSRAM. Mirror chunking, CRC-32, bitmap ACK, the UART mutex, BLE notify framing, and `MAX_BRIGHTNESS` 199 are unchanged.
+
+**Prevention**: Keep image-sized ESP32 buffers out of static DRAM. After an ESP32 firmware change, check `pio run -e esp32s3` RAM use and the `[MEM]` boot lines. ADR-009 already requires PSRAM for large ESP32 buffers.
+
+---
+
 ### 2026-12-20 — BUG-024: Vite production build emitted ES modules that SPIFFS cannot serve
 
 **Issue**: `npm run build` in `firmware/esp32_firmware/webui/` wrote `dist/index.html` with `<script type="module" crossorigin src="/assets/index-*.js">` and split Capacitor `web-*.js` chunks that start with `import` / `export`. With that `dist/` present, `pio run -e esp32s3` and `python3 check_forbidden_patterns.py` failed on `[es-module-script-tag]` and `[es-module-bare-import]`.

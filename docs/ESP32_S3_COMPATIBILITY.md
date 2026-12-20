@@ -47,7 +47,7 @@ pio run -e esp32s3
 - OTA updates are not implemented. Extra flash does not, by itself, provide an update path.
 - Battery monitoring is on the Teensy I2C pins. The ESP32 only forwards it as `GET /api/battery`. It does not drive the LEDs or switch the pack.
 - Multi-poi sync is in the sketch and has not been proven on two spinning poi.
-- The ESP32 PSRAM is not used for image storage. `ps_malloc()` is not called.
+- The ESP32 keeps images on the Teensy SD card. PSRAM holds the HTTP upload buffer, the scaled strip image, the ESP-NOW mirror image cache, the UART reply frame, and the BLE UART queue so Wi-Fi AP init still has internal DRAM after BLE starts.
 
 ## Parts that are not this build
 
