@@ -1,5 +1,7 @@
+import { renderRoaringFire } from './roaringFire';
+
 /**
- * Starter Bank A: 12 patterns, 180 columns x 32 LEDs.
+ * Starter Bank A: 13 patterns, 180 columns x 32 LEDs.
  *
  * Treating each pattern as an image the performer picks and uploads is
  * inspired by Open Pixel Poi (Mitch Lustig, GPL-3.0). No Open Pixel Poi
@@ -7,7 +9,8 @@
  *
  * These formulas mirror scripts/generate_starter_bank.py exactly, so the
  * Pattern Library renders (and uploads) the same picture the generated
- * PNGs contain. Change one, change the other.
+ * PNGs contain. Change one, change the other. Roaring Fire lives in
+ * roaringFire.ts and follows the same generator.
  *
  * Orientation: patternPixel(name, column, led) takes the LED index,
  * 0 = LED 0 (bottom of the image along the strip), 31 = LED 31 (top).
@@ -24,7 +27,7 @@ export const STARTER_LEDS = 32;
 export type StarterFamily = 'generated' | 'images';
 
 export interface StarterPattern {
-  /** Bank slot label, A1-A12. */
+  /** Bank slot label, A1-A13. */
   slot: string;
   name: string;
   family: StarterFamily;
@@ -44,9 +47,17 @@ export const STARTER_BANK: StarterPattern[] = [
   { slot: 'A10', name: 'Ocean Swell', family: 'generated', blurb: 'blue swell' },
   { slot: 'A11', name: 'Sunset Bands', family: 'images', blurb: 'four bands' },
   { slot: 'A12', name: 'NEBULA Text', family: 'images', blurb: 'block letters' },
+  { slot: 'A13', name: 'Roaring Fire', family: 'generated', blurb: 'seamless roaring fire' },
 ];
 
 type Rgb = [number, number, number];
+
+let roaringFireCache: Rgb[][] | null = null;
+
+function roaringFirePixel(column: number, led: number): Rgb {
+  if (!roaringFireCache) roaringFireCache = renderRoaringFire();
+  return roaringFireCache[led][column];
+}
 
 function hsv(h: number, s = 1, v = 1): Rgb {
   h = ((h % 1) + 1) % 1;
@@ -163,6 +174,8 @@ export function patternPixel(name: string, column: number, led: number): Rgb {
       }
       return [8, 0, 20];
     }
+    case 'Roaring Fire':
+      return roaringFirePixel(c, r);
     default:
       return [0, 0, 0];
   }

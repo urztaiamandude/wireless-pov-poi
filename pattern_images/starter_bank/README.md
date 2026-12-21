@@ -1,6 +1,6 @@
 # Starter Bank A
 
-Twelve starter image patterns for the Nebula Poi, each 180 columns ×
+Thirteen starter image patterns for the Nebula Poi, each 180 columns ×
 32 LEDs. The PNGs in this directory are generated from
 [`scripts/generate_starter_bank.py`](../../scripts/generate_starter_bank.py)
 and are not checked in; the formulas in that script are the source of
@@ -32,8 +32,9 @@ copied.
 | A10 | Ocean Swell | `a10_ocean_swell.png` |
 | A11 | Sunset Bands | `a11_sunset_bands.png` |
 | A12 | NEBULA Text | `a12_nebula_text.png` |
+| A13 | Roaring Fire | `a13_roaring_fire.png` |
 
-A1–A12 are bank labels for picking patterns, not device image slots.
+A1–A13 are bank labels for picking patterns, not device image slots.
 Uploads are assigned a device slot by the ESP32 (web uploads start at
 slot 5 and wrap after 127; see `docs/API.md`).
 
@@ -43,9 +44,9 @@ slot 5 and wrap after 127; see `docs/API.md`).
 python3 scripts/generate_starter_bank.py
 ```
 
-That writes the 12 PNGs here. `--output-dir DIR` writes elsewhere, and
+That writes the 13 PNGs here. `--output-dir DIR` writes elsewhere, and
 `--check` verifies the PNGs on disk match a fresh render without
-writing anything. Requires Pillow.
+writing anything. Requires Pillow. Roaring Fire also requires NumPy.
 
 ## Upload
 
@@ -63,6 +64,10 @@ PNG row 0 (the top row) is LED 31, the top of the image along the
 strip; the bottom row is LED 0. That matches `POST /api/image`, which
 takes raw RGB top row first and flips once on the ESP32 so the top row
 lands on LED 31. Do not flip the PNGs before uploading.
+
+Roaring Fire uses that same orientation: `y = 0` is the outer flame
+tip on LED 31, and `y = 1` is the handle base on LED 0. The 180
+columns tile, so the flame continues across the wrap.
 
 Columns wrap at 180, so a pattern tiles around the spin circle at the
 fixed angular pitch (about 0.66° per column at the default 60 cm spin

@@ -8,6 +8,8 @@ The sync change that saves pairing and rebroadcasts the show uses two of those i
 
 The Pattern Library and starter Bank A work in `firmware/esp32_firmware/webui/components/StarterBank.tsx`, `firmware/esp32_firmware/webui/starterBank.ts`, and `scripts/generate_starter_bank.py` draws inspiration from WLED, Open Pixel Poi, and SmartPoi. Those files name the authors. No source from those projects is copied.
 
+Roaring Fire in `firmware/esp32_firmware/webui/roaringFire.ts` reproduces NumPy's `default_rng` stream (SeedSequence and PCG64) so the Pattern Library matches `scripts/generate_starter_bank.py`. NumPy is BSD-3-Clause, NumPy Developers. https://github.com/numpy/numpy
+
 The other projects are listed because the gap analysis draws on them. The sync change does not take code or behavior from them.
 
 ## Adafruit Supernova POV Pixel Poi V2

@@ -63,6 +63,7 @@ Current issue tracker aligned to the present repository structure.
 - 2026-12-20: FIX — A received mirror copy is cached and not sent back. Begin retries cover the UART hold. A mirrored sequence is checked before the UART write. BUG-023.
 - 2026-12-20: FIX-024 — Vite production build emits one classic deferred script for SPIFFS and Capacitor. BUG-024.
 - 2026-12-20: FIX-025 — Move ESP32 image, sync, UART, and BLE staging buffers into PSRAM so Wi-Fi AP init has internal DRAM after BLE starts. BUG-025.
+- 2026-12-21: FEATURE — Starter Bank A adds A13 Roaring Fire, a seamless 180×32 fire tile with outer tips on LED 31.
 
 ---
 

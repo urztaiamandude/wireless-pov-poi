@@ -11,7 +11,7 @@ import {
 } from '../starterBank';
 
 /**
- * Pattern Library: starter Bank A (12 image patterns, 180x32) plus the
+ * Pattern Library: starter Bank A (13 image patterns, 180x32) plus the
  * special slots, using only the existing REST API.
  *
  * Design inspiration only; no source from these projects is copied:
@@ -221,7 +221,7 @@ const StarterBank: React.FC = () => {
       <header>
         <h2 className="text-2xl font-bold text-white">Pattern Library</h2>
         <p className="text-sm text-slate-400 mt-1">
-          Starter Bank A: 12 image patterns, {STARTER_COLUMNS} columns × {STARTER_LEDS} LEDs.
+          Starter Bank A: 13 image patterns, {STARTER_COLUMNS} columns × {STARTER_LEDS} LEDs.
           Pick one, preview the spin, then upload it to the poi. Patterns are rendered
           procedurally here and by <code className="text-slate-300">scripts/generate_starter_bank.py</code>.
         </p>
