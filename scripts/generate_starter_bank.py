@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the Nebula Poi starter pattern bank (Bank A, 12 patterns).
+"""Generate the Nebula Poi starter pattern bank (Bank A, 13 patterns).
 
 Each pattern is a 180-column x 32-LED image. The patterns are defined by
 the formulas in this file, so the PNGs are reproducible from text source
@@ -30,7 +30,7 @@ Default output: pattern_images/starter_bank/a01_nebula_spiral.png, ...
 ``--check`` writes nothing and exits non-zero if any expected PNG is
 missing or differs from a fresh render.
 
-Requires: Pillow (pip install Pillow)
+Requires: Pillow (pip install Pillow). Roaring Fire also needs NumPy.
 """
 
 from __future__ import annotations
@@ -48,10 +48,17 @@ except ImportError:
           file=sys.stderr)
     sys.exit(1)
 
+try:
+    import numpy as np
+except ImportError:
+    print("Error: NumPy is required.  Install with:  pip install numpy",
+          file=sys.stderr)
+    sys.exit(1)
+
 COLUMNS = 180
 LEDS = 32
 
-# Bank A slots A1-A12, in order. Filenames are derived from the names.
+# Bank A slots A1-A13, in order. Filenames are derived from the names.
 PATTERN_NAMES = [
     "Nebula Spiral",
     "Aurora Curtain",
@@ -65,7 +72,10 @@ PATTERN_NAMES = [
     "Ocean Swell",
     "Sunset Bands",
     "NEBULA Text",
+    "Roaring Fire",
 ]
+
+ROARING_FIRE_SEED = 312
 
 Rgb = tuple[int, int, int]
 
@@ -107,6 +117,125 @@ def _star_brightness(column: int, row: int) -> float:
     if h % 1000 >= 45:
         return 0.0
     return 0.35 + 0.65 * ((h // 1000) % 1000) / 999.0
+
+
+def _periodic_fbm(
+    X: np.ndarray,
+    Y: np.ndarray,
+    rng: np.random.Generator,
+    base_fx: int = 10,
+    octaves: int = 5,
+    lacunarity: float = 2.0,
+    gain: float = 0.55,
+    shear_range: float = 2.0,
+    ridged: bool = False,
+) -> np.ndarray:
+    """Seamless horizontal fBm. ``X`` is radians in ``[0, 2*pi)``.
+
+    Horizontal frequencies stay integers so the field tiles when the
+    column index wraps. Non-ridged octaves are mapped to ``[0, 1]`` so
+    a later ``fbm - 0.5`` is a signed domain warp. Ridged octaves use
+    ``(1 - abs(layer)) ** 2`` on the raw ``[-1, 1]`` layer.
+    """
+    value = np.zeros_like(X, dtype=np.float64)
+    amp = 1.0
+    amp_sum = 0.0
+    fx = int(base_fx)
+    for octave in range(octaves):
+        layer = np.zeros_like(X, dtype=np.float64)
+        jitter = max(1, fx // 4)
+        for _ in range(4):
+            f_offset = int(rng.integers(-jitter, jitter + 1))
+            f_actual = max(1, fx + f_offset)
+            px = float(rng.uniform(0.0, 2.0 * np.pi))
+            py = float(rng.uniform(0.0, 2.0 * np.pi))
+            shear = float(rng.uniform(-shear_range, shear_range))
+            fy = 2.5 * (lacunarity ** octave)
+            layer += np.sin(f_actual * X + shear * Y + px) * np.cos(fy * Y + py)
+        layer /= 4.0
+        if ridged:
+            layer = (1.0 - np.abs(layer)) ** 2
+        else:
+            layer = (layer + 1.0) * 0.5
+        value += amp * layer
+        amp_sum += amp
+        amp *= gain
+        fx = int(fx * lacunarity)
+    return value / amp_sum
+
+
+def _render_roaring_fire_rgb() -> np.ndarray:
+    """180x32 Roaring Fire, numpy row 0 = outer tip (LED 31).
+
+    ``y = 0`` is the outer flame tip and ``y = 1`` is the handle base.
+    Bank A stores LED 0 at the bottom of the strip (handle / inner) and
+    LED 31 at the top (outer), so this grid is already top-row-first.
+    """
+    x = np.linspace(0.0, 2.0 * np.pi, COLUMNS, endpoint=False)
+    y = np.linspace(0.0, 1.0, LEDS)
+    grid_x, grid_y = np.meshgrid(x, y)
+    rng = np.random.default_rng(ROARING_FIRE_SEED)
+    warp_1 = (
+        _periodic_fbm(grid_x, grid_y, rng, base_fx=6, octaves=3, shear_range=2.5)
+        - 0.5
+    ) * 0.6 * (1.0 - grid_y)
+    warp_2 = (
+        _periodic_fbm(
+            grid_x + warp_1, grid_y, rng, base_fx=12, octaves=3, shear_range=4.0
+        )
+        - 0.5
+    ) * 0.3 * (1.0 - grid_y)
+    warped_x = grid_x + warp_1 + warp_2
+    n_main = _periodic_fbm(
+        warped_x,
+        grid_y,
+        rng,
+        base_fx=11,
+        octaves=5,
+        gain=0.6,
+        shear_range=4.5,
+        ridged=True,
+    )
+    heat = (
+        (n_main * 1.35)
+        - ((1.0 - grid_y) ** 0.95) * 0.95
+        + (grid_y ** 2.2) * 0.65
+    )
+    heat = np.power(np.clip(heat, 0.0, 1.0), 1.15)
+
+    spark_rng = np.random.default_rng(ROARING_FIRE_SEED + 55)
+    spark_rows = max(1, LEDS // 3)
+    for _ in range(22):
+        spark_x = int(spark_rng.integers(0, COLUMNS))
+        spark_y = int(spark_rng.integers(0, spark_rows))
+        heat[spark_y, spark_x] = max(
+            float(heat[spark_y, spark_x]),
+            float(spark_rng.uniform(0.65, 1.0)),
+        )
+
+    gamma = 1.85
+    red = np.clip((heat - 0.04) / 0.30, 0.0, 1.0)
+    green = np.clip((heat - 0.28) / 0.48, 0.0, 1.0)
+    blue = np.clip((heat - 0.72) / 0.28, 0.0, 1.0)
+    rgb = np.zeros((LEDS, COLUMNS, 3), dtype=np.uint8)
+    rgb[..., 0] = np.clip(red ** (gamma * 0.85) * 255.0, 0.0, 255.0).astype(np.uint8)
+    rgb[..., 1] = np.clip(green ** (gamma * 1.05) * 255.0, 0.0, 255.0).astype(np.uint8)
+    rgb[..., 2] = np.clip(blue ** (gamma * 1.15) * 255.0, 0.0, 255.0).astype(np.uint8)
+    rgb[heat < 0.05] = 0
+    return rgb
+
+
+_ROARING_FIRE_RGB: np.ndarray | None = None
+
+
+def _roaring_fire_pixel(column: int, led: int) -> Rgb:
+    """LED ``led`` (0 bottom / handle, 31 top / outer tip), column wrapped."""
+    global _ROARING_FIRE_RGB
+    if _ROARING_FIRE_RGB is None:
+        _ROARING_FIRE_RGB = _render_roaring_fire_rgb()
+    # Numpy row 0 is the outer tip, which is LED 31.
+    pixel = _ROARING_FIRE_RGB[LEDS - 1 - led, column % COLUMNS]
+    return (int(pixel[0]), int(pixel[1]), int(pixel[2]))
 
 
 _FONT = {
@@ -179,6 +308,8 @@ def pattern_pixel(name: str, column: int, row: int) -> Rgb:
             if _FONT[ch][font_row][cx] == "1":
                 return _hsv(t + 0.55)
         return (8, 0, 20)
+    if name == "Roaring Fire":
+        return _roaring_fire_pixel(c, r)
     raise ValueError(f"unknown starter pattern: {name!r}")
 
 
@@ -206,7 +337,7 @@ def _png_bytes(img: Image.Image) -> bytes:
 
 
 def generate(output_dir: str) -> list[str]:
-    """Write all 12 PNGs to ``output_dir``; return the paths written."""
+    """Write all Bank A PNGs to ``output_dir``; return the paths written."""
     os.makedirs(output_dir, exist_ok=True)
     written = []
     for i, name in enumerate(PATTERN_NAMES):
