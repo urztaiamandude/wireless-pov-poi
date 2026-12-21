@@ -43,8 +43,8 @@ Smooth rotation and consistent frame timing are required so the columns align in
 
 | Image Row | LED Index | Physical Location |
 |-----------|-----------|-------------------|
-| 0 | 0 | Bottom display LED |
-| 31 | 31 | Top display LED |
+| 0 | 0 | Bottom display LED. Handle-side end of the strip. Fire ignites here. |
+| 31 | 31 | Top display LED. Free tip. Fire drifts toward this end. |
 
 ## Test Pattern Verification Instructions
 Use simple patterns to confirm orientation before loading complex images:

@@ -399,3 +399,18 @@ The axis, bus, filter, minimum rate, and fixed-timing fallback below still stand
 **Consequences**: A mirror upload can take on the order of 167 chunks plus ACKs. The ESP32 keeps the last image in RAM for a peer that comes back; a reboot clears that cache. Only the leader catch-up sends that cache. Content ACKs are applied on `loop()`, and the receive buffer stays held until the UART write finishes. Begin retries cover that hold. A received copy is cached and not sent back. A mirrored sequence uses the same slot, count, and index checks as the HTTP upload. A mirrored slot stays inside 0–127. Live frames and SD loads are still local. Two real poi have not been tried. See [POI_PAIRING.md](../POI_PAIRING.md). BUG-022. BUG-023.
 
 ---
+
+### ADR-027: Pattern 4 fire follows gyro spin and the MAX9814
+
+**Date**: 2026-12-21
+**Status**: Active
+
+**Context**: Pattern 4 was a Fire2012-style step on every display refresh. Frame rate can go to 1000 FPS, which blurs a 32-LED flame. The GY-521 already reports spin rate, and the optional MAX9814 on A0 already feeds patterns 11–15. There is no phone-side audio UART. LED 0 is the bottom of the picture and the handle-side end of the strip. `MAX_BRIGHTNESS` stays 199.
+
+**Decision**: Keep pattern 4 as Fire. Step the heat about every 16 ms, independent of the display gate, and render the current heat on every refresh. After a stall, take one step and stamp `now`; do not replay missed intervals. Heat ignites at `g_displayLedStart` and drifts toward the tip. A fresh gyro sample maps absolute rate to 0–255, saturating at 720 deg/s: faster spin lowers cooling and raises sparking. MAX9814 energy and latched beats do the same. Cooling, sparking, and heat use saturating 8-bit math. Pattern `speed` stays the base sparking. A missing gyro or a quiet mic leaves that base fire. No new UART command and no new web UI control.
+
+**Alternatives**: Add pattern ids for gyro fire and audio fire. Rejected: slots stop at 18, and Fire is already pattern 4. Step fire on every display refresh. Rejected: 500–1000 Hz blurs the flame. Drive audio from a new ESP32 UART stream. Rejected for this change: the repo's audio path is the Teensy MAX9814. Add React controls for fire gain. Rejected while the web UI hold is in effect.
+
+**Consequences**: `POST /api/pattern` speed still sets Fire. Gyro and mic modulate on the Teensy. APA102 and SK9822 builds share the same heat step. Host tests cover the bounds, the step gate, handle-to-tip drift, and the quiet-mic fallback. See [CREDITS.md](../../CREDITS.md) for Mark Kriegsman / Fire2012.
+
+---

@@ -81,6 +81,14 @@ The gap analysis uses it for audio analysis, presets, deep sleep, the battery us
 
 `firmware/teensy_firmware/LedChipset.h` names the controller and the clock. The APA102 `addLeds` call still omits an explicit rate. The SK9822 call passes 12 MHz so a later library default cannot move it.
 
+## Mark Kriegsman / FastLED Fire2012
+
+- Example: Fire2012 in FastLED, https://github.com/FastLED/FastLED
+- Author: Mark Kriegsman. FastLED itself is maintained as Daniel Garcia's library (see FastLED above).
+- License: MIT, same as FastLED.
+
+Pattern 4 is adapted from that Fire2012 heat simulation: cool each cell, drift heat along the strip, and spark at the base. `firmware/teensy_firmware/FireSim.h` names Kriegsman. Gyro and MAX9814 modulation, the 16 ms step gate, and the handle-to-tip orientation are this project's. No FastLED source is copied.
+
 ## Paul Stoffregen
 
 - https://www.pjrc.com/why-apa102-leds-have-trouble-at-24-mhz/

@@ -64,6 +64,7 @@ Current issue tracker aligned to the present repository structure.
 - 2026-12-20: FIX-024 — Vite production build emits one classic deferred script for SPIFFS and Capacitor. BUG-024.
 - 2026-12-20: FIX-025 — Move ESP32 image, sync, UART, and BLE staging buffers into PSRAM so Wi-Fi AP init has internal DRAM after BLE starts. BUG-025.
 - 2026-12-21: FEATURE — Starter Bank A adds A13 Roaring Fire, a seamless 180×32 fire tile with outer tips on LED 31.
+- 2026-12-21: FEATURE — Pattern 4 fire steps at 16 ms, stretches toward the tip as gyro spin rises, and flares with MAX9814 energy and beats. ADR-027.
 
 ---
 
