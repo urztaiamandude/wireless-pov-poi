@@ -87,7 +87,7 @@ const PATTERNS: PatternDef[] = [
   { id: 1,  label: 'Wave',          group: 'basic',    description: 'Sine-wave brightness modulation on a single color. LEDs pulse in a smooth traveling wave pattern.' },
   { id: 2,  label: 'Gradient',      group: 'basic',    description: 'Scrolling blend between two colors. A smooth sine-based transition continuously moves across the strip.' },
   { id: 3,  label: 'Sparkle',       group: 'basic',    description: 'Random bright pixels that appear and fade to black. Speed controls how frequently new sparkles are generated.' },
-  { id: 4,  label: 'Fire',          group: 'basic',    description: 'Realistic flame simulation. Heat rises from the bottom with random ignition, cooling, and diffusion creating organic fire movement.' },
+  { id: 4,  label: 'Fire',          group: 'basic',    description: 'Fire2012 flame simulation. Heat ignites at the bottom (handle) and drifts toward the top (tip). On the poi, gyro spin and the MAX9814 mic lower cooling and raise sparking; this preview shows the base fire.' },
   { id: 5,  label: 'Comet',         group: 'basic',    description: 'A single bright head bounces end-to-end with a fading tail trailing behind it.' },
   { id: 6,  label: 'Breathing',     group: 'basic',    description: 'The entire strip uniformly pulses on and off in a smooth breathing rhythm.' },
   { id: 7,  label: 'Strobe',        group: 'basic',    description: 'Quick on/off flashes. Speed controls flash rate from slow blinks (500ms) to rapid strobe (10ms).' },

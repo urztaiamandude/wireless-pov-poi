@@ -65,6 +65,7 @@ Leash poi. The rotation center is the performer's hand, not LED 0 and not the mi
 | Image slots | Teensy array `MAX_IMAGES` 128. ESP32 upload, SD load slot, and sequence image indexes are 0–127. Web uploads use 5–127. An omitted `POST /api/sd/load` slot uses the next user slot, never demo slot 0 |
 | Sequences | RAM slots 0–4. A valid UART `0x04` writes `default.tmp`, then replaces `/poi_sequences/default.seq`. Boot reloads only an exact SEQ1 record |
 | Image orientation | Stored row 0 is the bottom of the picture (LED 0). Web RGB and POV1 files are top-first and flipped once on the way in. Teensy auto-save is column-major and already in that order. Height 32, width at most 400; a binding width cap shrinks height. `MAX_BRIGHTNESS` stays 199 |
+| Fire (pattern 4) | Fire2012 heat in `FireSim.h`. Step period 16 ms. Ignites at `g_displayLedStart` (handle / bottom) and drifts toward the tip. Gyro spin and MAX9814 energy (`AudioSense.h`, A0) lower cooling and raise sparking. Pattern `speed` is the base sparking. Missing gyro or quiet mic: base fire. `MAX_BRIGHTNESS` stays 199 |
 
 ---
 

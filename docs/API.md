@@ -51,7 +51,7 @@ Pattern ids are **0–18** (`MAX_PATTERNS` is 19):
 | 1 | Wave |
 | 2 | Gradient |
 | 3 | Sparkle |
-| 4 | Fire |
+| 4 | Fire (Fire2012; gyro spin and MAX9814 energy modulate cooling and sparking) |
 | 5 | Comet |
 | 6 | Breathing |
 | 7 | Strobe |
@@ -368,6 +368,8 @@ Defaults when a field is missing: `index` 0, `type` 0, `speed` 50, color1 red, c
 `index` and `type` above 18 are **clamped to 18**. They are not rejected. JSON that does not parse: **400** `{"error":"No data"}` (including a body that is present but invalid).
 
 Success: **200** `{"status":"ok"}`. UART `0x03`, nine bytes: `[index][type][r1][g1][b1][r2][g2][b2][speed]`. In mirror mode the leader publishes this on the show heartbeat. This route does not switch the display to pattern mode; send `POST /api/mode` with `"mode": 2` and the same index.
+
+For type 4 (Fire), `speed` is the base sparking. The Teensy then lowers cooling and raises sparking from the live GY-521 rate and from MAX9814 energy on A0. There is no extra fire field on this route. A missing gyro or a quiet mic leaves that base fire.
 
 ## POST `/api/sequence`
 

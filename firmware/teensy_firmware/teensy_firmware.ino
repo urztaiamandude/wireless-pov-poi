@@ -37,6 +37,8 @@
 #include "SequenceStore.h"
 #include "PatternAutoCycle.h"
 #include "SyncClock.h"
+#include "FireSim.h"
+#include "AudioSense.h"
 
 // Teensy 4.1 PSRAM support - declare external_psram_size if not already declared
 #ifdef ARDUINO_TEENSY41
@@ -234,6 +236,15 @@ BatteryMonitor g_battery;
 SpinSensor g_spin;
 // Column gate in microseconds, used only while g_spin.columnPeriodUs() is non-zero.
 uint32_t lastColumnUs = 0;
+
+// Pattern 4 fire. Physics steps at kFireStepPeriodMs, not at the display
+// refresh. Heat ignites at g_displayLedStart (handle / bottom) and drifts
+// toward the tip. See FireSim.h and Mark Kriegsman's Fire2012.
+uint8_t g_fireHeat[NUM_LEDS];
+FireRng g_fireRng;
+uint32_t g_fireLastStepMs = 0;
+bool g_fireStarted = false;
+AudioSense g_audio;
 
 // Multi-poi sync time offset (in milliseconds), latched from UART 0x08
 // When synced with a peer, this offset adjusts pattern timing so both poi
@@ -700,6 +711,12 @@ void setup() {
     Serial.println("GY-521 not found at 0x68; column timing stays fixed");
   }
   loadSpinConfig();
+
+  fireClearHeat(g_fireHeat, NUM_LEDS);
+  fireRngSeed(&g_fireRng, (uint32_t)micros() ^ 0xC0FFEE01u);
+  g_fireLastStepMs = 0;
+  g_fireStarted = false;
+  audioSenseInit(&g_audio);
   
   // Initialize storage
   initStorage();
@@ -783,6 +800,21 @@ void loop() {
   }
 
   servicePatternAutoCycle();
+
+  // One MAX9814 sample about every 2 ms, independent of the display gate.
+  // A missing mic stays at level 0 after the noise floor and quiet-window
+  // checks, so fire falls back to gyro and pattern speed.
+  {
+    const uint32_t nowMs = millis();
+    if (audioSenseSampleDue(nowMs, g_audio.lastSampleMs, g_audio.haveSample)) {
+      audioSensePush(&g_audio, (uint16_t)analogRead(AUDIO_PIN), nowMs);
+    }
+    const uint8_t playIndex = patternDisplayIndex();
+    const bool showingFire = currentMode == 2 && playIndex < MAX_PATTERNS &&
+                             patterns[playIndex].active &&
+                             patterns[playIndex].type == 4;
+    if (!showingFire) g_audio.beat = false;
+  }
 
   // Retro Strobe (pattern 18) needs >1500 Hz FastLED.show() rate.
   // Bypass the normal frameDelay gate and use microsecond-precision timing.
@@ -1623,26 +1655,35 @@ void displayPattern() {
       fadeToBlackBy(leds + g_displayLedStart, g_displayLeds, 20);
       break;
       
-    case 4:  // Fire - heat rises from bottom upward
+    case 4:  // Fire - heat rises from the handle (LED 0) toward the tip
       {
-        static uint8_t heat[NUM_LEDS];
+        // Fire2012 by Mark Kriegsman / FastLED. Gyro spin and MAX9814
+        // energy modulate cooling and sparking. See FireSim.h.
+        const uint32_t nowMs = millis();
+        if (fireStepDue(nowMs, g_fireLastStepMs, g_fireStarted)) {
+          const float absRate = g_spin.hasFreshSample()
+                                    ? ((g_spin.rateDegPerSec() < 0.0f)
+                                           ? -g_spin.rateDegPerSec()
+                                           : g_spin.rateDegPerSec())
+                                    : 0.0f;
+          const uint8_t spinAmount =
+              fireSpinAmount(absRate, g_spin.hasFreshSample());
+          const uint8_t audioAmount = audioSenseLevel(&g_audio, nowMs);
+          const bool beat = audioSenseConsumeBeat(&g_audio, nowMs);
+          const uint8_t cooling = fireCooling(spinAmount, audioAmount);
+          const uint8_t sparking =
+              fireSparking(pat.speed, spinAmount, audioAmount, beat);
+          fireStep(g_fireHeat, NUM_LEDS, g_displayLedStart, g_displayLeds,
+                   cooling, sparking, beat, &g_fireRng);
+          g_fireLastStepMs = nowMs;
+          g_fireStarted = true;
+        }
         const int displayEnd = g_displayLedStart + g_displayLeds;
-        // Cool down every cell in display range
+        for (int i = 0; i < g_displayLedStart; i++) {
+          leds[i] = CRGB::Black;
+        }
         for (int i = g_displayLedStart; i < displayEnd; i++) {
-          heat[i] = qsub8(heat[i], random8(0, ((55 * 10) / g_displayLeds) + 2));
-        }
-        // Heat rises - drift heat upward within display range
-        for (int i = displayEnd - 1; i >= g_displayLedStart + 2; i--) {
-          heat[i] = (heat[i - 1] + heat[i - 2] + heat[i - 2]) / 3;
-        }
-        // Random ignition at the bottom (clamped to display range)
-        if (random8() < pat.speed) {
-          int y = random8(g_displayLedStart, min(g_displayLedStart + 3, displayEnd));
-          heat[y] = qadd8(heat[y], random8(160, 255));
-        }
-        // Map heat to colors for display range only
-        for (int i = g_displayLedStart; i < displayEnd; i++) {
-          leds[i] = HeatColor(heat[i]);
+          leds[i] = HeatColor(g_fireHeat[i]);
         }
       }
       break;
