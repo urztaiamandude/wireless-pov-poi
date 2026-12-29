@@ -342,6 +342,53 @@ void testPatternNameMustFitPairedStorage() {
   TEST_ASSERT_FALSE(storeNameValid(kStoreKindPattern, "abcdefghijklmnopqrstuvwxyz123456"));
 }
 
+void testMutationWaitsUntilSyncCanRecord() {
+  TEST_ASSERT_FALSE(storeMutationMayStart(false, true, true));
+  TEST_ASSERT_FALSE(storeMutationMayStart(true, false, true));
+  TEST_ASSERT_FALSE(storeMutationMayStart(true, true, false));
+  TEST_ASSERT_TRUE(storeMutationMayStart(true, true, true));
+  TEST_ASSERT_FALSE(storeRenameMayStart(false, true, true, true, true));
+  TEST_ASSERT_FALSE(storeRenameMayStart(true, true, true, false, true));
+  TEST_ASSERT_FALSE(storeRenameMayStart(true, true, true, true, false));
+  TEST_ASSERT_TRUE(storeRenameMayStart(true, true, true, true, true));
+}
+
+void testLeaderWinsOnlyWhenRecoveryCannotUseRevision() {
+  StoreRecord leader;
+  StoreRecord follower;
+  storeRecordClear(&leader);
+  storeRecordClear(&follower);
+  leader.kind = follower.kind = kStoreKindImage;
+  strcpy(leader.name, "moon");
+  strcpy(follower.name, "moon");
+  leader.rev = follower.rev = 4;
+  leader.crc = 1;
+  follower.crc = 2;
+
+  // Equal revisions with different bytes: follower copies the leader.
+  TEST_ASSERT_EQUAL_INT(kStoreTakeRemote,
+                        storeDecideRecovery(true, follower, true, leader, false, false, true, false));
+  TEST_ASSERT_EQUAL_INT(kStorePushLocal,
+                        storeDecideRecovery(true, leader, true, follower, true, false, true, false));
+
+  // A newer follower edit still wins, including one made while the leader was offline.
+  follower.rev = 5;
+  TEST_ASSERT_EQUAL_INT(kStorePushLocal,
+                        storeDecideRecovery(true, follower, true, leader, false, true, true, false));
+  TEST_ASSERT_EQUAL_INT(kStoreTakeRemote,
+                        storeDecideRecovery(true, leader, true, follower, true, true, true, false));
+
+  // A blank or unreadable leader card does not erase the follower.
+  follower.rev = 4;
+  TEST_ASSERT_EQUAL_INT(kStoreConflict,
+                        storeDecideRecovery(true, follower, true, leader, false, true, true, true));
+  TEST_ASSERT_EQUAL_INT(kStoreConflict,
+                        storeDecideRecovery(true, follower, true, leader, false, true, false, false));
+  TEST_ASSERT_TRUE(storeCardBlank(true, 0));
+  TEST_ASSERT_FALSE(storeCardBlank(false, 0));
+  TEST_ASSERT_FALSE(storeCardBlank(true, 1));
+}
+
 void setUp() {}
 void tearDown() {}
 
@@ -364,5 +411,7 @@ int main() {
   RUN_TEST(testTombstoneClearsOnlyAfterBothApplied);
   RUN_TEST(testClearedTombstoneDoesNotResurrectAndRecreateWins);
   RUN_TEST(testRepeatedUploadDeleteBeyondTableLimit);
+  RUN_TEST(testMutationWaitsUntilSyncCanRecord);
+  RUN_TEST(testLeaderWinsOnlyWhenRecoveryCannotUseRevision);
   return UNITY_END();
 }

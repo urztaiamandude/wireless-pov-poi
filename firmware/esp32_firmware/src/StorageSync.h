@@ -85,6 +85,16 @@ inline void storeRecordClear(StoreRecord* rec) {
   if (rec) memset(rec, 0, sizeof(*rec));
 }
 
+// A local mutation may touch the card only after the manifest can record it.
+inline bool storeMutationMayStart(bool manifestReady, bool nameOk, bool recordFits) {
+  return manifestReady && nameOk && recordFits;
+}
+
+inline bool storeRenameMayStart(bool manifestReady, bool namesOk, bool fromFits,
+                                bool toFits, bool banksFit) {
+  return manifestReady && namesOk && fromFits && toFits && banksFit;
+}
+
 // Higher revision wins. A missing peer record is not a tombstone, so a
 // blank or freshly formatted card is filled rather than used to erase the
 // other card. Equal revisions with different content stay a conflict.
@@ -105,6 +115,38 @@ inline StoreAction storeDecide(bool localHas, const StoreRecord& local,
   if (local.rev > remote.rev) return kStorePushLocal;
   // Same revision, different bytes or a delete against a file.
   return kStoreConflict;
+}
+
+inline bool storeCardBlank(bool readable, uint8_t liveCount) {
+  return readable && liveCount == 0;
+}
+
+inline uint8_t storeLiveCount(const StoreRecord* recs, uint8_t count) {
+  uint8_t live = 0;
+  if (!recs) return 0;
+  for (uint8_t i = 0; i < count; i++) {
+    if (!storeRecordDeleted(recs[i])) live++;
+  }
+  return live;
+}
+
+// The pairing leader is the recovery source. A higher revision still wins,
+// including a follower edit made while the leader was offline. Equal
+// revisions with different bytes, and a recovery that cannot be settled by
+// revision, copy the leader onto the follower. A blank or unreadable leader
+// card is not used to erase the follower.
+inline StoreAction storeDecideRecovery(bool localHas, const StoreRecord& local,
+                                       bool remoteHas, const StoreRecord& remote,
+                                       bool localIsLeader, bool recovering,
+                                       bool leaderReadable, bool leaderBlank) {
+  const StoreAction action = storeDecide(localHas, local, remoteHas, remote);
+  const bool unsettled = action == kStoreConflict ||
+                         (recovering && action == kStoreNone && localHas && remoteHas &&
+                          (local.crc != remote.crc ||
+                           storeRecordDeleted(local) != storeRecordDeleted(remote)));
+  if (!unsettled) return action;
+  if (!leaderReadable || leaderBlank) return kStoreConflict;
+  return localIsLeader ? kStorePushLocal : kStoreTakeRemote;
 }
 
 inline uint32_t storeBumpRev(uint32_t rev) {

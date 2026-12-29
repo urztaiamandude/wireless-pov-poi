@@ -652,12 +652,22 @@ void handleCreateBank() {
   bank["version"] = 1;
   bank["entries"].to<JsonArray>();
   String error = normalizeBank(bank);
+  if (!_syncCommandInProgress && !storagePrepareLocalChange(kStoreKindBanks, "banks")) {
+    banks.remove(banks.size() - 1);
+    server.send(500, "application/json", "{\"error\":\"could not record bank sync\"}");
+    return;
+  }
   if (error.length() > 0 || !saveBanks()) {
     banks.remove(banks.size() - 1);
     server.send(500, "application/json", "{\"error\":\"could not save bank\"}");
     return;
   }
-  if (!_syncCommandInProgress) storageAfterLocalChange(kStoreKindBanks, "banks", false);
+  if (!_syncCommandInProgress && !storageAfterLocalChange(kStoreKindBanks, "banks", false)) {
+    banks.remove(banks.size() - 1);
+    saveBanks();
+    server.send(500, "application/json", "{\"error\":\"could not record bank sync\"}");
+    return;
+  }
   JsonDocument doc;
   doc["status"] = "ok";
   doc["bank"] = bank;
@@ -695,6 +705,10 @@ void handleSaveBank() {
   const int version = (existing["version"] | 1) + 1;
   JsonDocument previous;
   previous.set(g_banksDoc);
+  if (!_syncCommandInProgress && !storagePrepareLocalChange(kStoreKindBanks, "banks")) {
+    server.send(500, "application/json", "{\"error\":\"could not record bank sync\"}");
+    return;
+  }
   existing.set(copy.as<JsonObject>());
   existing["id"] = id;
   existing["version"] = version;
@@ -703,7 +717,12 @@ void handleSaveBank() {
     server.send(500, "application/json", "{\"error\":\"could not save bank\"}");
     return;
   }
-  if (!_syncCommandInProgress) storageAfterLocalChange(kStoreKindBanks, "banks", false);
+  if (!_syncCommandInProgress && !storageAfterLocalChange(kStoreKindBanks, "banks", false)) {
+    g_banksDoc.set(previous);
+    saveBanks();
+    server.send(500, "application/json", "{\"error\":\"could not record bank sync\"}");
+    return;
+  }
   JsonDocument doc;
   doc["status"] = "ok";
   doc["bank"] = existing;
@@ -727,13 +746,22 @@ void handleDeleteBank() {
       const bool wasPlaying = g_bankPlayback.active && g_bankPlayback.bankId == id;
       JsonDocument previous;
       previous.set(g_banksDoc);
+      if (!_syncCommandInProgress && !storagePrepareLocalChange(kStoreKindBanks, "banks")) {
+        server.send(500, "application/json", "{\"error\":\"could not record bank sync\"}");
+        return;
+      }
       banks.remove(i);
       if (!saveBanks()) {
         g_banksDoc.set(previous);
         server.send(500, "application/json", "{\"error\":\"could not save banks\"}");
         return;
       }
-      if (!_syncCommandInProgress) storageAfterLocalChange(kStoreKindBanks, "banks", false);
+      if (!_syncCommandInProgress && !storageAfterLocalChange(kStoreKindBanks, "banks", false)) {
+        g_banksDoc.set(previous);
+        saveBanks();
+        server.send(500, "application/json", "{\"error\":\"could not record bank sync\"}");
+        return;
+      }
       if (wasPlaying) cancelBankPlayback(true);
       sendBanksJson();
       return;
@@ -3540,8 +3568,15 @@ void handleUploadSequence() {
     payload[4 + i * 3] = durHi[i];
     payload[5 + i * 3] = durLo[i];
   }
+  if (!_syncCommandInProgress && !storagePrepareLocalChange(kStoreKindSequence, "default")) {
+    server.send(500, "application/json", "{\"error\":\"could not record sequence sync\"}");
+    return;
+  }
   if (!teensyAckOrFail(0x04, payload, dataLen)) return;
-  if (!_syncCommandInProgress) storageAfterLocalChange(kStoreKindSequence, "default", false);
+  if (!_syncCommandInProgress && !storageAfterLocalChange(kStoreKindSequence, "default", false)) {
+    server.send(500, "application/json", "{\"error\":\"could not record sequence sync\"}");
+    return;
+  }
 
   uint8_t seqPayload[3 + (kMaxSeqItems * 3)];
   seqPayload[0] = seqIndex;
@@ -3697,6 +3732,12 @@ void handleUploadImage() {
       snprintf(imageId, sizeof(imageId), "up%05lu", (unsigned long)(millis() % 100000));
     }
 
+    if (state.sdCardPresent && !_syncCommandInProgress &&
+        !storagePrepareLocalChange(kStoreKindImage, imageId)) {
+      server.send(500, "application/json", "{\"error\":\"could not record image sync\"}");
+      return;
+    }
+
     if (!g_teensyUart.beginSession(2000)) {
       server.send(503, "application/json", "{\"error\":\"Teensy UART is busy\"}");
       return;
@@ -3748,7 +3789,11 @@ void handleUploadImage() {
                                   g_scaledImageBuffer, pixelBytes, imageId, showPeer)) {
         g_storageState = kStorageFailed;
       }
-      if (state.sdCardPresent) storageAfterLocalChange(kStoreKindImage, imageId, false);
+      if (state.sdCardPresent && !storageAfterLocalChange(kStoreKindImage, imageId, false)) {
+        g_teensyUart.endSession();
+        server.send(500, "application/json", "{\"error\":\"could not record image sync\"}");
+        return;
+      }
     }
     
     // Track uploaded images
@@ -4062,8 +4107,15 @@ void handleSDDelete() {
     uint8_t payload[1 + MAX_SD_FILENAME_LEN];
     payload[0] = filenameLen;
     memcpy(payload + 1, filename.c_str(), filenameLen);
+    if (!_syncCommandInProgress && !storagePrepareLocalChange(kStoreKindImage, filename.c_str())) {
+      server.send(500, "application/json", "{\"error\":\"could not record image delete\"}");
+      return;
+    }
     if (!teensyAckOrFail(0x22, payload, (uint8_t)(filenameLen + 1), 2000)) return;
-    if (!_syncCommandInProgress) storageAfterLocalChange(kStoreKindImage, filename.c_str(), true);
+    if (!_syncCommandInProgress && !storageAfterLocalChange(kStoreKindImage, filename.c_str(), true)) {
+      server.send(500, "application/json", "{\"error\":\"could not record image delete\"}");
+      return;
+    }
 
     JsonDocument resp;
     resp["status"] = "ok";
@@ -4286,8 +4338,15 @@ void handleSDPatternSave() {
   payload[0] = 0x01;
   payload[1] = nameLen;
   memcpy(payload + 2, presetName.c_str(), nameLen);
+  if (!_syncCommandInProgress && !storagePrepareLocalChange(kStoreKindPattern, presetName.c_str())) {
+    server.send(500, "application/json", "{\"error\":\"could not record pattern sync\"}");
+    return;
+  }
   if (!teensyAckOrFail(0x30, payload, (uint8_t)(2 + nameLen), 2000)) return;
-  if (!_syncCommandInProgress) storageAfterLocalChange(kStoreKindPattern, presetName.c_str(), false);
+  if (!_syncCommandInProgress && !storageAfterLocalChange(kStoreKindPattern, presetName.c_str(), false)) {
+    server.send(500, "application/json", "{\"error\":\"could not record pattern sync\"}");
+    return;
+  }
 
   JsonDocument resp;
   resp["status"] = "ok";

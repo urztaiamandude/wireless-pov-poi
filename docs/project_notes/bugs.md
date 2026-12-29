@@ -4,6 +4,18 @@ Entries are reverse-chronological. Search this file before debugging any recurri
 
 ---
 
+### 2026-12-29 — BUG-031: Rename could change one card without a sync record
+
+**Issue**: `storageRenameLocal` renamed the image and rewrote bank references before it loaded the manifest. If that load failed, the card had already changed, the rename was not recorded, and the peer was not told. Upload, delete, bank, pattern, and sequence writes had the same order: the card changed, then sync tried to record it.
+
+**Root Cause**: The manifest check ran after the card mutation.
+
+**Solution**: Each of those paths loads the manifest and checks that the change can be recorded before the card is changed. A rename that cannot be recorded afterward is reversed. Failure recovery copies the pairing leader onto the follower when revision cannot settle the cards, unless the leader card is blank or unreadable.
+
+**Prevention**: Do not change paired storage until the manifest can record that change.
+
+---
+
 ### 2026-12-29 — BUG-030: Paired storage could wipe history or report a false match
 
 **Issue**: A failed manifest read was treated as an empty table and the next save wrote that empty table over `/poi_sync/manifest.bin`. UART `0x25` commit deleted the current file before renaming the replacement. Reconcile deleted banks without reloading RAM. A live announce marked storage synced before the file arrived. The manifest held 160 records. A failed card listing still finished the scan. A sequence or image show-copy timeout marked storage failed. A synced bank file could exceed the 24000-byte loader. A 32-character pattern name was saved locally and skipped by paired sync.

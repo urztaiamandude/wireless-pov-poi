@@ -8,7 +8,7 @@ Leash poi. The rotation center is the performer's hand, not LED 0 and not the mi
 
 ## Paired storage
 
-User SD content (images, banks, saved patterns, sequences) matches on every paired poi. Revisions and the manifest clock are in `/poi_sync/manifest.bin`. A tombstone is cleared only after both poi have applied that deletion. UART `0x25` moves those files. ADR-030.
+User SD content (images, banks, saved patterns, sequences) matches on every paired poi. Revisions and the manifest clock are in `/poi_sync/manifest.bin`. A tombstone is cleared only after both poi have applied that deletion. The pairing leader is the recovery source when revision cannot settle the cards. UART `0x25` moves those files. ADR-030.
 
 ---
 

@@ -71,6 +71,8 @@ static StoreRecord g_awaitRemote;
 static bool g_clearAwaitManifest = false;
 static unsigned long g_clearWaitSince = 0;
 static bool g_clearNeedFreshManifest = false;
+static bool g_storageRecovering = false;
+static bool g_peerManifestReadable = false;
 
 struct StoreOpMsg {
   uint8_t len;
@@ -407,16 +409,42 @@ inline void storageMarkPeerResult(bool started) {
   g_storageState = started ? kStorageQueued : kStorageFailed;
 }
 
+inline bool storagePrepareLocalChange(uint8_t kind, const char* name) {
+  const bool nameOk = name && storeNameValid(kind, name);
+  const bool manifestReady = nameOk && (g_storageLoaded || storageLoadManifest());
+  const bool replacing = manifestReady && storageFindLocal(kind, name) >= 0;
+  const bool fits = manifestReady && storeRecordFits(g_storeCount, replacing);
+  if (!storeMutationMayStart(manifestReady, nameOk, fits)) {
+    g_storageState = kStorageFailed;
+    return false;
+  }
+  return true;
+}
+
+inline bool storagePrepareRename(const char* from, const char* to) {
+  const bool namesOk = storeNameValid(kStoreKindImage, from) && storeNameValid(kStoreKindImage, to);
+  const bool manifestReady = namesOk && (g_storageLoaded || storageLoadManifest());
+  if (!manifestReady) {
+    g_storageState = kStorageFailed;
+    return false;
+  }
+  const bool fromFits = storeRecordFits(g_storeCount, storageFindLocal(kStoreKindImage, from) >= 0);
+  uint8_t need = g_storeCount;
+  if (storageFindLocal(kStoreKindImage, from) < 0) need++;
+  const bool toFits = storageFindLocal(kStoreKindImage, to) >= 0 || storeRecordFits(need, false);
+  if (storageFindLocal(kStoreKindImage, to) < 0) need++;
+  const bool banksFit = storageFindLocal(kStoreKindBanks, "banks") >= 0 || storeRecordFits(need, false);
+  if (!storeRenameMayStart(true, true, fromFits, toFits, banksFit)) {
+    g_storageState = kStorageFailed;
+    return false;
+  }
+  return true;
+}
+
 // Call after a local SD mutation. deleted writes a tombstone.
-inline void storageAfterLocalChange(uint8_t kind, const char* name, bool deleted) {
-  if (!name || !storeNameValid(kind, name)) {
-    g_storageState = kStorageFailed;
-    return;
-  }
-  if (!g_storageLoaded && !storageLoadManifest()) {
-    g_storageState = kStorageFailed;
-    return;
-  }
+// Returns false when the change could not be recorded.
+inline bool storageAfterLocalChange(uint8_t kind, const char* name, bool deleted) {
+  if (!storagePrepareLocalChange(kind, name)) return false;
   StoreRecord rec;
   storeRecordClear(&rec);
   const int idx = storageFindLocal(kind, name);
@@ -434,22 +462,22 @@ inline void storageAfterLocalChange(uint8_t kind, const char* name, bool deleted
     uint32_t crc = 0;
     if (!storageStat(kind, name, &size, &crc) || size == 0) {
       g_storageState = kStorageFailed;
-      return;
+      return false;
     }
     rec.flags = 0;
     rec.crc = crc;
   }
   if (!storageUpsert(rec) || !storageSaveManifest()) {
     g_storageState = kStorageFailed;
-    return;
+    return false;
   }
   if (deleted) g_clearNeedFreshManifest = true;
-  if (g_storageApplying) return;
+  if (g_storageApplying) return true;
 
   uint8_t mac[6];
   if (!espNowSync.pairedPeerMac(mac, true)) {
     storageMarkPeerResult(false);
-    return;
+    return true;
   }
   bool started = true;
   if (!deleted) {
@@ -465,6 +493,28 @@ inline void storageAfterLocalChange(uint8_t kind, const char* name, bool deleted
   }
   if (started && !g_pendingPush) started = storageSendAnnounce(rec);
   storageMarkPeerResult(started);
+  return true;
+}
+
+inline StoreAction storageDecideNow(bool localHas, const StoreRecord& local,
+                                    bool remoteHas, const StoreRecord& remote) {
+  const bool localIsLeader = espNowSync.isLeader();
+  bool leaderReadable = false;
+  bool leaderBlank = false;
+  if (localIsLeader) {
+    leaderReadable = g_storageLoaded;
+    leaderBlank = storeCardBlank(leaderReadable, storeLiveCount(g_storeRecs, g_storeCount));
+  } else if (g_peerManifestReady && g_peerManifestReadable) {
+    leaderReadable = true;
+    leaderBlank = storeCardBlank(true, storeLiveCount(g_peerRecs, g_peerCount));
+  } else {
+    // A live announce from the leader is enough to copy that object.
+    // An unread leader manifest is not treated as a blank card.
+    leaderReadable = remoteHas;
+    leaderBlank = false;
+  }
+  return storeDecideRecovery(localHas, local, remoteHas, remote, localIsLeader,
+                             g_storageRecovering, leaderReadable, leaderBlank);
 }
 
 inline bool storageRequest(uint8_t op, uint8_t kind, const char* name);
@@ -475,11 +525,13 @@ inline bool storageApplyRemoteFile(uint8_t kind, const char* name, const uint8_t
     uint8_t count = 0;
     uint32_t clock = 0;
     if (!storeManifestUnpack(bytes, (uint16_t)len, g_peerRecs, kStoreRecordMax, &count, &clock)) {
+      g_peerManifestReadable = false;
       return true;
     }
     g_peerCount = count;
     g_peerClock = clock;
     g_peerManifestReady = true;
+    g_peerManifestReadable = true;
     g_clearAwaitManifest = false;
     const uint32_t before = g_storeClock;
     storeAdvanceClock(&g_storeClock, clock);
@@ -556,7 +608,7 @@ inline void storageApplyAnnounce(const uint8_t* payload, uint8_t len) {
   StoreRecord local;
   storeRecordClear(&local);
   if (localHas) local = g_storeRecs[idx];
-  const StoreAction action = storeDecide(localHas, local, true, remote);
+  const StoreAction action = storageDecideNow(localHas, local, true, remote);
   if (action == kStoreConflict) {
     g_storageState = kStorageConflict;
     return;
@@ -668,19 +720,32 @@ inline void storageHandleQueuedOp(const uint8_t* payload, uint8_t len) {
     char to[32];
     memcpy(to, payload + 3 + fromLen, toLen);
     to[toLen] = '\0';
+    if (!storagePrepareRename(from, to)) {
+      g_storageState = kStorageFailed;
+      return;
+    }
     g_storageApplying = true;
     _syncCommandInProgress = true;
     const bool ok = storageRenameImage(from, to) && storageBanksRewriteImage(from, to);
     _syncCommandInProgress = false;
     if (!ok) {
+      storageRenameImage(to, from);
+      storageBanksRewriteImage(to, from);
       g_storageApplying = false;
       g_storageState = kStorageFailed;
       return;
     }
     // Record the rename locally. Do not send it back.
-    storageAfterLocalChange(kStoreKindImage, from, true);
-    storageAfterLocalChange(kStoreKindImage, to, false);
-    storageAfterLocalChange(kStoreKindBanks, "banks", false);
+    const bool recorded = storageAfterLocalChange(kStoreKindImage, from, true) &&
+                          storageAfterLocalChange(kStoreKindImage, to, false) &&
+                          storageAfterLocalChange(kStoreKindBanks, "banks", false);
+    if (!recorded) {
+      storageRenameImage(to, from);
+      storageBanksRewriteImage(to, from);
+      g_storageApplying = false;
+      g_storageState = kStorageFailed;
+      return;
+    }
     g_storageApplying = false;
     g_storageState = kStorageSynced;
   }
@@ -715,7 +780,11 @@ inline void storageReconcileStep() {
   if (!espNowSync.contentIdle()) return;
   if (g_storageNeedScan && !storageScanCard()) {
     g_storageReconcile = false;
+    g_storageRecovering = true;
     return;
+  }
+  if (g_storageState == kStorageFailed || g_storageState == kStorageConflict) {
+    g_storageRecovering = true;
   }
   if (!g_peerManifestReady) {
     storageRequest(kStoreOpRequestManifest, 0, nullptr);
@@ -768,11 +837,12 @@ inline void storageReconcileStep() {
       uint32_t crc = 0;
       if (!storageStat(kind, name, &size, &crc) || size == 0) localHas = false;
     }
-    const StoreAction action = storeDecide(localHas, local, remoteHas, remote);
+    const StoreAction action = storageDecideNow(localHas, local, remoteHas, remote);
     g_reconcileIndex++;
     if (action == kStoreNone) continue;
     if (action == kStoreConflict) {
       g_storageState = kStorageConflict;
+      g_storageRecovering = true;
       continue;
     }
     if (action == kStorePushLocal) {
@@ -820,6 +890,7 @@ inline void storageReconcileStep() {
   g_clearNeedFreshManifest = true;
   if (g_storageState != kStorageConflict && g_storageState != kStorageFailed) {
     g_storageState = kStorageSynced;
+    g_storageRecovering = false;
   }
 }
 
@@ -983,8 +1054,12 @@ inline void storageLoop() {
   if (online && !wasOnline) {
     g_storageReconcile = true;
     g_peerManifestReady = false;
+    g_peerManifestReadable = false;
     g_reconcileIndex = 0;
     g_storageNeedScan = true;
+    if (g_storageState == kStorageFailed || g_storageState == kStorageConflict) {
+      g_storageRecovering = true;
+    }
     if (g_storageState == kStorageOffline || g_storageState == kStorageSolo) {
       g_storageState = kStorageQueued;
     }
@@ -998,19 +1073,24 @@ inline void storageLoop() {
 
 inline bool storageRenameLocal(const char* from, const char* to) {
   if (!storeNameValid(kStoreKindImage, from) || !storeNameValid(kStoreKindImage, to)) return false;
+  if (!storagePrepareRename(from, to)) return false;
   if (!storageRenameImage(from, to)) return false;
-  if (!storageBanksRewriteImage(from, to)) return false;
-  if (!g_storageLoaded && !storageLoadManifest()) {
-    g_storageState = kStorageFailed;
+  if (!storageBanksRewriteImage(from, to)) {
+    storageRenameImage(to, from);
     return false;
   }
   StoreRecord oldRec;
   storeRecordClear(&oldRec);
   const int idx = storageFindLocal(kStoreKindImage, from);
   if (idx >= 0) oldRec = g_storeRecs[idx];
-  storageAfterLocalChange(kStoreKindImage, from, true);
-  storageAfterLocalChange(kStoreKindImage, to, false);
-  storageAfterLocalChange(kStoreKindBanks, "banks", false);
+  if (!storageAfterLocalChange(kStoreKindImage, from, true) ||
+      !storageAfterLocalChange(kStoreKindImage, to, false) ||
+      !storageAfterLocalChange(kStoreKindBanks, "banks", false)) {
+    storageRenameImage(to, from);
+    storageBanksRewriteImage(to, from);
+    g_storageState = kStorageFailed;
+    return false;
+  }
   uint8_t mac[6];
   if (espNowSync.pairedPeerMac(mac, true)) {
     uint8_t payload[3 + 62 + 4];
