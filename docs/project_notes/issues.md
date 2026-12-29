@@ -94,6 +94,7 @@ Current issue tracker aligned to the present repository structure.
 - 2026-12-29: Paired storage drops a deletion tombstone only after both poi have applied it, and a later file of the same name uses the manifest clock. ADR-030.
 - 2026-12-29: FIX-031 — a storage change is recorded before it is left on the card, and failure recovery copies the pairing leader unless that card is blank or unreadable. BUG-031. ADR-030.
 - 2026-12-29: FIX-032 — a delete stays deleted across backup recovery, a failed save, and a failed removal, and one bad file no longer blocks the storage scan. BUG-032. ADR-030.
+- 2026-12-29: FIX-033 — a failed rename keeps the restored image, a failed copy stays failed, a zero-CRC tombstone does not delete a replacement, and an interrupted delete does not restore a leftover backup. BUG-033. ADR-030.
 
 ## Known Issues
 

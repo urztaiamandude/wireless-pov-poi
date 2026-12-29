@@ -4,6 +4,18 @@ Entries are reverse-chronological. Search this file before debugging any recurri
 
 ---
 
+### 2026-12-29 — BUG-033: Paired storage could delete a restored rename, report a false match, or undo a delete
+
+**Issue**: A failed rename put the image back under its original name, but the saved tombstone stayed, so the next scan deleted the restored file. A failed copy could be reported as synced after tombstone clearing. Deleting a name that had no manifest record stored CRC 0, and that tombstone deleted a later file with the same name. An interrupted delete removed the live file before its backup, and recovery restored the leftover backup.
+
+**Root Cause**: Rename rollback reloaded the manifest and left the tombstone. Clear step promoted failed to queued, and an idle queue is reported synced. A tombstone CRC of 0 matched any file. Delete removed the live file first, which is the same missing-file-plus-backup state as an interrupted commit.
+
+**Solution**: Rename rollback restores the records from before the rename. A failed copy stays failed. A delete stats the file and stores that CRC, and CRC 0 does not hold a later file. Delete removes the backup before the live file.
+
+**Prevention**: Do not leave a tombstone on a name that a rollback restored. Do not report synced after a failed copy. Do not treat an unread CRC as a match. Remove the backup before the live file.
+
+---
+
 ### 2026-12-29 — BUG-032: Paired storage could undo a delete or stall on one bad file
 
 **Issue**: Backup recovery restored a leftover `.bak` after a delete. One invalid or zero-byte file, or an image name that still included `.pov`, failed the whole card scan. Tombstone clearing reused a stale peer manifest, an ignored tombstone revision was not saved, and a failed storage state blocked clearing. `POST /api/sd/delete` reported success when the Teensy acked a failed removal. A delete or upload could change the card and then lose the manifest save.

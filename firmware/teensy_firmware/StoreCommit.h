@@ -48,4 +48,17 @@ inline bool storeDeleteFinished(bool currentExists, bool bakExists) {
   return !currentExists && !bakExists;
 }
 
+// Remove the backup before the live file. Recovery restores a backup only
+// when the live file is missing. Removing the live file first leaves that
+// state, and a later stat puts the deleted file back.
+inline bool storeDeleteRemovesBackupFirst() {
+  return true;
+}
+
+// After the backup is gone, an interrupted delete still has the live file,
+// so recovery does not restore anything.
+inline bool storeInterruptedDeleteRestoresFile(bool backupRemoved, bool liveRemoved) {
+  return storeCommitShouldRestore(!liveRemoved, !backupRemoved);
+}
+
 #endif
