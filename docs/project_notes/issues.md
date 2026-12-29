@@ -84,6 +84,17 @@ Current issue tracker aligned to the present repository structure.
 
 ---
 
+- 2026-12-28: Bank playlists — saved standard/show banks on the ESP32, UART 0x18 entry cues to the Teensy, quick-access Fire/music-reactive, Banks UI replacing the fixed Pattern Library grid. ADR-028.
+- 2026-12-29: SD images are the source of truth. Default show shuffles every SD image for 30 s, or color-fades when the card is empty or missing. Banks live in `/poi_banks/banks.json`. Starter images are optional. ADR-029 supersedes ADR-028.
+- 2026-12-29: FIX-027 — failed bank writes restore RAM, default show re-finds the current stem after a catalog refresh, and a silent or rejected upload leaves the default show running. The later one-bank-type change supersedes the standard-bank interval rule from that fix.
+- 2026-12-29: Banks are one type. Each bank has a default duration, optional per-entry overrides, in-order loop, and a saved random switch. ADR-029.
+- 2026-12-29: FIX-028 — a rejected bank-file write-begin no longer leaves a length that can overflow the 24000-byte write buffer.
+- 2026-12-29: FIX-029 — paired poi copy user SD storage by stem, reconcile after a peer returns, and duration fields commit only a finished valid value. ADR-030. BUG-029.
+- 2026-12-29: FIX-030 — paired storage keeps the previous file and manifest across a failed read or write, and does not report synced until the file is present. BUG-030.
+- 2026-12-29: Paired storage drops a deletion tombstone only after both poi have applied it, and a later file of the same name uses the manifest clock. ADR-030.
+- 2026-12-29: FIX-031 — a storage change is recorded before it is left on the card, and failure recovery copies the pairing leader unless that card is blank or unreadable. BUG-031. ADR-030.
+- 2026-12-29: FIX-032 — a delete stays deleted across backup recovery, a failed save, and a failed removal, and one bad file no longer blocks the storage scan. BUG-032. ADR-030.
+
 ## Known Issues
 
 - 🐛 mDNS hostname reliability can vary by client OS/network setup (fallback: direct IP)

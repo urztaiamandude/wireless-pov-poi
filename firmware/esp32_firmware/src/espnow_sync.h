@@ -66,6 +66,7 @@
 #define MSG_SET_PATTERN     0x11
 #define MSG_SET_BRIGHTNESS  0x12
 #define MSG_SET_FRAMERATE   0x13
+#define MSG_BANK_CUE        0x14
 #define MSG_HEARTBEAT       0x20
 #define MSG_SHOW_PROPOSE    0x21
 #define MSG_SYNC_TIME       0x30
@@ -75,6 +76,7 @@
 #define MSG_CONTENT_BEGIN   0x50
 #define MSG_CONTENT_CHUNK   0x51
 #define MSG_CONTENT_ACK     0x52
+#define MSG_STORE_OP        0x53
 
 enum SyncMode {
   SYNC_MIRROR = 0,
@@ -184,8 +186,13 @@ typedef void (*SyncFrameRateCallback)(uint16_t fps);
 typedef void (*SyncTimeCallback)(int32_t offsetMs);
 typedef void (*SyncPeerUpdateCallback)(const SyncPeer* peer);
 typedef bool (*SyncImageCallback)(uint8_t slot, uint16_t width, uint16_t height,
-                                  const uint8_t* rgb, uint32_t rgbLen);
+                                  const uint8_t* rgb, uint32_t rgbLen,
+                                  const char* id, bool show);
 typedef bool (*SyncSequenceCallback)(const uint8_t* payload, uint8_t len);
+typedef void (*SyncBankCueCallback)(const uint8_t* payload, uint8_t len);
+typedef bool (*SyncFileCallback)(uint8_t kind, const char* name,
+                                 const uint8_t* bytes, uint32_t len);
+typedef void (*SyncStoreOpCallback)(const uint8_t* mac, const uint8_t* payload, uint8_t len);
 
 #define MAX_SYNC_PEERS 6
 static_assert(MAX_SYNC_PEERS == kSyncMaxPeers, "peer cap matches the saved blob");
@@ -200,7 +207,8 @@ public:
                  _onModeChange(nullptr), _onPattern(nullptr),
                  _onBrightness(nullptr), _onFrameRate(nullptr),
                  _onSyncTime(nullptr), _onPeerUpdate(nullptr),
-                 _onImage(nullptr), _onSequence(nullptr),
+                 _onImage(nullptr), _onSequence(nullptr), _onBankCue(nullptr),
+                 _onFile(nullptr), _onStoreOp(nullptr),
                  _autoPairEnabled(false), _timeOffset(0) {
     memset(_peers, 0, sizeof(_peers));
     memset(_retired, 0, sizeof(_retired));
@@ -231,12 +239,12 @@ public:
   bool ensureImageBuffers() {
     if (_txImage != nullptr && _rxImage != nullptr) return true;
     if (_txImage == nullptr) {
-      _txImage = static_cast<uint8_t*>(allocPreferPsram(kSyncMaxImageBytes));
-      if (_txImage != nullptr) memset(_txImage, 0, kSyncMaxImageBytes);
+      _txImage = static_cast<uint8_t*>(allocPreferPsram(kSyncMaxStoreBytes));
+      if (_txImage != nullptr) memset(_txImage, 0, kSyncMaxStoreBytes);
     }
     if (_rxImage == nullptr) {
-      _rxImage = static_cast<uint8_t*>(allocPreferPsram(kSyncMaxImageBytes));
-      if (_rxImage != nullptr) memset(_rxImage, 0, kSyncMaxImageBytes);
+      _rxImage = static_cast<uint8_t*>(allocPreferPsram(kSyncMaxStoreBytes));
+      if (_rxImage != nullptr) memset(_rxImage, 0, kSyncMaxStoreBytes);
     }
     if (_txImage == nullptr || _rxImage == nullptr) {
       Serial.println("[SYNC] Image buffer allocation failed");
@@ -343,11 +351,13 @@ public:
     if (mode != SYNC_MIRROR) {
       _timeOffset = 0;
       clearClockNow = true;
-      _txPhase = TX_IDLE;
-      _txNeedImage = false;
+      // Storage copies keep running. Only the mirrored show sequence stops.
       _txNeedSeq = false;
       _catchUpContent = false;
-      _txRestart = false;
+      if (_txKind == kSyncContentKindSequence) {
+        _txPhase = TX_IDLE;
+        _txRestart = false;
+      }
     } else if (leaderUnlocked()) {
       _catchUpContent = true;
     }
@@ -474,6 +484,12 @@ public:
     });
   }
 
+  void broadcastBankCue(const uint8_t* payload, uint8_t len) {
+    if (payload == nullptr || len == 0 || len > 42) return;
+    if (_syncMode == SYNC_INDEPENDENT) return;
+    broadcastToPeers(MSG_BANK_CUE, payload, len);
+  }
+
   void broadcastBrightness(uint8_t brightness) {
     uint8_t clamped = clampBrightness(brightness);
     editLocalShow([clamped](SyncShowState& show) {
@@ -522,12 +538,47 @@ public:
   void onPeerUpdate(SyncPeerUpdateCallback cb) { _onPeerUpdate = cb; }
   void onImage(SyncImageCallback cb) { _onImage = cb; }
   void onSequence(SyncSequenceCallback cb) { _onSequence = cb; }
+  void onBankCue(SyncBankCueCallback cb) { _onBankCue = cb; }
+  void onFile(SyncFileCallback cb) { _onFile = cb; }
+  void onStoreOp(SyncStoreOpCallback cb) { _onStoreOp = cb; }
 
-  // Cache the scaled RGB (row 0 is LED 0) and, in mirror mode, send it to
-  // every paired peer. Independent mode keeps the cache unused.
+  void copyLocalMac(uint8_t out[6]) const {
+    if (out) memcpy(out, _localMac, 6);
+  }
+
+  bool pairedPeerMac(uint8_t out[6], bool onlineOnly) const {
+    for (int i = 0; i < _peerCount; i++) {
+      if (_peers[i].state != PEER_PAIRED) continue;
+      if (onlineOnly && !_peers[i].online) continue;
+      if (out) memcpy(out, _peers[i].mac, 6);
+      return true;
+    }
+    return false;
+  }
+
+  bool contentIdle() const { return _txPhase == TX_IDLE && !_txNeedImage && !_txNeedFile; }
+  bool contentFailed() const { return _contentFailed; }
+  uint8_t contentFailedKind() const { return _contentFailedKind; }
+  void clearContentFailed() {
+    _contentFailed = false;
+    _contentFailedKind = 0;
+  }
+
+  bool sendStoreOp(const uint8_t* payload, uint8_t len) {
+    uint8_t mac[6];
+    if (!payload || len == 0 || len > kSyncMaxPayload) return false;
+    if (!pairedPeerMac(mac, true)) return false;
+    sendMessage(mac, MSG_STORE_OP, payload, len);
+    return true;
+  }
+
+  // Cache the scaled RGB (row 0 is LED 0) and send it to every paired peer
+  // under the same stem. Show is set only when this upload should also
+  // change the follower picture, which mirror mode does.
   bool mirrorImage(uint8_t slot, uint16_t width, uint16_t height,
-                   const uint8_t* rgb, uint32_t rgbLen) {
-    if (!rgb || slot > 127) return false;
+                   const uint8_t* rgb, uint32_t rgbLen,
+                   const char* id, bool show) {
+    if (!rgb || slot > 127 || !id || !syncContentIdOk(id, (uint8_t)strlen(id))) return false;
     if (width < 1 || height < 1 || width > kSyncImageMaxWidth ||
         height > kSyncImageMaxHeight) {
       return false;
@@ -535,17 +586,38 @@ public:
     uint32_t expect = (uint32_t)width * (uint32_t)height * 3u;
     if (rgbLen != expect || rgbLen > kSyncMaxImageBytes) return false;
     if (!ensureImageBuffers()) return false;
-    _txPhase = TX_IDLE;
+    if (_txPhase != TX_IDLE) return false;
     memcpy(_txImage, rgb, rgbLen);
     _txImageSlot = slot;
     _txImageWidth = width;
     _txImageHeight = height;
     _txImageLen = rgbLen;
+    strncpy(_txImageId, id, sizeof(_txImageId) - 1);
+    _txImageId[sizeof(_txImageId) - 1] = '\0';
+    _txImageShow = show;
     _txImageValid = true;
     _imageCachePending = false;
-    if (_syncMode != SYNC_MIRROR || !hasPairedSlot()) return true;
+    clearContentFailed();
+    if (!hasPairedPeer()) return true;
     startContentTx(kSyncContentKindImage);
     return true;
+  }
+
+  bool publishFile(uint8_t kind, const char* name, const uint8_t* bytes, uint32_t len) {
+    if (!bytes || !name || len == 0 || len > kSyncMaxStoreBytes) return false;
+    if (!syncContentIdOk(name, (uint8_t)strlen(name))) return false;
+    if (!ensureImageBuffers()) return false;
+    if (_txPhase != TX_IDLE || _txNeedImage) return false;
+    memcpy(_txImage, bytes, len);
+    _txFileKind = kind;
+    strncpy(_txFileName, name, sizeof(_txFileName) - 1);
+    _txFileName[sizeof(_txFileName) - 1] = '\0';
+    _txFileLen = len;
+    _txFileValid = true;
+    clearContentFailed();
+    if (!hasPairedPeer()) return true;
+    startContentTx(kSyncContentKindFile);
+    return _txNeedFile || _txPhase != TX_IDLE || !hasPairedPeer();
   }
 
   bool mirrorSequence(const uint8_t* payload, uint8_t len) {
@@ -627,7 +699,8 @@ private:
     APPLY_BRIGHTNESS = 3,
     APPLY_FRAMERATE = 4,
     APPLY_TIME = 5,
-    APPLY_SHOW = 6
+    APPLY_SHOW = 6,
+    APPLY_BANK_CUE = 7
   };
 
   enum ContentTxPhase : uint8_t {
@@ -641,6 +714,8 @@ private:
     ApplyKind kind;
     SyncShowState show;
     int32_t timeOffset;
+    uint8_t bankLen;
+    uint8_t bankPayload[42];
   };
 
   struct OutPacket {
@@ -694,6 +769,9 @@ private:
   SyncPeerUpdateCallback _onPeerUpdate;
   SyncImageCallback _onImage;
   SyncSequenceCallback _onSequence;
+  SyncBankCueCallback _onBankCue;
+  SyncFileCallback _onFile;
+  SyncStoreOpCallback _onStoreOp;
 
   uint8_t* _txImage;
   uint8_t* _rxImage;
@@ -703,6 +781,17 @@ private:
   uint16_t _txImageWidth = 0;
   uint16_t _txImageHeight = 0;
   uint32_t _txImageLen = 0;
+  char _txImageId[32] = {0};
+  bool _txImageShow = false;
+  uint8_t _txFileKind = 0;
+  char _txFileName[32] = {0};
+  uint32_t _txFileLen = 0;
+  bool _txFileValid = false;
+  bool _txNeedFile = false;
+  bool _contentFailed = false;
+  uint8_t _contentFailedKind = 0;
+  volatile bool _fileReady = false;
+  volatile bool _fileApplied = false;
   uint8_t _txSeqLen = 0;
   bool _txImageValid = false;
   bool _txSeqValid = false;
@@ -1174,6 +1263,9 @@ private:
         if (_onBrightness) _onBrightness(ev.show.brightness);
         if (_onFrameRate && ev.show.fps > 0) _onFrameRate(ev.show.fps);
         break;
+      case APPLY_BANK_CUE:
+        if (_onBankCue) _onBankCue(ev.bankPayload, ev.bankLen);
+        break;
       default:
         break;
     }
@@ -1386,6 +1478,9 @@ private:
       case MSG_SET_FRAMERATE:
         handleSetFrameRate(mac, payload, payloadLen);
         break;
+      case MSG_BANK_CUE:
+        handleBankCue(mac, payload, payloadLen);
+        break;
       case MSG_HEARTBEAT:
         handleHeartbeat(mac, payload, payloadLen);
         break;
@@ -1409,6 +1504,9 @@ private:
         break;
       case MSG_CONTENT_ACK:
         handleContentAck(mac, payload, payloadLen);
+        break;
+      case MSG_STORE_OP:
+        handleStoreOp(mac, payload, payloadLen);
         break;
       default:
         break;
@@ -1596,6 +1694,19 @@ private:
     enqueueApply(ev);
   }
 
+  void handleBankCue(const uint8_t* mac, const uint8_t* payload, int len) {
+    int idx = 0;
+    if (!senderPaired(mac, &idx)) return;
+    if (payload == nullptr || len < 1 || len > 42) return;
+    if (!syncAcceptSetCommand(_syncMode == SYNC_INDEPENDENT, _rxAuthMatch)) return;
+    ApplyEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.kind = APPLY_BANK_CUE;
+    ev.bankLen = (uint8_t)len;
+    memcpy(ev.bankPayload, payload, (size_t)len);
+    enqueueApply(ev);
+  }
+
   void handleSetBrightness(const uint8_t* mac, const uint8_t* payload, int len) {
     int idx = 0;
     if (!senderPaired(mac, &idx)) return;
@@ -1758,7 +1869,9 @@ private:
   }
 
   uint32_t contentLen() const {
-    return _txKind == kSyncContentKindSequence ? _txSeqLen : _txImageLen;
+    if (_txKind == kSyncContentKindSequence) return _txSeqLen;
+    if (_txKind == kSyncContentKindFile) return _txFileLen;
+    return _txImageLen;
   }
 
   void fillContentBegin(uint8_t kind) {
@@ -1772,6 +1885,14 @@ private:
       _txBegin.height = 0;
       _txBegin.totalBytes = _txSeqLen;
       _txBegin.crc32 = syncCrc32(_txSeq, _txSeqLen);
+    } else if (kind == kSyncContentKindFile) {
+      if (_txImage == nullptr) return;
+      _txBegin.slot = _txFileKind;
+      _txBegin.totalBytes = _txFileLen;
+      _txBegin.crc32 = syncCrc32(_txImage, _txFileLen);
+      _txBegin.idLen = (uint8_t)strlen(_txFileName);
+      memcpy(_txBegin.id, _txFileName, _txBegin.idLen);
+      _txBegin.id[_txBegin.idLen] = '\0';
     } else {
       if (_txImage == nullptr) return;
       _txBegin.slot = _txImageSlot;
@@ -1779,6 +1900,10 @@ private:
       _txBegin.height = _txImageHeight;
       _txBegin.totalBytes = _txImageLen;
       _txBegin.crc32 = syncCrc32(_txImage, _txImageLen);
+      _txBegin.flags = _txImageShow ? kSyncContentFlagShow : 0;
+      _txBegin.idLen = (uint8_t)strlen(_txImageId);
+      memcpy(_txBegin.id, _txImageId, _txBegin.idLen);
+      _txBegin.id[_txBegin.idLen] = '\0';
     }
     _txBegin.chunkCount = syncChunkCount(_txBegin.totalBytes);
   }
@@ -1794,30 +1919,29 @@ private:
   }
 
   void startContentTx(uint8_t kind) {
-    if (_syncMode != SYNC_MIRROR || !hasPairedSlot()) return;
+    if (!hasPairedSlot()) return;
+    if (kind == kSyncContentKindSequence && _syncMode != SYNC_MIRROR) return;
     if (kind == kSyncContentKindImage && (!_txImageValid || _txImage == nullptr)) return;
     if (kind == kSyncContentKindSequence && !_txSeqValid) return;
+    if (kind == kSyncContentKindFile && (!_txFileValid || _txImage == nullptr)) return;
     if (kind == kSyncContentKindImage) _txNeedImage = true;
     if (kind == kSyncContentKindSequence) _txNeedSeq = true;
+    if (kind == kSyncContentKindFile) _txNeedFile = true;
     if (_txPhase != TX_IDLE) return;
     beginNextContentTx();
   }
 
   void beginNextContentTx() {
-    if (_syncMode != SYNC_MIRROR) {
-      _txPhase = TX_IDLE;
-      return;
-    }
     if (_catchUpContent) {
       _catchUpContent = false;
       if (syncLeaderSendsContentCatchUp(_syncMode == SYNC_MIRROR, leaderUnlocked())) {
-        if (_txImageValid) _txNeedImage = true;
         if (_txSeqValid) _txNeedSeq = true;
       }
     }
     uint8_t kind = 0;
     if (_txNeedImage && _txImageValid) kind = kSyncContentKindImage;
-    else if (_txNeedSeq && _txSeqValid) kind = kSyncContentKindSequence;
+    else if (_txNeedFile && _txFileValid) kind = kSyncContentKindFile;
+    else if (_txNeedSeq && _txSeqValid && _syncMode == SYNC_MIRROR) kind = kSyncContentKindSequence;
     else {
       _txPhase = TX_IDLE;
       return;
@@ -1827,6 +1951,7 @@ private:
     _txPeerCursor = 0;
     if (!nextContentPeer(_txMac)) {
       if (kind == kSyncContentKindImage) _txNeedImage = false;
+      else if (kind == kSyncContentKindFile) _txNeedFile = false;
       else _txNeedSeq = false;
       _txPhase = TX_IDLE;
       return;
@@ -1839,9 +1964,9 @@ private:
   }
 
   void sendContentBegin() {
-    uint8_t payload[kSyncContentBeginLen];
+    uint8_t payload[kSyncContentBeginLen + 31];
     syncContentPackBegin(payload, _txBegin);
-    sendMessage(_txMac, MSG_CONTENT_BEGIN, payload, kSyncContentBeginLen);
+    sendMessage(_txMac, MSG_CONTENT_BEGIN, payload, syncContentBeginPackedLen(_txBegin));
     _txLastSend = millis();
   }
 
@@ -1872,27 +1997,26 @@ private:
       return;
     }
     if (_txKind == kSyncContentKindImage) _txNeedImage = false;
-    else _txNeedSeq = false;
+    else if (_txKind == kSyncContentKindFile) {
+      _txNeedFile = false;
+      _txFileValid = false;
+    } else _txNeedSeq = false;
     _txPhase = TX_IDLE;
     beginNextContentTx();
   }
 
   void pumpContentTx() {
-    if (_syncMode != SYNC_MIRROR) {
-      _txPhase = TX_IDLE;
-      _txRestart = false;
-      return;
-    }
     if (_txRestart) {
       _txRestart = false;
       if (_txKind == kSyncContentKindImage) _txNeedImage = _txImageValid;
+      else if (_txKind == kSyncContentKindFile) _txNeedFile = _txFileValid;
       else if (_txKind == kSyncContentKindSequence) _txNeedSeq = _txSeqValid;
       _txPhase = TX_IDLE;
     }
     if (_txPhase == TX_IDLE) {
       commitContentCache();
       releaseContentRxIfDone();
-      if (_catchUpContent || _txNeedImage || _txNeedSeq) beginNextContentTx();
+      if (_catchUpContent || _txNeedImage || _txNeedFile || _txNeedSeq) beginNextContentTx();
       return;
     }
     unsigned long now = millis();
@@ -1902,6 +2026,8 @@ private:
           _txRetries++;
           if (_txRetries > kSyncContentMaxRetries) {
             Serial.println("[SYNC] Content begin timed out");
+            _contentFailed = true;
+            _contentFailedKind = _txKind;
             finishContentPeer();
             return;
           }
@@ -1934,6 +2060,8 @@ private:
         _txRetries++;
         if (_txRetries > kSyncContentMaxRetries) {
           Serial.println("[SYNC] Content transfer timed out");
+          _contentFailed = true;
+          _contentFailedKind = _txKind;
           finishContentPeer();
           return;
         }
@@ -1944,7 +2072,7 @@ private:
   }
 
   bool contentRxHeld() const {
-    return _imageReady || _seqReady;
+    return _imageReady || _seqReady || _fileReady;
   }
 
   void commitContentCache() {
@@ -1985,6 +2113,10 @@ private:
       _seqReady = false;
       _seqApplied = false;
     }
+    if (_fileReady && _fileApplied) {
+      _fileReady = false;
+      _fileApplied = false;
+    }
   }
 
   void drainContentApply() {
@@ -1992,16 +2124,23 @@ private:
       bool applied = true;
       if (_onImage && _rxImage != nullptr) {
         applied = _onImage(_rx.begin.slot, _rx.begin.width, _rx.begin.height, _rxImage,
-                           _rx.begin.totalBytes);
+                           _rx.begin.totalBytes, _rx.begin.id,
+                           (_rx.begin.flags & kSyncContentFlagShow) != 0);
       } else if (_rxImage == nullptr) {
         applied = false;
       }
       if (applied) {
-        if (_show.mode == 1 && _show.index == _rx.begin.slot && _onModeChange) {
-          _onModeChange(_show.mode, _show.index);
-        }
         _imageApplied = true;
       }
+    }
+    if (_fileReady && !_fileApplied) {
+      bool applied = true;
+      if (_onFile && _rxImage != nullptr) {
+        applied = _onFile(_rx.begin.slot, _rx.begin.id, _rxImage, _rx.begin.totalBytes);
+      } else if (_rxImage == nullptr) {
+        applied = false;
+      }
+      if (applied) _fileApplied = true;
     }
     if (_seqReady && !_seqApplied) {
       bool applied = true;
@@ -2015,10 +2154,14 @@ private:
   void handleContentBegin(const uint8_t* mac, const uint8_t* payload, int len) {
     int idx = 0;
     if (!senderPaired(mac, &idx)) return;
-    if (!syncAcceptMirrorContent(_syncMode == SYNC_MIRROR)) return;
     if (_rxAuthMatch != SYNC_AUTH_UNICAST) return;
     SyncContentBegin begin;
     if (!syncContentUnpackBegin(payload, len, &begin)) return;
+    if (begin.kind == kSyncContentKindSequence) {
+      if (!syncAcceptMirrorContent(_syncMode == SYNC_MIRROR)) return;
+    } else if (!syncAcceptStorageContent(true)) {
+      return;
+    }
     bool sameSender = syncMacEqual(mac, _rxMac);
     bool sameTransfer = _rx.active && begin.transferId == _rx.begin.transferId;
     SyncContentBeginDecision decision =
@@ -2028,18 +2171,24 @@ private:
       sendContentAck(mac);
       return;
     }
-    if (begin.kind == kSyncContentKindImage && !ensureImageBuffers()) return;
+    if ((begin.kind == kSyncContentKindImage || begin.kind == kSyncContentKindFile) &&
+        !ensureImageBuffers()) {
+      return;
+    }
     if (!syncContentRxStart(&_rx, begin)) return;
     memcpy(_rxMac, mac, 6);
-    if (begin.kind == kSyncContentKindImage) memset(_rxImage, 0, begin.totalBytes);
-    else memset(_rxSeq, 0, begin.totalBytes);
+    if (begin.kind == kSyncContentKindSequence) memset(_rxSeq, 0, begin.totalBytes);
+    else memset(_rxImage, 0, begin.totalBytes);
     sendContentAck(mac);
   }
 
   void handleContentChunk(const uint8_t* mac, const uint8_t* payload, int len) {
     int idx = 0;
     if (!senderPaired(mac, &idx)) return;
-    if (!syncAcceptMirrorContent(_syncMode == SYNC_MIRROR)) return;
+    if (_rx.begin.kind == kSyncContentKindSequence &&
+        !syncAcceptMirrorContent(_syncMode == SYNC_MIRROR)) {
+      return;
+    }
     if (_rxAuthMatch != SYNC_AUTH_UNICAST) return;
     if (!syncAcceptContentChunk(_rx.active != 0, syncMacEqual(mac, _rxMac))) return;
     if (len < 5) return;
@@ -2049,7 +2198,7 @@ private:
     uint8_t chunkLen = (uint8_t)(len - 4);
     uint8_t* dest = _rx.begin.kind == kSyncContentKindSequence ? _rxSeq : _rxImage;
     uint32_t cap = _rx.begin.kind == kSyncContentKindSequence ? kSyncMaxSeqBytes
-                                                             : kSyncMaxImageBytes;
+                                                             : kSyncMaxStoreBytes;
     if (dest == nullptr) return;
     if (!syncContentRxTakeChunk(&_rx, dest, cap, transferId, chunkIndex, chunk, chunkLen)) {
       return;
@@ -2074,7 +2223,10 @@ private:
     if (_rx.begin.kind == kSyncContentKindImage) {
       _imageReady = true;
       _imageApplied = false;
-      _imageCachePending = true;
+      _imageCachePending = false;
+    } else if (_rx.begin.kind == kSyncContentKindFile) {
+      _fileReady = true;
+      _fileApplied = false;
     } else {
       _seqReady = true;
       _seqApplied = false;
@@ -2086,7 +2238,6 @@ private:
   void handleContentAck(const uint8_t* mac, const uint8_t* payload, int len) {
     int idx = 0;
     if (!senderPaired(mac, &idx)) return;
-    if (_syncMode != SYNC_MIRROR) return;
     if (_rxAuthMatch != SYNC_AUTH_UNICAST) return;
     uint16_t transferId = 0;
     uint8_t bitmap[kSyncContentBitmapBytes];
@@ -2104,6 +2255,14 @@ private:
       _pendingAckValid = true;
     }
     portEXIT_CRITICAL(&_mux);
+  }
+
+  void handleStoreOp(const uint8_t* mac, const uint8_t* payload, int len) {
+    int idx = 0;
+    if (!senderPaired(mac, &idx)) return;
+    if (_rxAuthMatch != SYNC_AUTH_UNICAST) return;
+    if (!payload || len < 1 || len > (int)kSyncMaxPayload) return;
+    if (_onStoreOp) _onStoreOp(mac, payload, (uint8_t)len);
   }
 
   void applyPendingContentAck() {

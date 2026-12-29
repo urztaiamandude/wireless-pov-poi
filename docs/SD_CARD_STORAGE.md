@@ -1,6 +1,10 @@
 # SD Card Storage Implementation
 
-> This page describes an `SDStorageManager` class and an `/images/` directory that are **not in the firmware**. The sketch talks to the SD library directly. Images are `/poi_images/*.pov`. Pattern presets are `/poi_patterns/*.pat`. Sequences are `/poi_sequences/default.seq`. `SD_SUPPORT` is already defined. Treat the API sketches below as unused design notes.
+> This page describes an `SDStorageManager` class and an `/images/` directory that are **not in the firmware**. The sketch talks to the SD library directly. Images are `/poi_images/*.pov`. Pattern presets are `/poi_patterns/*.pat`. Sequences are `/poi_sequences/default.seq`. Banks are `/poi_banks/banks.json`. The revision manifest is `/poi_sync/manifest.bin`. `SD_SUPPORT` is already defined. Treat the API sketches below as unused design notes.
+
+## Paired poi
+
+User storage on the card is identical on every paired poi. Uploads, deletions, and renames copy under the same stem, in mirror mode and in independent mode. UART `0x25` reads, writes, deletes, renames, and stats those files for the ESP32. A commit keeps the previous file until the replacement is installed. A leftover `.bak` is restored only when the current file is missing after an interrupted commit. A delete removes the file and its `.bak`, so recovery cannot put a deleted file back. A delete is recorded in the manifest before the file is removed, and a failed removal is retried. A failed manifest read does not write an empty `/poi_sync/manifest.bin`. Bank files stay within 24000 bytes. Pattern names are 1–31 characters. A deletion tombstone stays in the manifest until both poi have saved that deletion and both files are gone. A card change is recorded in the manifest before the pair is told about it, and a rename that cannot be recorded is reversed. During failure recovery, or when revisions cannot settle a disagreement, the follower copies the pairing leader unless the leader card is blank or unreadable. See [POI_PAIRING.md](POI_PAIRING.md) for the conflict policy and tombstone clearing. Hardware settings are not stored on the card and are not copied.
 
 ## Overview
 
@@ -40,7 +44,13 @@ The running sketch is `firmware/teensy_firmware/teensy_firmware.ino`. It creates
    - Optional `/tmp` directory for temporary files
    - No benefit to creating separate scratch partitions
 
-3. **Card specifications**:
+3. **Put images on a fresh card**:
+   - Copy native `.pov` files, or older POV1 `.pov` files, into `/poi_images`. Names should be letters, digits, `_`, or `-`, at most 31 characters before `.pov`.
+   - USB/MTP on the Teensy can copy those files. Image Lab upload also writes `/poi_images/<id>.pov`.
+   - After the next catalog refresh, the default show plays every file in that folder. Demo pictures that exist only in RAM do not count.
+   - Optional starter images are not written at boot. Install them with `POST /api/sd/starters` or the Banks page if you want that set.
+
+4. **Card specifications**:
    - Type: Class 10 or UHS-I (UHS-I preferred)
    - Capacity: 8GB–64GB (64GB microSDXC works fine)
    - Avoid older/slower cards for best performance

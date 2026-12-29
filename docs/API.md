@@ -43,7 +43,7 @@ There is no rate limit and no WebSocket server. Nothing is registered at `/ws`. 
 | 3 | Sequence |
 | 4 | Live frame |
 
-Pattern ids are **0–18** (`MAX_PATTERNS` is 19):
+Pattern ids are **0–19** (`MAX_PATTERNS` is 20):
 
 | Id | Pattern |
 |---|---|
@@ -62,6 +62,7 @@ Pattern ids are **0–18** (`MAX_PATTERNS` is 19):
 | 16 | Split spin |
 | 17 | Theater chase |
 | 18 | Retro strobe |
+| 19 | Color fade (whole strip; also the no-SD fallback) |
 
 Image slots the ESP32 will assign, load, or put in a sequence are **0–127**. The Teensy PSRAM array is `MAX_IMAGES` 128, matching that 7-bit sequence index. UART `0x0B` accepts the same 0–127 range. Web uploads start at slot 5 and stop at 127.
 
@@ -85,6 +86,13 @@ Image slots the ESP32 will assign, load, or put in a sequence are **0–127**. T
 | POST | `/api/power/mode` |
 | POST | `/api/pattern` |
 | POST | `/api/sequence` |
+| GET | `/api/banks` |
+| POST | `/api/banks/create` |
+| POST | `/api/banks/save` |
+| POST | `/api/banks/delete` |
+| POST | `/api/banks/play` |
+| POST | `/api/banks/control` |
+| POST | `/api/banks/solo` |
 | POST | `/api/image` |
 | POST | `/api/live` |
 | GET | `/api/sync/status` |
@@ -106,6 +114,9 @@ Image slots the ESP32 will assign, load, or put in a sequence are **0–127**. T
 | GET | `/api/sd/list` |
 | GET | `/api/sd/info` |
 | POST | `/api/sd/delete` |
+| POST | `/api/sd/rename` |
+| GET | `/api/storage/sync` |
+| POST | `/api/sd/starters` |
 | POST | `/api/sd/load` |
 | GET | `/api/sd/pattern/list` |
 | POST | `/api/sd/pattern/save` |
@@ -391,7 +402,7 @@ For type 4 (Fire), `speed` is the base sparking. The Teensy then lowers cooling 
 | `items` | Required, at least one. Only the first **10** are sent; extras are dropped with no error. |
 | `kind` | `"pattern"` or anything else (treated as an image). Default `"image"`. |
 | image `index` | 0–127. Outside that range: **400**. |
-| pattern `index` | 0–18. Outside that range: **400**. |
+| pattern `index` | 0–19. Outside that range: **400**. |
 | `duration` | Milliseconds. Default 2000. Values under 100 are raised to 100. |
 
 Success: **200** `{"status":"ok","seqIndex":1,"itemCount":2}`. UART `0x04`. The Teensy stores the sequence in RAM and replaces `/poi_sequences/default.seq` only after the new record is fully written, then reloads that file on boot. This route does not start playback. Send `POST /api/mode` with `"mode": 3` and the sequence index. In mirror mode the same sequence body is also copied to each paired peer over ESP-NOW.
@@ -402,17 +413,57 @@ Multipart upload, not JSON. The filename is parsed as `image_<width>x<height>.rg
 
 The pixel bytes are raw RGB888, `width * height * 3`, top row first. If fewer complete rows arrive, height is reduced to the rows that did. Before the UART frame, the handler scales the picture to the 32-pixel strip: height becomes 32 and width scales by the same factor, capped at 400. When the width cap binds, height shrinks so the aspect ratio holds. The scaler also reverses rows, so UART row 0 is the bottom of the picture (LED 0) and the last row is the top (LED 31). The JSON reports the scaled size.
 
-Slot assignment: `nextImageSlot` starts at **5** each boot (0–4 are the demo slots). It increments through **127**, then wraps to 5. The response includes the slot that was used:
+Slot assignment: `nextImageSlot` starts at **5** each boot (0–4 are the demo slots). It increments through **127**, then wraps to 5. Optional form fields: `slot=<0-127>` stores into that exact slot (an out-of-range slot is **400**), `id=<stem>` names the SD file, and `show=0` stores without switching the display. Every upload persists to `/poi_images/<id>.pov` when the card is present. The response includes the slot and id:
 
 ```json
-{"status":"ok","slot":5,"width":64,"height":32}
+{"status":"ok","slot":5,"id":"up01234","width":64,"height":32}
 ```
 
 `width` and `height` are the scaled size sent to the Teensy, not the file that was posted. A 128×64 upload is stored as 64×32.
 
-The handler then tells the Teensy to show that image (UART `0x01`, mode 1). If `sdCardPresent` is true it also sends a save (`0x20`) under a generated `up#####` stem. The Teensy adds `.pov`. In mirror mode the scaled RGB is also copied to each paired peer over ESP-NOW, and the show heartbeat carries the new mode and slot.
+The handler names the file with UART `0x0C` and uploads with `0x02`. The Teensy writes the native `.pov` when the card is present and does not change the picture on the strip. Unless `show=0`, the handler then shows that stem with UART `0x24` (user slots) or `0x01` (demo slots 0–4). A rejected upload or `show=0` leaves the default SD shuffle or the current picture running. In mirror mode the scaled RGB is also copied to each paired peer over ESP-NOW.
 
 The Teensy pixel array is 400 columns by **32** rows (`IMAGE_HEIGHT`). `receiveImage()` drops a frame whose width or height is outside that array, so a bad UART frame cannot write past row 31.
+
+## Bank playlists
+
+A bank is a saved, editable playlist of SD image ids and generated patterns. Banks persist on the Teensy SD card (`/poi_banks/banks.json`); reflashing ESP32 SPIFFS does not wipe them. At most 16 banks, 32 entries per bank, entry durations 250 ms–1 h (clamped). An entry is `{"kind":"image","id":"<stem>","name":...}`, `{"kind":"generated","ref":<type 0-19>,"name":...}` (4 Fire, 11 VU meter, 13 audio rainbow, 15 audio sparkle, 19 color fade), or `{"kind":"blackout","ref":0,"name":...}`. A missing card makes bank create/save/play return **503**. With no bank selected, the Teensy default show plays every SD image.
+
+The ESP32 owns a selected bank's playback clock. Loading a bank starts playback immediately from a snapshot: editing the playing bank saves the edit but does not disturb playback until reload. Each entry is cued to the Teensy with UART `0x18` and mirrored to a paired poi as an ESP-NOW bank cue. Direct display routes (`/api/mode`, `/api/pattern`, `/api/sequence`, `/api/image` with show, `/api/live`, `/api/sd/load`) and peer-applied show changes stop the local bank clock after the request is valid.
+
+### GET `/api/banks`
+
+Returns `{"banks":[...],"playback":{...}}`. Each bank has `id`, `name`, `intervalMs` (the default entry duration), `mode` (`in-order` or `random`), `loop`, `entries`, and `version`. An entry may include `durationMs` to override the bank default. An entry with no `durationMs` follows `intervalMs`, including after that default is changed. Older saved banks may still have had `kind` `standard` or `show`; load drops that field. Playback reports `active`, `paused`, `solo`, `bankId`, `bankName`, `index`, `count`, `entryName`, `entryDurationMs`, `remainingMs`, and the live `mode`/`loop`/`intervalMs` overrides.
+
+A fresh card starts with an empty bank list. The Teensy default show plays whatever `.pov` files are already in `/poi_images`.
+
+### POST `/api/banks/create`
+
+An empty body, or `{"name":"..."}`, creates an empty bank with a 10 s default duration, in-order mode, and loop on, and returns `{"status":"ok","bank":{...}}`. The web UI opens its editor page immediately with the rename field focused. A 17th bank is **400**.
+
+### POST `/api/banks/save`
+
+`{"bank":{...}}` validates and saves the whole bank (rename, default duration, mode, loop, entry order, optional per-entry `durationMs`), bumps `version`, and returns the saved bank plus playback state. Omit an entry's `durationMs` to clear an override back to the bank default. Unknown id is **404**; invalid mode or entry refs, or more than 32 entries, is **400** and leaves the saved bank untouched. A failed SD write returns **500** and restores the previous RAM copy.
+
+### POST `/api/banks/delete`
+
+`{"id":"..."}` deletes the bank and returns the bank list plus playback state. If that bank is playing, playback stops only after the SD write succeeds. A failed write returns **500** and leaves the saved list and RAM copy unchanged. Unknown id is **404**.
+
+### POST `/api/banks/play`
+
+`{"id":"..."}` loads the bank and starts playback: first entry in order, or a random entry in random mode. Each entry holds for its own `durationMs` when set, otherwise for the bank `intervalMs`. After that hold, in-order playback advances and loops back to the beginning when `loop` is on. Random mode picks the next entry from the same bank (no immediate repeat when the bank has more than one entry). A non-looping bank stops on blackout at the end. Empty bank is **400**; unknown id is **404**; a missing Teensy ack is **504**.
+
+### POST `/api/banks/control`
+
+`{"action":"pause"|"resume"|"stop"|"next"|"prev"|"settings"}`. Pause freezes the entry timer; resume continues the same entry for its remaining time. Next/prev jump immediately and restart the full interval (next draws a new random entry in random mode; prev is in-order index−1). Stop ends the bank and returns the Teensy to the default SD shuffle or color fade. Optional live overrides `mode`, `loop`, and `intervalMs` are session-only and apply from the next entry boundary. A live `intervalMs` changes the hold only for entries that have no `durationMs` override. The transport random switch is this live `mode` override; the saved bank mode is what the next load uses. Control with nothing playing (except stop) is **400**.
+
+### POST `/api/banks/solo`
+
+`{"entry":{"kind":"generated","ref":4,"name":"Fire"}}` or an image entry with `"id"` plays one item immediately, solo, outside any bank. It runs until a bank is loaded, stop is sent, or a direct display command takes over.
+
+### POST `/api/sd/starters`
+
+Writes the optional starter images `starter-a1` … `starter-a13` onto the card if they are not already there. Boot does not do this. A missing card or Teensy reject is an error.
 
 ## POST `/api/live`
 
@@ -516,15 +567,18 @@ The ESP32 does not mount the card. These routes send UART commands. `sdCardPrese
 |---|---|---|---|
 | GET `/api/sd/list` | yes | `{"files":["name", ...]}` | **200** `{"error":"SD card not present","files":[]}` or `{"error":"Failed to read response","files":[]}` |
 | GET `/api/sd/info` | no UART call | `present`, `totalSpace` 0, `freeSpace` 0, `spaceAvailable` false, `note` | always **200**. Space is not read. Teensy `0x23` is not sent. |
-| POST `/api/sd/delete` | none | `{"status":"ok"}` | **400** if `filename` is missing. **504** if the Teensy does not ack |
+| POST `/api/sd/delete` | none | `{"status":"ok","sync":"queued"}` | **400** if `filename` is missing. **504** if the Teensy does not ack. `sync` is `solo`, `queued`, `offline`, `failed`, or `conflict`. |
+| POST `/api/sd/rename` | none | `{"status":"ok","sync":"queued"}` | **400** if `from` or `to` is missing or not a valid stem. **500** if the rename fails. Bank entries that named the old stem are rewritten. |
+| GET `/api/storage/sync` | none | `{"sync":"solo"}` | always **200**. Also `synced`, `queued`, `offline`, `failed`, `conflict`. |
 | POST `/api/sd/load` | none | `{"status":"ok","slot":N}` | **400** if `filename` is missing, or if `slot` is present and not an integer 0–127. **504** if the Teensy does not ack |
+| POST `/api/sd/starters` | none | `{"status":"ok"}` | **504** if the Teensy does not ack. Boot does not install these files. |
 | GET `/api/sd/pattern/list` | yes | `{"presets":["name", ...]}` | **200** with `error` and `"presets":[]` |
-| POST `/api/sd/pattern/save` | **503** if absent | `{"status":"ok"}` | **400** if `name` is missing or not `[A-Za-z0-9_-]{1,32}` |
+| POST `/api/sd/pattern/save` | **503** if absent | `{"status":"ok"}` | **400** if `name` is missing or not `[A-Za-z0-9_-]{1,31}` |
 | POST `/api/sd/pattern/load` | **503** if absent | `{"status":"ok"}` | same name rules |
 
 Delete and load accept `{"filename":"name.pov"}`. A trailing `.pov` and any directory prefix are stripped. The stem is truncated to 32 bytes. Delete and load wait for the Teensy ack. A missing ack is **504**. The ack means the Teensy handled the command, not that a later directory listing already shows the change.
 
-Load also accepts `"slot"`. An explicit slot must be an integer from **0 to 127**; any other value is **400**. When `slot` is omitted, the ESP32 uses the next user slot (**5–127**, the same counter as image upload) and advances that counter. It does not default to demo slot **0**. After the load command the ESP32 waits 100 ms and sends mode 1 for that slot.
+Load also accepts `"slot"`. An explicit slot must be an integer from **0 to 127**; any other value is **400**. When `slot` is omitted, the ESP32 uses the next user slot (**5–127**, the same counter as image upload) and advances that counter. It does not default to demo slot **0**. After a successful load the ESP32 stops any bank playback and sends mode 1 for that slot. Demo pictures that exist only in RAM are not SD images.
 
 Pattern save and load use `{"name":"preset"}`.
 

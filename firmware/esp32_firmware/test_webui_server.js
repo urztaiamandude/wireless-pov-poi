@@ -94,6 +94,11 @@ function jsonResponse(res, code, obj) {
   res.end(JSON.stringify(obj));
 }
 
+
+// In-memory bank playlists for the mock API (mirrors /api/banks*).
+const mockBanks = [];
+let mockPlayback = { active: false, paused: false, solo: false, bankId: '', bankName: '', index: 0, count: 0, entryDurationMs: 0, remainingMs: 0, mode: 'in-order', loop: true, intervalMs: 10000 };
+
 const routes = {
   'GET /api/battery': (req, res) => {
     jsonResponse(res, 200, {
@@ -233,16 +238,62 @@ const routes = {
     if (d.framerate !== undefined) state.framerate = Math.min(120, Math.max(10, d.framerate));
     jsonResponse(res, 200, { status: 'ok' });
   },
+  'GET /api/banks': (req, res) => jsonResponse(res, 200, { banks: mockBanks, playback: mockPlayback }),
+  'POST /api/banks/create': (req, res, body) => {
+    const d = parseJsonBody(body);
+    const bank = { id: 'bank-' + Date.now().toString(16), name: d.name || 'New bank', intervalMs: 10000, mode: 'in-order', loop: true, version: 1, entries: [] };
+    mockBanks.push(bank);
+    jsonResponse(res, 200, { status: 'ok', bank });
+  },
+  'POST /api/banks/save': (req, res, body) => {
+    const d = parseJsonBody(body);
+    const i = mockBanks.findIndex((b) => b.id === (d.bank && d.bank.id));
+    if (i < 0) return jsonResponse(res, 404, { error: 'bank not found' });
+    mockBanks[i] = { ...d.bank, version: (mockBanks[i].version || 1) + 1 };
+    jsonResponse(res, 200, { status: 'ok', bank: mockBanks[i], playback: mockPlayback });
+  },
+  'POST /api/banks/delete': (req, res, body) => {
+    const d = parseJsonBody(body);
+    const i = mockBanks.findIndex((b) => b.id === d.id);
+    if (i >= 0) mockBanks.splice(i, 1);
+    jsonResponse(res, 200, { banks: mockBanks, playback: mockPlayback });
+  },
+  'POST /api/banks/play': (req, res, body) => {
+    const d = parseJsonBody(body);
+    const bank = mockBanks.find((b) => b.id === d.id);
+    if (!bank) return jsonResponse(res, 404, { error: 'bank not found' });
+    if (!bank.entries.length) return jsonResponse(res, 400, { error: 'bank is empty' });
+    const holdMs = bank.entries[0].durationMs ?? bank.intervalMs;
+    mockPlayback = { active: true, paused: false, solo: false, bankId: bank.id, bankName: bank.name, index: 0, count: bank.entries.length, entryName: bank.entries[0].name, entryDurationMs: holdMs, remainingMs: holdMs, mode: bank.mode, loop: bank.loop, intervalMs: bank.intervalMs };
+    jsonResponse(res, 200, { banks: mockBanks, playback: mockPlayback });
+  },
+  'POST /api/banks/control': (req, res, body) => {
+    const d = parseJsonBody(body);
+    if (d.action === 'stop') mockPlayback.active = false;
+    if (d.action === 'pause') mockPlayback.paused = true;
+    if (d.action === 'resume') mockPlayback.paused = false;
+    if (d.mode) mockPlayback.mode = d.mode;
+    if (typeof d.loop === 'boolean') mockPlayback.loop = d.loop;
+    jsonResponse(res, 200, { banks: mockBanks, playback: mockPlayback });
+  },
+  'POST /api/banks/solo': (req, res, body) => {
+    const d = parseJsonBody(body);
+    mockPlayback = { ...mockPlayback, active: true, paused: false, solo: true, bankId: '', bankName: (d.entry && d.entry.name) || 'Quick access', index: 0, count: 1, entryName: d.entry && d.entry.name };
+    jsonResponse(res, 200, { banks: mockBanks, playback: mockPlayback });
+  },
   'POST /api/pattern': (req, res) => jsonResponse(res, 200, { status: 'ok' }),
   'POST /api/image': (req, res) => jsonResponse(res, 200, { status: 'ok' }),
   'POST /api/live': (req, res) => jsonResponse(res, 200, { status: 'ok' }),
-  'GET /api/sd/list': (req, res) => jsonResponse(res, 200, { files: ['demo1.pov', 'demo2.pov'] }),
+  'GET /api/sd/list': (req, res) => jsonResponse(res, 200, { files: ['demo1', 'demo2'] }),
+  'POST /api/sd/starters': (req, res) => jsonResponse(res, 200, { status: 'ok' }),
   'GET /api/sd/info': (req, res) => jsonResponse(res, 200, {
     present: state.sdCardPresent,
     totalSpace: 4 * 1024 * 1024 * 1024,
     freeSpace: 2 * 1024 * 1024 * 1024
   }),
-  'POST /api/sd/delete': (req, res) => jsonResponse(res, 200, { status: 'ok' }),
+  'POST /api/sd/delete': (req, res) => jsonResponse(res, 200, { status: 'ok', sync: 'solo' }),
+  'POST /api/sd/rename': (req, res) => jsonResponse(res, 200, { status: 'ok', sync: 'solo' }),
+  'GET /api/storage/sync': (req, res) => jsonResponse(res, 200, { sync: 'solo' }),
   'POST /api/sd/load': (req, res) => jsonResponse(res, 200, { status: 'ok' }),
   'GET /manifest.json': (req, res) => {
     res.writeHead(200, { 'Content-Type': 'application/json' });

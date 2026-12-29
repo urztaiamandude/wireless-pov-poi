@@ -36,9 +36,9 @@ RGB is row-major. Row 0 is the bottom of the picture and is copied to LED 0. The
 | CMD | Meaning | Payload |
 |---|---|---|
 | `0x01` | Set mode | mode, index. Mode 2 with index `0xFF` auto-cycles active pattern slots (4 s each) from the synced millisecond clock. Status then reports index 255. Any other pattern index shows that slot. |
-| `0x02` | Upload image | 16-bit length, then width, height, RGB |
-| `0x03` | Upload pattern | 9 bytes: slot, type, r1, g1, b1, r2, g2, b2, speed. Slot and type are 0–18. |
-| `0x04` | Upload sequence | sequence body. `seqIndex` 0–4, `count` 1–10, then that many item/duration triples. A bad index, count, short payload, or pattern index above 18 is dropped. A valid upload writes `/poi_sequences/default.tmp`, then replaces `/poi_sequences/default.seq` only after that write is complete. Boot reload accepts only a file whose size is exactly one SEQ1 record, and it restores `default.bak` or a complete `default.tmp` if `default.seq` is missing. |
+| `0x02` | Upload image | 16-bit length, then width, height, RGB. Stores the frame and, when the card is present, writes `/poi_images/<id>.pov`. Does not stop the default show or change the picture on the strip. A later `0x01` or `0x24` shows it. |
+| `0x03` | Upload pattern | 9 bytes: slot, type, r1, g1, b1, r2, g2, b2, speed. Slot and type are 0–19. |
+| `0x04` | Upload sequence | sequence body. `seqIndex` 0–4, `count` 1–10, then that many item/duration triples. A bad index, count, short payload, or pattern index above 19 is dropped. A valid upload writes `/poi_sequences/default.tmp`, then replaces `/poi_sequences/default.seq` only after that write is complete. Boot reload accepts only a file whose size is exactly one SEQ1 record, and it restores `default.bak` or a complete `default.tmp` if `default.seq` is missing. |
 | `0x05` | Live frame | RGB for the current display height |
 | `0x06` | Brightness | One byte. Both sides clamp it to `MAX_BRIGHTNESS` (199). |
 | `0x07` | Frame rate | uint16 FPS, big-endian, clamped to 10–1000. A 1-byte payload is a legacy delay in milliseconds, clamped to 1–100. |
@@ -46,6 +46,7 @@ RGB is row-major. Row 0 is the bottom of the picture and is copied to LED 0. The
 | `0x09` | LED config | physical LED count, sacrificial count |
 | `0x0A` | Read LED config | none. Reply is `0xFF 0xBD num sacrificial display 0xFE` |
 | `0x0B` | Next image slot | slot index. The Teensy accepts `0 .. MAX_IMAGES-1` (0–127 on the PSRAM build) and resets the slot to 0 after the next `0x02`. Sequence items store an image index in 7 bits, so every allocated slot can be played from a sequence. |
+| `0x0C` | Next image upload id | `idLen` then that many stem bytes. The next `0x02` writes `/poi_images/<id>.pov` when the card is present. |
 | `0x10` | Status | none |
 | `0x11` | Battery | none. Reply is `0xFF 0xBE` then 8 bytes then `0xFE` |
 | `0x12` | Battery limits | none. Reply is `0xFF 0xB1` then 9 bytes then `0xFE` |
@@ -54,14 +55,19 @@ RGB is row-major. Row 0 is the bottom of the picture and is copied to LED 0. The
 | `0x15` | Spin settings | none. Reply is `0xFF 0xB2` then 8 bytes then `0xFE` |
 | `0x16` | Set spin settings | 7 bytes: sync enabled (0 or 1), auto pitch (0 or 1), radius cm, column pitch uint16 centidegrees big-endian, minimum rate in deg/s uint16 big-endian. Ack `0xAA` on success, `0xFF 0xAB 0x16 0xFE` on reject |
 | `0x17` | Bring-up self-test | One token byte. The token may be `0xFE`, so the frame is sized by `LEN`, same as `0x16`. No `0xAA` ack. The Teensy answers with `0xB4` reports while the run is going and one more when it finishes. |
+| `0x18` | Bank playlist entry / transport | Entry: `[0][kind][index][count][durationMs BE32][ref][idLen][id...]`. Kind `0` blackout, `1` SD image (id is the file stem), `2` generated pattern type (ref 0–19). Pause `1`, resume `2`, stop `3` are one-byte payloads. Preload is `[4][idLen][id...]`. Stop resumes the Teensy default show. Invalid payloads are rejected `0xFF 0xAB 0x18 0xFE`. |
+| `0x19` | Bank file on SD | Read `[0][offset BE16][max]` replies `0xFF 0xC5 LEN` then total, offset, chunk. Write begin `[1][len BE16]` accepts 1–24000 bytes only; a rejected begin clears the write length. Chunks must fit that length and the 24000-byte buffer. Write begin/chunk/commit and install-starters (`4`) ack `0xAA`. |
 | `0x20` | Save image to SD | filename length, filename, image slot |
 | `0x21` | List SD images | none |
-| `0x22` | Delete SD image | filename |
+| `0x22` | Delete SD image | filename. Ack `0xAA` only when the file and its `.bak` are gone. A failed removal rejects `0xFF 0xAB 0x22 0xFE`. |
 | `0x23` | SD card info | none |
 | `0x24` | Load SD image into a slot | filename, slot |
+| `0x25` | Paired storage file | Read `[1][kind][nameLen][name][offset BE16][max]` and stat `[9][kind][nameLen][name]` reply `0xFF 0xC6 LEN` plus the counted body. Write begin `[2]…[len BE16]`, chunk `[3][offset BE16][n][bytes]`, commit `[4]`, delete `[5]…`, and image rename `[6][fromLen][from][toLen][to]` ack `0xAA` or reject `0xAB`. Kind 1 image, 2 pattern, 3 banks, 4 sequence, 5 manifest. A bank write is 1–24000 bytes. Commit writes a temporary file, moves the current file to `.bak`, then installs the temporary file. A failed install restores the backup. |
 | `0x30` | Pattern preset | subcommand, then a name for save, load, and delete |
 
-`0x20`–`0x30` are compiled in because `SD_SUPPORT` is defined. SD paths are `/poi_images/*.pov`, `/poi_patterns/*.pat`, and `/poi_sequences/default.seq`.
+`0x20`–`0x30` are compiled in because `SD_SUPPORT` is defined. SD paths are `/poi_images/*.pov`, `/poi_patterns/*.pat`, `/poi_sequences/default.seq`, `/poi_banks/banks.json`, and `/poi_sync/manifest.bin`. Manifest version 2 stores a revision clock after the record count. Version 1 still loads. ESP-NOW content begin (`0x50`) carries the image stem so the follower stores the same file. Storage ops use `MSG_STORE_OP` (`0x53`).
+
+Bank playlists: saved banks live on the Teensy SD card (`/poi_banks/banks.json`). The ESP32 reads and writes that file with `0x19`. Loading a bank starts playback; the ESP32 cues one entry at a time with `0x18` and mirrors that cue to a paired poi over ESP-NOW `MSG_BANK_CUE` (`0x14`). The Teensy switches immediately: blackout is mode 0, an image entry loads the named SD file, and a generated entry renders by type from an ephemeral pattern. Stop resumes the default show: every catalogued SD image for 30 s, random next, or the color-fade fallback. A plain `0x01` mode command clears the Teensy bank entry. Bounds and payload validation live in `firmware/teensy_firmware/BankPlaylist.h`.
 
 `0x17` does not send `0xAA`. The reply is `0xFF 0xB4 24` then 24 bytes then `0xFE`. The length byte is required because the token and the signed readings can be `0xFE`.
 

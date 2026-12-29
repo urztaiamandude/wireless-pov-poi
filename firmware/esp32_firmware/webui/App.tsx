@@ -7,7 +7,7 @@ import RetroStrobe from './components/RetroStrobe';
 import WiringGuide from './components/WiringGuide';
 import AdvancedSettings from './components/AdvancedSettings';
 import ImageLab from './components/ImageLab';
-import StarterBank from './components/StarterBank';
+import Banks from './components/Banks';
 import NativeToolbar from './components/NativeToolbar';
 import {
   LayoutDashboard,
@@ -52,7 +52,7 @@ const App: React.FC = () => {
       case ViewMode.RETRO_STROBE:
         return <RetroStrobe />;
       case ViewMode.LIBRARY:
-        return <StarterBank />;
+        return <Banks />;
       case ViewMode.IMAGE_LAB:
         return <ImageLab onPreviewUpdate={setGlobalPreviewUrl} initialPreview={globalPreviewUrl} ledCount={ledCount} setLedCount={setLedCount} />;
       case ViewMode.ADVANCED_SETTINGS:
@@ -112,7 +112,7 @@ const App: React.FC = () => {
           active={view === ViewMode.LIBRARY}
           onClick={() => setView(ViewMode.LIBRARY)}
           icon={<LibraryBig size={20} className="text-emerald-400" />}
-          label="Pattern Library"
+          label="Banks"
         />
         <NavItem
           active={view === ViewMode.ADVANCED_SETTINGS}

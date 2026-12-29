@@ -6,7 +6,7 @@ A comprehensive React-based web interface for controlling and configuring the Ne
 
 - **Dashboard**: Fleet control interface for managing multiple POV devices, including live draw (`POST /api/live`)
 - **Image Lab**: Upload images or generate procedural art, create sequences
-- **Pattern Library**: Starter Bank A (13 procedural 180×32 image patterns, mirrored from `scripts/generate_starter_bank.py`, including A13 Roaring Fire), spin preview with simulated gyro/idle, upload to the poi, and special slots (Fire = firmware pattern 4, Blackout, Shuffle; Live Stream is disabled here because the slot is not wired yet — live frames already work on the Dashboard via `POST /api/live` and Teensy mode 4)
+- **Banks**: saved, editable bank playlists of SD image ids and generated patterns. One create action opens one editor: a default duration, optional per-entry durations with a control to clear an override back to the default, a random switch, and loop. One-tap Show for an SD image, optional starter-image install, and quick-access Fire/music-reactive/color-fade solo tiles. Banks persist on the Teensy SD card (`/api/banks*`); loading a bank starts playback on the ESP32 clock, cueing the Teensy per entry over UART `0x18`. With no bank selected the Teensy shuffles every SD image.
 - **Advanced Settings**: LED count, WiFi, and refresh rate (10–1000 FPS)
 - **Wiring Guide**: Visual reference for hardware connections
 
@@ -204,7 +204,7 @@ esp32_firmware/webui/
 │   ├── Dashboard.tsx    # Fleet control interface
 │   ├── LiveDraw.tsx     # Live mode strip painter (POST /api/live)
 │   ├── ImageLab.tsx     # Image processing and sequences
-│   ├── StarterBank.tsx  # Pattern Library (starter Bank A)
+│   ├── Banks.tsx        # Bank playlists, editor page, quick access
 │   ├── AdvancedSettings.tsx  # Hardware configuration
 │   └── WiringGuide.tsx  # Hardware connection guide
 ├── starterBank.ts      # Starter Bank A pattern formulas (mirror of the Python generator)

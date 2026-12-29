@@ -4,6 +4,90 @@ Entries are reverse-chronological. Search this file before debugging any recurri
 
 ---
 
+### 2026-12-29 — BUG-032: Paired storage could undo a delete or stall on one bad file
+
+**Issue**: Backup recovery restored a leftover `.bak` after a delete. One invalid or zero-byte file, or an image name that still included `.pov`, failed the whole card scan. Tombstone clearing reused a stale peer manifest, an ignored tombstone revision was not saved, and a failed storage state blocked clearing. `POST /api/sd/delete` reported success when the Teensy acked a failed removal. A delete or upload could change the card and then lose the manifest save.
+
+**Root Cause**: Recovery treated every missing file as an interrupted commit. Scan treated one bad listing as a card failure. Delete acked even when `SD.remove` failed. The tombstone was written after the card change.
+
+**Solution**: Delete removes the file and its backup, and acks only when both are gone. Scan skips a bad name or empty file and strips `.pov` before the 31-character check. A tombstone is saved before the file is removed and keeps the deleted CRC, so the same bytes stay deleted across a failed save or power loss. Tombstone clearing asks for a fresh peer manifest, saves an ignored revision, and resumes after a successful scan.
+
+**Prevention**: Do not restore a backup after a finished delete. Do not report a delete that did not remove the file.
+
+---
+
+### 2026-12-29 — BUG-031: Rename could change one card without a sync record
+
+**Issue**: `storageRenameLocal` renamed the image and rewrote bank references before it loaded the manifest. If that load failed, the card had already changed, the rename was not recorded, and the peer was not told. Upload, delete, bank, pattern, and sequence writes had the same order: the card changed, then sync tried to record it.
+
+**Root Cause**: The manifest check ran after the card mutation.
+
+**Solution**: Each of those paths loads the manifest and checks that the change can be recorded before the card is changed. A rename that cannot be recorded afterward is reversed. Failure recovery copies the pairing leader onto the follower when revision cannot settle the cards, unless the leader card is blank or unreadable.
+
+**Prevention**: Do not change paired storage until the manifest can record that change.
+
+---
+
+### 2026-12-29 — BUG-030: Paired storage could wipe history or report a false match
+
+**Issue**: A failed manifest read was treated as an empty table and the next save wrote that empty table over `/poi_sync/manifest.bin`. UART `0x25` commit deleted the current file before renaming the replacement. Reconcile deleted banks without reloading RAM. A live announce marked storage synced before the file arrived. The manifest held 160 records. A failed card listing still finished the scan. A sequence or image show-copy timeout marked storage failed. A synced bank file could exceed the 24000-byte loader. A 32-character pattern name was saved locally and skipped by paired sync.
+
+**Root Cause**: Read failure, a missing file, and a corrupt manifest shared one empty-table path. Commit removed the destination first. Several success paths ignored the file, the listing, or the record table.
+
+**Solution**: A failed or corrupt manifest read keeps the previous history and reports failure. Commit moves the current file to `.bak` and restores it if the install fails. Reconcile reloads banks after a bank delete. An announce stays queued until the file CRC matches. The manifest holds 255 records. A failed listing does not finish the scan. Only a storage file timeout marks storage failed. Bank writes stay within 24000 bytes. Pattern names are 1–31 characters, and a name that cannot be synced is rejected.
+
+**Prevention**: Do not treat a failed read as an empty store. Do not delete the current file before the replacement is in place. Do not report `synced` until the file is present.
+
+---
+
+### 2026-12-29 — BUG-029: Mirrored upload stored the follower image by slot
+
+**Issue**: A mirrored image upload sent the slot, not the stem. The follower wrote `slotN` and later showed a different catalog entry. Duration fields also committed every keystroke, stored 250 ms for an empty field, and could store NaN.
+
+**Root Cause**: Content begin had no stem, and the follower apply path skipped `0x0C` and `0x24`. Duration inputs wrote on every change.
+
+**Solution**: Content begin carries the stem. The follower stores with `0x0C` and `0x02` and, in mirror mode, loads by stem. Duration inputs commit on blur or Enter and restore the previous value when the field is empty or invalid.
+
+**Prevention**: Paired storage is keyed by stem. Host tests require an image begin to carry that stem.
+
+---
+
+### 2026-12-29 — BUG-028: Rejected bank-file begin left an oversized write length
+
+**Issue**: UART `0x19` write-begin stored the requested length, then rejected values above 24000. A later chunk could `memcpy` past the 24000-byte bank write buffer.
+
+**Root Cause**: The size check ran after `g_bankWriteLen` was assigned, and write-chunk trusted that stored length.
+
+**Solution**: Reject the length before storing it, clear the write length on reject, and require every chunk to fit both the accepted length and `kBankFileMaxBytes`.
+
+**Prevention**: Bound a buffer write from the buffer size, not from a length that a rejected command left behind.
+
+---
+
+### 2026-12-29 — BUG-027: Bank save, default-show catalog, and silent upload
+
+**Issue**: A failed bank save or delete left the ESP32 RAM copy changed. After a catalog refresh the default show could pick the picture already on the strip. Standard banks honored a per-entry `durationMs`. UART `0x02` stopped the default show before the frame was accepted, and a `show=0` upload replaced the picture on the strip.
+
+**Root Cause**: Save and delete mutated `g_banksDoc` before the SD write. The default show reused a stale catalog index. `bankHoldMs` treated any integer `durationMs` as an override. Upload wrote `g_sdPlay` and called `stopDefaultShow()` up front.
+
+**Solution**: Restore the RAM bank document when the SD write fails, and stop playback only after a successful delete. Re-find the current default-show image by stem after the catalog refresh. `0x02` stores into the preload buffer and SD; `show=0` leaves the display alone, and a shown upload is loaded by stem with `0x24`. A later owner direction replaced the standard/show split: every bank keeps a default duration, and an entry uses `durationMs` only when that override is set.
+
+**Prevention**: Mutate bank RAM only after a successful card write, or restore it. Identify the showing default-show image by stem, not by catalog index. Keep an entry without `durationMs` on the bank default. Treat `0x02` as a store.
+
+---
+
+### 2026-12-29 — BUG-026: Bank review issues from the SPIFFS playlist design
+
+**Issue**: PR #239 review found starter preload form order, starter slots overlapping user slots, generated-entry mirroring that overwrote follower pattern slot 18, `/api/pattern` leaving a generated bank entry on screen, `/api/sd/load` not stopping playback, display handlers cancelling playback before validation, a non-atomic `/banks.json` save, and Banks editor autosave races.
+
+**Root Cause**: Banks lived in ESP32 SPIFFS, image entries were RAM slots, and several handlers stopped the clock before checking the request.
+
+**Solution**: Images persist on the Teensy SD card and banks name file stems. Generated follower cues use ESP-NOW `MSG_BANK_CUE` (`0x14`). Pattern, mode, sequence, live, and SD load clear bank state after the request is valid. Bank saves write a temp file and recover from tmp/bak. The Banks editor flushes autosave before leaving or reloading.
+
+**Prevention**: Validate a display request before cancelling bank playback. Keep bank files on the Teensy card and write them atomically.
+
+---
+
 ### 2026-12-20 — BUG-025: Wi-Fi AP failed with ESP_ERR_NO_MEM after BLE started
 
 **Issue**: On an ESP32-S3 N16R8, firmware built from `main` (`e3bf7b2`) used 81.5% static RAM (267020 of 327680 bytes). BLE initialized, then `esp_wifi_init` returned 257 (`ESP_ERR_NO_MEM`) with `Expected to init 4 rx buffer, actual is 1`. The AP stayed at `0.0.0.0` and `POV-POI-WiFi` never appeared. The same board booted Wi-Fi AP, BLE, and ESP-NOW together at `facd33b`, before PRs #231–#234.

@@ -6,6 +6,10 @@ Follow [AGENTS.md](AGENTS.md). That file is the ruleset for every coding agent. 
 
 The rotation center is the performer's hand, not LED 0 and not the middle of the strip. The strip is offset from that center (default 60 cm to the middle) and sweeps an arc. Columns advance at `degreesPerColumn` (auto: LED pitch over that radius, 0.66 degrees at 60 cm with 144 LEDs/m) and the bitmap tiles when the column index wraps. Do not stretch one image to 360 degrees, do not polar-map the picture around a hub LED, and do not compensate inner and outer LEDs with different radii. The full rule is in [AGENTS.md](AGENTS.md). Change it only if the owner asks.
 
+## Paired storage: user files match on every paired poi
+
+Images, banks, saved patterns, and sequences on the SD card must match on every paired poi, in mirror mode and in independent mode. A change on one poi is copied under the same filename or stem. Hardware settings stay local. The full rule is in [AGENTS.md](AGENTS.md). Change it only if the owner asks.
+
 ## While editing firmware
 
 - LED loops use the runtime range `g_displayLedStart` and `g_displayLeds`. `NUM_LEDS` stays 32. `DEFAULT_SACRIFICIAL_LEDS` is 0.

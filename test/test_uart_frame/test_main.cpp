@@ -274,6 +274,37 @@ void testReplyMustMatchTheCommand() {
   TEST_ASSERT_EQUAL_UINT8(0, uartCommandDataMarker(0x05, 0, 0));
 }
 
+void testBankFileReadReplyIsCountedAndBelongsToRead() {
+  const uint8_t readReq[] = {0, 0, 0, 200};
+  const uint8_t writeReq[] = {1, 0, 10};
+  const uint8_t frame[] = {0xFF, 0xC5, 0x06, 0x00, 0x02, 0x00, 0x00, 0x01, 0x7B, 0xFE};
+  TEST_ASSERT_EQUAL_UINT8(0xC5, uartCommandDataMarker(0x19, readReq, 4));
+  TEST_ASSERT_EQUAL_UINT8(0, uartCommandDataMarker(0x19, writeReq, 3));
+  TEST_ASSERT_EQUAL_UINT32(10, uartCountedReplyFrameLength(frame, sizeof(frame)));
+  TEST_ASSERT_EQUAL(kUartFrameReady, uartReplyFrameStatus(frame, sizeof(frame), 64));
+  TEST_ASSERT_EQUAL_INT(1, uartReplyBelongsToCommand(0x19, readReq, 4, frame, sizeof(frame)));
+  TEST_ASSERT_EQUAL_INT(0, uartReplyBelongsToCommand(0x19, writeReq, 3, frame, sizeof(frame)));
+  uint8_t ble[16];
+  const uint32_t n = uartReplyToBleNotify(frame, sizeof(frame), ble, sizeof(ble));
+  TEST_ASSERT_EQUAL_UINT32(9, n);
+  TEST_ASSERT_EQUAL_UINT8(0xD0, ble[0]);
+  TEST_ASSERT_EQUAL_UINT8(0xC5, ble[1]);
+  TEST_ASSERT_EQUAL_UINT8(0x00, ble[2]);
+  TEST_ASSERT_EQUAL_UINT8(0xD1, ble[8]);
+}
+
+void testStoreFileReadReplyIsCounted() {
+  const uint8_t readReq[] = {1, 1, 4, 's', 't', 'a', 'r', 0, 0, 200};
+  const uint8_t writeReq[] = {2, 1, 4, 's', 't', 'a', 'r', 0, 10};
+  const uint8_t frame[] = {0xFF, 0xC6, 0x06, 0x00, 0x02, 0x00, 0x00, 0x01, 0x7B, 0xFE};
+  TEST_ASSERT_EQUAL_UINT8(0xC6, uartCommandDataMarker(0x25, readReq, sizeof(readReq)));
+  TEST_ASSERT_EQUAL_UINT8(0, uartCommandDataMarker(0x25, writeReq, sizeof(writeReq)));
+  TEST_ASSERT_EQUAL_UINT32(10, uartCountedReplyFrameLength(frame, sizeof(frame)));
+  TEST_ASSERT_EQUAL(kUartFrameReady, uartReplyFrameStatus(frame, sizeof(frame), 64));
+  TEST_ASSERT_EQUAL_INT(1, uartReplyBelongsToCommand(0x25, readReq, sizeof(readReq), frame, sizeof(frame)));
+  TEST_ASSERT_EQUAL_INT(0, uartReplyBelongsToCommand(0x25, writeReq, sizeof(writeReq), frame, sizeof(frame)));
+}
+
 void testNameListLongerThanBleCommandBufferStillFitsUart() {
   // A list reply can exceed the 1024-byte BLE command buffer. The UART
   // parser cap is 4100, and the frame is still sized by the name lengths.
@@ -351,6 +382,8 @@ int main(int argc, char** argv) {
   RUN_TEST(testBleNotifyKeepsStatusAndBatteryPayload);
   RUN_TEST(testLateAckAfterTimeoutIsDiscardedOnce);
   RUN_TEST(testReplyMustMatchTheCommand);
+  RUN_TEST(testBankFileReadReplyIsCountedAndBelongsToRead);
+  RUN_TEST(testStoreFileReadReplyIsCounted);
   RUN_TEST(testNameListLongerThanBleCommandBufferStillFitsUart);
   return UNITY_END();
 }

@@ -33,6 +33,8 @@ void testPayloadRejectsBadIndexCountAndPattern() {
   payload[1] = 1;
 
   payload[3] = (uint8_t)(kSequenceItemPatternFlag | 19);
+  TEST_ASSERT_TRUE(sequencePayloadValid(payload, 6));
+  payload[3] = (uint8_t)(kSequenceItemPatternFlag | 20);
   TEST_ASSERT_FALSE(sequencePayloadValid(payload, 6));
   payload[3] = 5;
 

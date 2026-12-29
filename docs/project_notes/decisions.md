@@ -414,3 +414,46 @@ The axis, bus, filter, minimum rate, and fixed-timing fallback below still stand
 **Consequences**: `POST /api/pattern` speed still sets Fire. Gyro and mic modulate on the Teensy. APA102 and SK9822 builds share the same heat step. Host tests cover the bounds, the step gate, handle-to-tip drift, and the quiet-mic fallback. See [CREDITS.md](../../CREDITS.md) for Mark Kriegsman / Fire2012.
 
 ---
+
+### ADR-028: Banks are saved playlists; the ESP32 owns the entry clock
+
+**Date**: 2026-12-28
+**Status**: Superseded by ADR-029
+
+**Context**: The Pattern Library showed one fixed starter Bank A grid. Jordan's model: a bank is filled from storage ahead of time, saved, editable, and loading it starts playback entry by entry. Standard banks have one interval for every entry, play in order and loop by default, or pick a random entry from the same bank each interval. Show banks set each entry's duration individually. Fire and the music-reactive patterns need explicit access, both solo and as bank entries. The Teensy sequence player caps at 10 items and pattern slots conflate slot and type.
+
+**Decision**: Saved banks persist as JSON in ESP32 SPIFFS (`/banks.json`, seeded Starter Bank A; `uploadfs` resets them). The ESP32 owns the playback clock and cues one entry at a time to the Teensy with UART `0x18` (entry/pause/resume/stop; kind blackout/image slot/generated type, `BankPlaylist.h`). Generated entries render by type on the Teensy from an ephemeral pattern, overwriting no user slot. Entries mirror to a paired poi through the existing ESP-NOW show state (generated via pattern slot 18 on followers). Playback runs from a snapshot; edits save without disturbing it. Limits: 16 banks, 32 entries, 250 ms–1 h per entry. Starter images upload to slots 5–17 before playback (`POST /api/image` form fields `slot`, `show=0`).
+
+**Alternatives**: Run the clock on the Teensy as a bigger sequence. Rejected: banks are edited in the ESP32 web UI, ESP-NOW show mirroring already lives on the ESP32, and a Teensy clock would need the whole bank plus edit sync over UART. Store banks on Teensy microSD. Rejected for this change: the ESP32 would have to read them over UART and MTP-mount conflicts apply; SPIFFS keeps banks next to the editor. Configure a dedicated pattern slot for generated entries on the leader too. Rejected: it would clobber a user pattern slot.
+
+**Consequences**: Bank definitions do not sync between poi yet; only the playing entry mirrors, and image data must already exist on the follower (starter preload mirrors through the existing image copy). BLE display commands bypass the ESP32 bank clock, so a BLE mode change is overridden at the next bank entry. Idle Embers does not exist in firmware yet and is not offered. Hardware validation is still pending.
+
+---
+
+### ADR-029: SD images, Teensy default show, banks on the card
+
+**Date**: 2026-12-29
+**Status**: Active
+
+**Context**: Images and banks needed to survive an ESP32 reflash, and a fresh poi had to show something useful on boot even when the ESP32 was absent. A fixed Starter Bank A was the wrong default: the owner asked for a shuffle of whatever is actually on the card.
+
+**Decision**: Native `.pov` files in `/poi_images` are the source of truth. POV1 files stay readable and convert after load. The Teensy holds the current and next picture in PSRAM. With no bank selected, including on boot, the Teensy plays every catalogued SD image for 30 seconds and picks the next at random, with no immediate repeat when more than one file exists. Demo pictures that live only in RAM do not count. No card or no images falls back to pattern 19, a whole-strip color fade that still respects `MAX_BRIGHTNESS`. Banks persist in `/poi_banks/banks.json` on the same card and name images by file stem. There is one bank type: a default duration, optional per-entry duration overrides, in-order loop, and a saved random switch. An entry with no override follows the default, including after the default changes. The ESP32 still owns a selected bank's clock and cues UART `0x18`. Starter images stay optional (`POST /api/sd/starters`); boot does not seed Starter Bank A.
+
+**Alternatives**: Keep banks in ESP32 SPIFFS. Rejected: `uploadfs` would wipe them. Auto-install starter images and seed Starter Bank A. Rejected by the later owner direction. Stretch one image across 360 degrees. Rejected by the spin-geometry rule.
+
+**Consequences**: A fresh card needs `.pov` files in `/poi_images` before the shuffle can run. Paired poi need the same image ids on both cards. Hardware validation is still pending.
+
+---
+
+### ADR-030: Paired poi keep identical user storage
+
+**Date**: 2026-12-29
+**Status**: Active
+
+**Context**: The owner has said more than once that storage between paired poi must be identical. Mirror mode previously copied an upload by slot, and only while mirror was on. The follower could show a different file than the stem that was uploaded. Banks, patterns, and sequences were not copied. A peer that was offline missed the change.
+
+**Decision**: Any new or changed user storage on a poi is mirrored to paired poi: images, banks, saved patterns, and sequences. The copy uses the same filename or stem, in mirror mode and in independent mode, whichever poi made the change. The follower stores the image by stem and, in mirror mode, loads that stem. Rename is UART `0x25` and rewrites bank references on both cards. Revisions live in `/poi_sync/manifest.bin`. A missing name is not a delete. Only a newer tombstone deletes. A card change is made only after the manifest can record it. A properly recorded newer change still wins, including a follower edit made while the leader was offline. The pairing leader, the lowest MAC among saved peers, is the recovery source. When sync is recovering from a failure, or revisions cannot settle a disagreement, the follower copies the leader. A blank card is filled from the peer and does not wipe the other card. If the leader card is blank or unreadable, the follower is not erased and that state is reported. The lower MAC drives reconnect reconcile. Transfers stay authenticated and are not echoed. Battery limits, LED config, gyro calibration, and pairing keys stay local. A tombstone is dropped only after both poi have durably applied that deletion and both files are gone. The manifest clock makes a later file of the same name newer than any remaining tombstone. The rule is at the top of AGENTS.md.
+
+**Alternatives**: Copy storage only in mirror mode. Rejected: the owner required identical storage whenever the poi are paired. Treat a missing file as a delete. Rejected: a blank card would wipe the peer. Last writer by clock. Rejected: the poi clocks are not a shared wall clock; revisions are. Drop a tombstone as soon as the local delete finishes. Rejected: the peer may still hold the file, and a later re-create could lose to a tombstone the other card has not dropped. Keep the local file on an equal-revision conflict. Rejected for recovery: the owner asked the follower to match the leader when revision cannot settle the cards.
+
+**Consequences**: `GET /api/storage/sync` reports whether the peer copy is queued, offline, failed, or in conflict. A failed read or write keeps the previous file and the saved manifest, and it does not report `synced`. A USB copy onto one card is a local edit on the next scan. Tombstones clear after both poi have applied the deletion, so repeated upload and delete cycles do not fill the 255-slot table while the peer stays online. An offline peer keeps the tombstone until reconnect. Hardware validation on two real poi is still pending.

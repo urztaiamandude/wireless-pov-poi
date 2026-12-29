@@ -6,9 +6,9 @@ This repository is MIT licensed. See [LICENSE](LICENSE).
 
 The sync change that saves pairing and rebroadcasts the show uses two of those ideas: Supernova's repeated full-state broadcast, and SmartPoi's single publisher. The code in `firmware/esp32_firmware/src/sync_logic.h` and `espnow_sync.h` says so at the top.
 
-The Pattern Library and starter Bank A work in `firmware/esp32_firmware/webui/components/StarterBank.tsx`, `firmware/esp32_firmware/webui/starterBank.ts`, and `scripts/generate_starter_bank.py` draws inspiration from WLED, Open Pixel Poi, and SmartPoi. Those files name the authors. No source from those projects is copied.
+The Banks playlist UI and starter Bank A work in `firmware/esp32_firmware/webui/components/Banks.tsx`, `firmware/teensy_firmware/BankPlaylist.h`, `firmware/esp32_firmware/webui/starterBank.ts`, and `scripts/generate_starter_bank.py` draws inspiration from WLED, Open Pixel Poi, and SmartPoi. Those files name the authors. No source from those projects is copied.
 
-Roaring Fire in `firmware/esp32_firmware/webui/roaringFire.ts` reproduces NumPy's `default_rng` stream (SeedSequence and PCG64) so the Pattern Library matches `scripts/generate_starter_bank.py`. NumPy is BSD-3-Clause, NumPy Developers. https://github.com/numpy/numpy
+Roaring Fire in `firmware/esp32_firmware/webui/roaringFire.ts` reproduces NumPy's `default_rng` stream (SeedSequence and PCG64) so the Banks UI matches `scripts/generate_starter_bank.py`. NumPy is BSD-3-Clause, NumPy Developers. https://github.com/numpy/numpy
 
 The other projects are listed because the gap analysis draws on them. The sync change does not take code or behavior from them.
 
@@ -27,7 +27,7 @@ The gap analysis uses the guide and that code for a broadcast controller, folder
 - Author: GitHub owner `tomjuggler`, profile name Tom. The README points at https://www.circusscientist.com/ and Magic Poi. It does not give a legal name beyond that.
 - License: none. The repository has no LICENSE file.
 
-The gap analysis uses it for ESP-NOW main/auxiliary state, a button, UDP pixels, and OTA. The sync firmware uses one idea: one poi publishes the show and the other applies it. Here the publisher is the lowest MAC, not a stored main/aux flag. The Pattern Library special slots (Fire, Blackout, Shuffle, Live Stream) and family grouping are inspired by SmartPoi's pattern families and special slots. No SmartPoi source is copied.
+The gap analysis uses it for ESP-NOW main/auxiliary state, a button, UDP pixels, and OTA. The sync firmware uses one idea: one poi publishes the show and the other applies it. Here the publisher is the lowest MAC, not a stored main/aux flag. The Banks quick-access tiles (Fire, music-reactive patterns, Blackout), the Generated / Reactive picker family, and bank playlists are inspired by SmartPoi's pattern families and special slots. No SmartPoi source is copied.
 
 ## SmartPoiOffline
 
@@ -43,9 +43,9 @@ The gap analysis notes the packed R3G3B2 pixel as a reference and does not recom
 - Author: GitHub owner `Mitchlol`, profile name Mitch Lustig. The README does not add another name.
 - License: GNU GPL-3.0 (repository LICENSE and the README).
 
-The gap analysis uses it for the button menu, battery UX, timed sequencer, BLE app, and current limiting. Those are not in this sync change. The starter Bank A / Pattern Library treats each pattern as an image the performer picks and uploads, which is the Open Pixel Poi idea. No GPL source is copied.
+The gap analysis uses it for the button menu, battery UX, timed sequencer, BLE app, and current limiting. Those are not in this sync change. Bank entries treat each pattern as an SD image or generated reference the performer picks into a saved bank, which builds on the Open Pixel Poi patterns-are-images and banks idea. No GPL source is copied.
 
-The BLE bridge reuses the Open-Pixel-Poi opcode numbers, including `CC_SET_PATTERN` (`0x04`) and `CC_SET_PATTERN_ALL` (`0x06`). Auto-cycle on `0x06` is that project's "play every stored pattern" idea, applied to this firmware's 19 pattern slots. Open-Pixel-Poi `CC_SET_PATTERN` uploads a bitmap; this poi's `0x04` body is the type-and-color pattern record in [docs/BLE_PROTOCOL.md](docs/BLE_PROTOCOL.md). No GPL source is copied.
+The BLE bridge reuses the Open-Pixel-Poi opcode numbers, including `CC_SET_PATTERN` (`0x04`) and `CC_SET_PATTERN_ALL` (`0x06`). Auto-cycle on `0x06` is that project's "play every stored pattern" idea, applied to this firmware's 20 pattern slots. Open-Pixel-Poi `CC_SET_PATTERN` uploads a bitmap; this poi's `0x04` body is the type-and-color pattern record in [docs/BLE_PROTOCOL.md](docs/BLE_PROTOCOL.md). No GPL source is copied.
 
 ## pov-library
 
@@ -70,7 +70,7 @@ The gap analysis uses it for angle-integrated columns, rest and spin gestures, a
 - Author: Christian Schwinne (GitHub `Aircoookie`) and individual WLED contributors. The LICENSE says "Copyright (c) 2016-present Christian Schwinne and individual WLED contributors". The README says it was originally created by Aircoookie and is now maintained by a community under the Open Home Foundation.
 - License: European Union Public Licence v1.2 or later (EUPL-1.2).
 
-The gap analysis uses it for audio analysis, presets, deep sleep, the battery usermod, and the POV Image effect. This sync change does not use those. The Pattern Library web shell is inspired by WLED's pattern-picker UI. No EUPL source is copied.
+The gap analysis uses it for audio analysis, presets, deep sleep, the battery usermod, and the POV Image effect. This sync change does not use those. The Banks web shell is inspired by WLED's preset/playlist-style pattern-picker UI. No EUPL source is copied.
 
 ## FastLED
 
