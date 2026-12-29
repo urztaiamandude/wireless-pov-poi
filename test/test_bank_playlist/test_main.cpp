@@ -23,6 +23,8 @@ void testDurationClamp() {
   TEST_ASSERT_EQUAL_UINT32(kBankDurationMaxMs, bankClampDurationMs(99999999u));
   TEST_ASSERT_EQUAL_UINT32(5000, bankEntryDurationMs(10000, 1, 5000));
   TEST_ASSERT_EQUAL_UINT32(10000, bankEntryDurationMs(10000, 0, 5000));
+  // No override follows a later change of the bank default.
+  TEST_ASSERT_EQUAL_UINT32(15000, bankEntryDurationMs(15000, 0, 5000));
 }
 
 void testInOrderStepping() {

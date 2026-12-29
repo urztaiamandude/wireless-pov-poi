@@ -11,10 +11,11 @@ import { getDeviceBase } from '../deviceAddress';
  * Images live on the Teensy SD card. Banks persist next to them in
  * /poi_banks/banks.json so reflashing ESP32 SPIFFS cannot wipe them.
  * Loading a bank starts playback: the ESP32 clock steps entry by entry
- * and cues the Teensy with UART 0x18. Standard banks have one interval
- * for every entry, play in order and loop by default, or pick a random
- * entry from the same bank each interval. Show banks give every entry
- * its own duration.
+ * and cues the Teensy with UART 0x18. Each bank has a default duration.
+ * An entry may override that duration; an entry with no override follows
+ * the default, including after the default is changed. In-order playback
+ * loops back to the beginning. A random switch, saved with the bank,
+ * picks the next entry from the same bank after each duration.
  *
  * When no bank is selected, the Teensy plays every SD image for 30 s
  * and picks the next one at random. An empty or missing card falls
@@ -36,7 +37,6 @@ import { getDeviceBase } from '../deviceAddress';
  */
 
 type EntryKind = 'image' | 'generated' | 'blackout';
-type BankKind = 'standard' | 'show';
 
 interface BankEntry {
   kind: EntryKind;
@@ -49,7 +49,6 @@ interface BankEntry {
 interface Bank {
   id: string;
   name: string;
-  kind: BankKind;
   intervalMs: number;
   mode: 'in-order' | 'random';
   loop: boolean;
@@ -106,6 +105,10 @@ async function api(path: string, body?: unknown): Promise<any> {
 
 function imageStem(name: string): string {
   return name.replace(/\.pov$/i, '');
+}
+
+function entryHoldMs(entry: BankEntry, intervalMs: number): number {
+  return entry.durationMs ?? intervalMs;
 }
 
 const Banks: React.FC = () => {
@@ -169,9 +172,9 @@ const Banks: React.FC = () => {
     });
   };
 
-  const createBank = (kind: BankKind) => {
-    void run(`create-${kind}`, async () => {
-      const json = await api('/api/banks/create', { kind });
+  const createBank = () => {
+    void run('create-bank', async () => {
+      const json = await api('/api/banks/create', {});
       setBanks((prev) => [...prev, json.bank]);
       setEditingId(json.bank.id);
       setFocusRename(true);
@@ -334,33 +337,21 @@ const Banks: React.FC = () => {
       <section aria-label="Create a new bank" className="bg-slate-900 border border-cyan-900 rounded-xl p-4">
         <h3 className="text-lg font-semibold text-white">Create a new bank</h3>
         <p className="text-sm text-slate-400 mt-1 mb-3">
-          Start an empty saved bank here. Either choice opens its editor page
-          immediately, with the rename field ready.
+          Start an empty saved bank here. The editor opens immediately, with
+          the rename field ready. Each bank has a default duration; any entry
+          can override it.
         </p>
-        <div className="grid sm:grid-cols-2 gap-2">
-          <button
-            type="button"
-            disabled={busy !== null}
-            onClick={() => createBank('standard')}
-            className="rounded-xl border border-cyan-700 bg-cyan-950 px-4 py-3 text-left text-cyan-100 hover:bg-cyan-900/60 disabled:opacity-50"
-          >
-            <span className="flex items-center gap-2 font-semibold"><Plus size={18} /> New standard bank</span>
-            <span className="block text-xs text-cyan-300/70 mt-1">
-              One interval for every entry · in order or random · loops by default
-            </span>
-          </button>
-          <button
-            type="button"
-            disabled={busy !== null}
-            onClick={() => createBank('show')}
-            className="rounded-xl border border-purple-700 bg-purple-950 px-4 py-3 text-left text-purple-100 hover:bg-purple-900/60 disabled:opacity-50"
-          >
-            <span className="flex items-center gap-2 font-semibold"><Plus size={18} /> New show bank</span>
-            <span className="block text-xs text-purple-300/70 mt-1">
-              Custom duration for each entry · built for a timed show
-            </span>
-          </button>
-        </div>
+        <button
+          type="button"
+          disabled={busy !== null}
+          onClick={() => createBank()}
+          className="rounded-xl border border-cyan-700 bg-cyan-950 px-4 py-3 text-left text-cyan-100 hover:bg-cyan-900/60 disabled:opacity-50"
+        >
+          <span className="flex items-center gap-2 font-semibold"><Plus size={18} /> New bank</span>
+          <span className="block text-xs text-cyan-300/70 mt-1">
+            Default duration, optional per-entry times, in order or random
+          </span>
+        </button>
       </section>
 
       <section aria-label="Saved banks" className="space-y-2">
@@ -369,9 +360,10 @@ const Banks: React.FC = () => {
         </h3>
         {banks.map((bank) => {
           const playing = playback?.active && !playback.solo && playback.bankId === bank.id;
-          const totalMs = bank.kind === 'show'
-            ? bank.entries.reduce((sum, e) => sum + (e.durationMs ?? 10000), 0)
-            : bank.intervalMs * bank.entries.length;
+          const totalMs = bank.entries.reduce(
+            (sum, e) => sum + entryHoldMs(e, bank.intervalMs),
+            0,
+          );
           return (
             <article
               key={bank.id}
@@ -391,10 +383,8 @@ const Banks: React.FC = () => {
                     )}
                   </h4>
                   <p className="text-sm text-slate-400">
-                    {bank.kind === 'show' ? 'Show bank' : 'Standard bank'} ·{' '}
-                    {bank.entries.length} entries · {(totalMs / 1000).toFixed(0)}s{' '}
-                    {bank.kind === 'show' ? 'total' : `at ${bank.intervalMs / 1000}s each`} ·{' '}
-                    {bank.kind === 'standard' ? `${bank.mode} · ` : ''}
+                    {bank.entries.length} entries · default {bank.intervalMs / 1000}s ·{' '}
+                    {(totalMs / 1000).toFixed(0)}s total · {bank.mode} ·{' '}
                     {bank.loop ? 'loops' : 'plays once'}
                   </p>
                   <p className="text-xs text-slate-500 mt-1">
@@ -610,7 +600,7 @@ const BankEditor: React.FC<BankEditorProps> = ({
 
   const totalMs = useMemo(
     () => bank.entries.reduce(
-      (sum, e) => sum + (bank.kind === 'show' ? (e.durationMs ?? 10000) : bank.intervalMs),
+      (sum, e) => sum + entryHoldMs(e, bank.intervalMs),
       0,
     ),
     [bank],
@@ -629,10 +619,7 @@ const BankEditor: React.FC<BankEditorProps> = ({
       setError('A bank holds at most 32 entries.');
       return;
     }
-    const next = bank.kind === 'show' && entry.durationMs === undefined
-      ? { ...entry, durationMs: 10000 }
-      : entry;
-    update({ ...bank, entries: [...bank.entries, next] });
+    update({ ...bank, entries: [...bank.entries, entry] });
   };
 
   return (
@@ -673,85 +660,69 @@ const BankEditor: React.FC<BankEditorProps> = ({
             className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xl font-semibold text-white outline-none focus:border-cyan-500"
           />
           <p className="text-xs text-slate-500 mt-1">
-            {bank.kind === 'show' ? 'Show bank' : 'Standard bank'} ·{' '}
             {saveState === 'saved' ? 'Saved' : saveState === 'saving' ? 'Saving…' : 'Unsaved changes'}
           </p>
         </div>
 
-        {bank.kind === 'standard' ? (
-          <div className="grid sm:grid-cols-3 gap-4">
-            <div>
-              <label htmlFor="bank-interval" className="block text-sm text-slate-300 mb-1">
-                Interval: <span className="font-semibold text-white">{bank.intervalMs / 1000}s</span> per entry
-              </label>
-              <input
-                id="bank-interval"
-                type="range"
-                min={1}
-                max={60}
-                step={1}
-                value={Math.round(bank.intervalMs / 1000)}
-                onChange={(e) =>
-                  update({ ...bank, intervalMs: Number(e.target.value) * 1000 })}
-                className="w-full accent-cyan-400"
-              />
-            </div>
-            <div>
-              <span className="block text-sm text-slate-300 mb-1">Order</span>
-              <div className="flex gap-2" role="group" aria-label="Playback order">
-                {(['in-order', 'random'] as const).map((mode) => (
-                  <button
-                    key={mode}
-                    type="button"
-                    aria-pressed={bank.mode === mode}
-                    onClick={() => update({ ...bank, mode })}
-                    className={`px-3 py-2 rounded-lg text-sm font-medium ${
-                      bank.mode === mode
-                        ? 'bg-cyan-600 text-white'
-                        : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-                    }`}
-                  >
-                    {mode === 'in-order' ? 'In order' : 'Random'}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <label className="text-sm text-slate-300 self-end pb-2">
-              <input
-                type="checkbox"
-                checked={bank.loop}
-                onChange={(e) => update({ ...bank, loop: e.target.checked })}
-                className="mr-2 accent-cyan-500"
-              />
-              Loop back to the beginning
-            </label>
-          </div>
-        ) : (
+        <div className="grid sm:grid-cols-3 gap-4">
           <div>
-            <p className="text-sm text-slate-300">
-              Total show runtime: <span className="font-semibold text-white">{(totalMs / 1000).toFixed(1)}s</span>
-            </p>
-            {bank.entries.length > 0 && (
-              <div className="flex h-4 rounded overflow-hidden mt-2" aria-hidden>
-                {bank.entries.map((entry, i) => (
-                  <div
-                    key={i}
-                    title={`${entry.name}: ${(entry.durationMs ?? 10000) / 1000}s`}
-                    className={i % 2 ? 'bg-purple-500' : 'bg-cyan-500'}
-                    style={{ width: `${((entry.durationMs ?? 10000) / totalMs) * 100}%` }}
-                  />
-                ))}
-              </div>
-            )}
-            <label className="text-sm text-slate-300 block mt-3">
-              <input
-                type="checkbox"
-                checked={bank.loop}
-                onChange={(e) => update({ ...bank, loop: e.target.checked })}
-                className="mr-2 accent-purple-500"
-              />
-              Loop the show
+            <label htmlFor="bank-interval" className="block text-sm text-slate-300 mb-1">
+              Default duration: <span className="font-semibold text-white">{bank.intervalMs / 1000}s</span>
             </label>
+            <input
+              id="bank-interval"
+              type="number"
+              min={0.25}
+              step={0.5}
+              value={bank.intervalMs / 1000}
+              aria-label="Default duration in seconds"
+              onChange={(e) =>
+                update({
+                  ...bank,
+                  intervalMs: Math.max(250, Math.round(Number(e.target.value) * 1000)),
+                })}
+              className="w-24 rounded bg-slate-950 border border-slate-700 px-2 py-1 text-white"
+            />
+            <span className="text-sm text-slate-400 ml-2">seconds</span>
+            <p className="text-xs text-slate-500 mt-1">
+              Entries without their own duration follow this, including after it changes.
+            </p>
+          </div>
+          <label className="text-sm text-slate-300 self-start pt-6">
+            <input
+              type="checkbox"
+              checked={bank.mode === 'random'}
+              onChange={(e) => update({ ...bank, mode: e.target.checked ? 'random' : 'in-order' })}
+              className="mr-2 accent-cyan-500"
+            />
+            Random
+          </label>
+          <label className="text-sm text-slate-300 self-start pt-6">
+            <input
+              type="checkbox"
+              checked={bank.loop}
+              onChange={(e) => update({ ...bank, loop: e.target.checked })}
+              className="mr-2 accent-cyan-500"
+            />
+            Loop back to the beginning
+          </label>
+        </div>
+        <p className="text-sm text-slate-300">
+          Total runtime: <span className="font-semibold text-white">{(totalMs / 1000).toFixed(1)}s</span>
+        </p>
+        {bank.entries.length > 0 && totalMs > 0 && (
+          <div className="flex h-4 rounded overflow-hidden" aria-hidden>
+            {bank.entries.map((entry, i) => {
+              const hold = entryHoldMs(entry, bank.intervalMs);
+              return (
+                <div
+                  key={i}
+                  title={`${entry.name}: ${hold / 1000}s`}
+                  className={i % 2 ? 'bg-purple-500' : 'bg-cyan-500'}
+                  style={{ width: `${(hold / totalMs) * 100}%` }}
+                />
+              );
+            })}
           </div>
         )}
       </section>
@@ -791,26 +762,41 @@ const BankEditor: React.FC<BankEditorProps> = ({
                 Show
               </button>
             )}
-            {bank.kind === 'show' && (
-              <label className="text-sm text-slate-300">
-                <input
-                  type="number"
-                  min={0.25}
-                  step={0.5}
-                  value={(entry.durationMs ?? 10000) / 1000}
-                  aria-label={`Duration for ${entry.name} in seconds`}
-                  onChange={(e) => {
-                    const entries = [...bank.entries];
-                    entries[index] = {
-                      ...entry,
-                      durationMs: Math.max(250, Math.round(Number(e.target.value) * 1000)),
-                    };
-                    update({ ...bank, entries });
-                  }}
-                  className="w-20 rounded bg-slate-950 border border-slate-700 px-2 py-1 text-white"
-                />{' '}
-                s
-              </label>
+            <label className="text-sm text-slate-300">
+              <input
+                type="number"
+                min={0.25}
+                step={0.5}
+                value={entryHoldMs(entry, bank.intervalMs) / 1000}
+                aria-label={`Duration for ${entry.name} in seconds`}
+                onChange={(e) => {
+                  const entries = [...bank.entries];
+                  entries[index] = {
+                    ...entry,
+                    durationMs: Math.max(250, Math.round(Number(e.target.value) * 1000)),
+                  };
+                  update({ ...bank, entries });
+                }}
+                className="w-20 rounded bg-slate-950 border border-slate-700 px-2 py-1 text-white"
+              />{' '}
+              s
+            </label>
+            {entry.durationMs !== undefined ? (
+              <button
+                type="button"
+                onClick={() => {
+                  const entries = [...bank.entries];
+                  const cleared = { ...entry };
+                  delete cleared.durationMs;
+                  entries[index] = cleared;
+                  update({ ...bank, entries });
+                }}
+                className="px-2 py-1 rounded-lg text-xs font-semibold bg-slate-800 text-slate-100 hover:bg-slate-700"
+              >
+                Use default
+              </button>
+            ) : (
+              <span className="text-xs text-slate-500">default</span>
             )}
             <div className="flex gap-1">
               <IconButton label={`Move ${entry.name} up`} onClick={() => move(index, -1)}>

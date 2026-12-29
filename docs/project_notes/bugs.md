@@ -22,9 +22,9 @@ Entries are reverse-chronological. Search this file before debugging any recurri
 
 **Root Cause**: Save and delete mutated `g_banksDoc` before the SD write. The default show reused a stale catalog index. `bankHoldMs` treated any integer `durationMs` as an override. Upload wrote `g_sdPlay` and called `stopDefaultShow()` up front.
 
-**Solution**: Restore the RAM bank document when the SD write fails, and stop playback only after a successful delete. Re-find the current default-show image by stem after the catalog refresh. Standard banks drop `durationMs` and hold `intervalMs`. `0x02` stores into the preload buffer and SD; `show=0` leaves the display alone, and a shown upload is loaded by stem with `0x24`.
+**Solution**: Restore the RAM bank document when the SD write fails, and stop playback only after a successful delete. Re-find the current default-show image by stem after the catalog refresh. `0x02` stores into the preload buffer and SD; `show=0` leaves the display alone, and a shown upload is loaded by stem with `0x24`. A later owner direction replaced the standard/show split: every bank keeps a default duration, and an entry uses `durationMs` only when that override is set.
 
-**Prevention**: Mutate bank RAM only after a successful card write, or restore it. Identify the showing default-show image by stem, not by catalog index. Keep standard-bank timing on `intervalMs`. Treat `0x02` as a store.
+**Prevention**: Mutate bank RAM only after a successful card write, or restore it. Identify the showing default-show image by stem, not by catalog index. Keep an entry without `durationMs` on the bank default. Treat `0x02` as a store.
 
 ---
 

@@ -375,8 +375,13 @@ static bool saveBanks() {
   return g_teensyUart.commandAck(0x19, commit, 1, 1500) == kTeensyAckOk;
 }
 
+static String normalizeBank(JsonObject bank);
+
 static void loadBanks() {
   if (readBanksFromTeensy()) {
+    for (JsonObject bank : g_banksDoc["banks"].as<JsonArray>()) {
+      normalizeBank(bank);
+    }
     g_banksLoaded = true;
     Serial.printf("[BANKS] Loaded %u saved banks from SD\n",
                   (unsigned)g_banksDoc["banks"].as<JsonArray>().size());
@@ -408,16 +413,15 @@ static String normalizeBank(JsonObject bank) {
   if (name.length() == 0) name = "Untitled bank";
   if (name.length() > 48) name = name.substring(0, 48);
   bank["name"] = name;
-  String kind = bank["kind"] | "standard";
-  if (kind != "standard" && kind != "show") return "kind must be standard or show";
-  bank["kind"] = kind;
-  if (kind == "standard") {
-    uint32_t interval = bank["intervalMs"] | (int)kBankDefaultIntervalMs;
-    bank["intervalMs"] = (int)bankClampDurationMs(interval);
-    String mode = bank["mode"] | "in-order";
-    if (mode != "in-order" && mode != "random") return "mode must be in-order or random";
-    bank["mode"] = mode;
-  }
+  // One bank type. Older files may still carry kind standard/show;
+  // drop it so the saved playlist is just a default duration plus
+  // optional per-entry overrides.
+  bank.remove("kind");
+  uint32_t interval = bank["intervalMs"] | (int)kBankDefaultIntervalMs;
+  bank["intervalMs"] = (int)bankClampDurationMs(interval);
+  String mode = bank["mode"] | "in-order";
+  if (mode != "in-order" && mode != "random") return "mode must be in-order or random";
+  bank["mode"] = mode;
   if (!bank["loop"].is<bool>()) bank["loop"] = true;
   JsonArray entries = bank["entries"].as<JsonArray>();
   if (entries.isNull()) {
@@ -436,24 +440,21 @@ static String normalizeBank(JsonObject bank) {
     } else if (!bankEntryRefValid(bankEntryKindCode(entryKind.c_str()), ref)) {
       return "entry ref out of range";
     }
-    if (kind == "standard") {
-      // A standard bank holds every entry for intervalMs. Drop a
-      // leftover per-entry duration so a later kind change cannot
-      // revive it by accident.
-      entry.remove("durationMs");
-    } else if (entry["durationMs"].is<int>()) {
+    if (entry["durationMs"].is<int>()) {
       entry["durationMs"] = (int)bankClampDurationMs(entry["durationMs"].as<int>());
     } else {
-      entry["durationMs"] = (int)kBankDefaultIntervalMs;
+      // No override: the entry follows the bank default, including
+      // after that default is changed.
+      entry.remove("durationMs");
     }
   }
   return "";
 }
 
 static uint32_t bankHoldMs(JsonObject bank, JsonObject entry) {
-  const bool showBank = String(bank["kind"] | "standard") == "show";
-  const uint32_t fallback = showBank ? kBankDefaultIntervalMs : g_bankPlayback.intervalMs;
-  if (showBank && entry["durationMs"].is<int>()) {
+  (void)bank;
+  const uint32_t fallback = g_bankPlayback.intervalMs;
+  if (entry["durationMs"].is<int>()) {
     return bankEntryDurationMs(fallback, 1, (uint32_t)entry["durationMs"].as<int>());
   }
   return bankClampDurationMs(fallback);
@@ -614,15 +615,9 @@ void handleCreateBank() {
     server.send(400, "application/json", "{\"error\":\"too many banks (max 16)\"}");
     return;
   }
-  String kind = body["kind"] | "standard";
-  if (kind != "standard" && kind != "show") {
-    server.send(400, "application/json", "{\"error\":\"kind must be standard or show\"}");
-    return;
-  }
   JsonObject bank = banks.add<JsonObject>();
   bank["id"] = "bank-" + String(millis(), HEX) + "-" + String(esp_random() & 0xFFFF, HEX);
-  bank["name"] = body["name"] | (kind == "show" ? "New show bank" : "New standard bank");
-  bank["kind"] = kind;
+  bank["name"] = body["name"] | "New bank";
   bank["intervalMs"] = (int)kBankDefaultIntervalMs;
   bank["mode"] = "in-order";
   bank["loop"] = true;
@@ -828,7 +823,6 @@ void handleBankSolo() {
   }
   g_playbackDoc.clear();
   JsonObject bank = g_playbackDoc.to<JsonObject>();
-  bank["kind"] = "standard";
   JsonArray entries = bank["entries"].to<JsonArray>();
   entries.add(entry);
   g_bankPlayback.active = true;

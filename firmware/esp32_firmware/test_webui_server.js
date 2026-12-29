@@ -241,7 +241,7 @@ const routes = {
   'GET /api/banks': (req, res) => jsonResponse(res, 200, { banks: mockBanks, playback: mockPlayback }),
   'POST /api/banks/create': (req, res, body) => {
     const d = parseJsonBody(body);
-    const bank = { id: 'bank-' + Date.now().toString(16), name: d.kind === 'show' ? 'New show bank' : 'New standard bank', kind: d.kind === 'show' ? 'show' : 'standard', intervalMs: 10000, mode: 'in-order', loop: true, version: 1, entries: [] };
+    const bank = { id: 'bank-' + Date.now().toString(16), name: d.name || 'New bank', intervalMs: 10000, mode: 'in-order', loop: true, version: 1, entries: [] };
     mockBanks.push(bank);
     jsonResponse(res, 200, { status: 'ok', bank });
   },
@@ -263,7 +263,8 @@ const routes = {
     const bank = mockBanks.find((b) => b.id === d.id);
     if (!bank) return jsonResponse(res, 404, { error: 'bank not found' });
     if (!bank.entries.length) return jsonResponse(res, 400, { error: 'bank is empty' });
-    mockPlayback = { active: true, paused: false, solo: false, bankId: bank.id, bankName: bank.name, index: 0, count: bank.entries.length, entryName: bank.entries[0].name, entryDurationMs: bank.intervalMs, remainingMs: bank.intervalMs, mode: bank.mode, loop: bank.loop, intervalMs: bank.intervalMs };
+    const holdMs = bank.entries[0].durationMs ?? bank.intervalMs;
+    mockPlayback = { active: true, paused: false, solo: false, bankId: bank.id, bankName: bank.name, index: 0, count: bank.entries.length, entryName: bank.entries[0].name, entryDurationMs: holdMs, remainingMs: holdMs, mode: bank.mode, loop: bank.loop, intervalMs: bank.intervalMs };
     jsonResponse(res, 200, { banks: mockBanks, playback: mockPlayback });
   },
   'POST /api/banks/control': (req, res, body) => {

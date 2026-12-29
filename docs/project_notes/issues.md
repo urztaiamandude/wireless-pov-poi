@@ -86,7 +86,8 @@ Current issue tracker aligned to the present repository structure.
 
 - 2026-12-28: Bank playlists — saved standard/show banks on the ESP32, UART 0x18 entry cues to the Teensy, quick-access Fire/music-reactive, Banks UI replacing the fixed Pattern Library grid. ADR-028.
 - 2026-12-29: SD images are the source of truth. Default show shuffles every SD image for 30 s, or color-fades when the card is empty or missing. Banks live in `/poi_banks/banks.json`. Starter images are optional. ADR-029 supersedes ADR-028.
-- 2026-12-29: FIX-027 — failed bank writes restore RAM, default show re-finds the current stem after a catalog refresh, standard banks keep one interval, and a silent or rejected upload leaves the default show running.
+- 2026-12-29: FIX-027 — failed bank writes restore RAM, default show re-finds the current stem after a catalog refresh, and a silent or rejected upload leaves the default show running. The later one-bank-type change supersedes the standard-bank interval rule from that fix.
+- 2026-12-29: Banks are one type. Each bank has a default duration, optional per-entry overrides, in-order loop, and a saved random switch. ADR-029.
 - 2026-12-29: FIX-028 — a rejected bank-file write-begin no longer leaves a length that can overflow the 24000-byte write buffer.
 
 ## Known Issues

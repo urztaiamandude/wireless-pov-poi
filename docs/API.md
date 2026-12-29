@@ -431,17 +431,17 @@ The ESP32 owns a selected bank's playback clock. Loading a bank starts playback 
 
 ### GET `/api/banks`
 
-Returns `{"banks":[...],"playback":{...}}`. Each bank has `id`, `name`, `kind` (`standard` or `show`), `intervalMs`, `mode` (`in-order` or `random`), `loop`, `entries`, and `version`. Show entries carry `durationMs`. Playback reports `active`, `paused`, `solo`, `bankId`, `bankName`, `index`, `count`, `entryName`, `entryDurationMs`, `remainingMs`, and the live `mode`/`loop`/`intervalMs` overrides.
+Returns `{"banks":[...],"playback":{...}}`. Each bank has `id`, `name`, `intervalMs` (the default entry duration), `mode` (`in-order` or `random`), `loop`, `entries`, and `version`. An entry may include `durationMs` to override the bank default. An entry with no `durationMs` follows `intervalMs`, including after that default is changed. Older saved banks may still have had `kind` `standard` or `show`; load drops that field. Playback reports `active`, `paused`, `solo`, `bankId`, `bankName`, `index`, `count`, `entryName`, `entryDurationMs`, `remainingMs`, and the live `mode`/`loop`/`intervalMs` overrides.
 
 A fresh card starts with an empty bank list. The Teensy default show plays whatever `.pov` files are already in `/poi_images`.
 
 ### POST `/api/banks/create`
 
-`{"kind":"standard"}` or `{"kind":"show"}` creates an empty bank and returns `{"status":"ok","bank":{...}}`. The web UI opens its editor page immediately with the rename field focused. A 17th bank is **400**.
+An empty body, or `{"name":"..."}`, creates an empty bank with a 10 s default duration, in-order mode, and loop on, and returns `{"status":"ok","bank":{...}}`. The web UI opens its editor page immediately with the rename field focused. A 17th bank is **400**.
 
 ### POST `/api/banks/save`
 
-`{"bank":{...}}` validates and saves the whole bank (rename, interval/mode/loop, entry order, per-entry show durations), bumps `version`, and returns the saved bank plus playback state. Unknown id is **404**; invalid kind/mode/entry refs or more than 32 entries is **400** and leaves the saved bank untouched. A failed SD write returns **500** and restores the previous RAM copy. Standard banks ignore per-entry `durationMs` and hold every entry for `intervalMs`.
+`{"bank":{...}}` validates and saves the whole bank (rename, default duration, mode, loop, entry order, optional per-entry `durationMs`), bumps `version`, and returns the saved bank plus playback state. Omit an entry's `durationMs` to clear an override back to the bank default. Unknown id is **404**; invalid mode or entry refs, or more than 32 entries, is **400** and leaves the saved bank untouched. A failed SD write returns **500** and restores the previous RAM copy.
 
 ### POST `/api/banks/delete`
 
@@ -449,11 +449,11 @@ A fresh card starts with an empty bank list. The Teensy default show plays whate
 
 ### POST `/api/banks/play`
 
-`{"id":"..."}` loads the bank and starts playback: first entry in order, or a random entry in random mode. Standard banks hold every entry for `intervalMs`, then advance — in order with loop back to the beginning (default), or a random entry from the same bank each interval in random mode (no immediate repeat when the bank has more than one entry). Show banks hold each entry for its own `durationMs`. A non-looping bank stops on blackout at the end. Empty bank is **400**; unknown id is **404**; a missing Teensy ack is **504**.
+`{"id":"..."}` loads the bank and starts playback: first entry in order, or a random entry in random mode. Each entry holds for its own `durationMs` when set, otherwise for the bank `intervalMs`. After that hold, in-order playback advances and loops back to the beginning when `loop` is on. Random mode picks the next entry from the same bank (no immediate repeat when the bank has more than one entry). A non-looping bank stops on blackout at the end. Empty bank is **400**; unknown id is **404**; a missing Teensy ack is **504**.
 
 ### POST `/api/banks/control`
 
-`{"action":"pause"|"resume"|"stop"|"next"|"prev"|"settings"}`. Pause freezes the entry timer; resume continues the same entry for its remaining time. Next/prev jump immediately and restart the full interval (next draws a new random entry in random mode; prev is in-order index−1). Stop ends the bank and returns the Teensy to the default SD shuffle or color fade. Optional live overrides `mode`, `loop`, and `intervalMs` are session-only and apply from the next entry boundary. Control with nothing playing (except stop) is **400**.
+`{"action":"pause"|"resume"|"stop"|"next"|"prev"|"settings"}`. Pause freezes the entry timer; resume continues the same entry for its remaining time. Next/prev jump immediately and restart the full interval (next draws a new random entry in random mode; prev is in-order index−1). Stop ends the bank and returns the Teensy to the default SD shuffle or color fade. Optional live overrides `mode`, `loop`, and `intervalMs` are session-only and apply from the next entry boundary. A live `intervalMs` changes the hold only for entries that have no `durationMs` override. The transport random switch is this live `mode` override; the saved bank mode is what the next load uses. Control with nothing playing (except stop) is **400**.
 
 ### POST `/api/banks/solo`
 
