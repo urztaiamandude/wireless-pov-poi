@@ -462,7 +462,9 @@ void testMirrorSequenceFitsOneChunk() {
   TEST_ASSERT_TRUE(syncSequencePayloadValid(seq, sizeof(seq)));
   uint8_t badCount[9] = {1, 255, 1, 5, 0x07, 0xD0, 0x80 | 3, 0x03, 0xE8};
   TEST_ASSERT_FALSE(syncSequencePayloadValid(badCount, sizeof(badCount)));
-  uint8_t badPattern[6] = {1, 1, 1, 0x80 | 19, 0x00, 0x64};
+  uint8_t fadePattern[6] = {1, 1, 1, 0x80 | 19, 0x00, 0x64};
+  TEST_ASSERT_TRUE(syncSequencePayloadValid(fadePattern, sizeof(fadePattern)));
+  uint8_t badPattern[6] = {1, 1, 1, 0x80 | 20, 0x00, 0x64};
   TEST_ASSERT_FALSE(syncSequencePayloadValid(badPattern, sizeof(badPattern)));
   uint8_t shortSeq[3] = {1, 1, 1};
   TEST_ASSERT_FALSE(syncSequencePayloadValid(shortSeq, sizeof(shortSeq)));

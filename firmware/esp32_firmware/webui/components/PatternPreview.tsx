@@ -101,6 +101,7 @@ const PATTERNS: PatternDef[] = [
   { id: 15, label: 'Audio Sparkle', group: 'audio',    description: 'Sparkle intensity driven by audio level. More sparkles appear with louder input (0-8 sparkles per frame).' },
   { id: 16, label: 'Split Spin',    group: 'advanced',  description: 'Two solid color halves rotate around the strip. Creates a spinning bicolor effect when the poi is in motion.' },
   { id: 17, label: 'Theater Chase', group: 'advanced',  description: 'Classic theater-marquee chase. Every 3rd LED is lit, with the pattern shifting position each frame.' },
+  { id: 19, label: 'Color Fade',    group: 'advanced',  description: 'The whole strip fades between random solid colors. This is also the fallback when the SD card has no images.' },
 ];
 
 const DEFAULT_SPEED = 50;
@@ -481,6 +482,20 @@ const PatternCanvas: React.FC<PatternCanvasProps> = ({
           break;
         }
 
+        case 19: {
+          const period = 4000;
+          const phase = (patternTime % period) / period;
+          const from = c1;
+          const to = c2;
+          const mix: RGB = [
+            Math.round(from[0] + (to[0] - from[0]) * phase),
+            Math.round(from[1] + (to[1] - from[1]) * phase),
+            Math.round(from[2] + (to[2] - from[2]) * phase),
+          ];
+          for (let i = 0; i < ledCount; i++) leds[i] = copyRgb(mix);
+          break;
+        }
+
         default:
           break;
       }
@@ -720,7 +735,7 @@ const PatternPreview: React.FC<PatternPreviewProps> = ({ ledCount }) => {
         <div>
           <h2 className="text-xl font-black text-white">Pattern Preview</h2>
           <p className="text-[10px] text-slate-500 mt-0.5">
-            Live preview of all 18 firmware patterns • Click a pattern for details
+            Live preview of firmware patterns • Click a pattern for details
           </p>
         </div>
         <button

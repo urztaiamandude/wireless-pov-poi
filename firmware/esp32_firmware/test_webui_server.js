@@ -96,12 +96,7 @@ function jsonResponse(res, code, obj) {
 
 
 // In-memory bank playlists for the mock API (mirrors /api/banks*).
-const mockBanks = [{
-  id: 'starter-bank-a', name: 'Starter Bank A', kind: 'standard',
-  intervalMs: 10000, mode: 'in-order', loop: true, version: 1,
-  entries: ['Nebula Spiral','Aurora Curtain','Checker Orbit','Fire Ring','Split Spin','Starfield','Waveform','Rainbow Strobe','Mandala','Ocean Swell','Sunset Bands','NEBULA Text','Roaring Fire']
-    .map((name, i) => ({ kind: 'image', ref: 5 + i, name, starter: name })),
-}];
+const mockBanks = [];
 let mockPlayback = { active: false, paused: false, solo: false, bankId: '', bankName: '', index: 0, count: 0, entryDurationMs: 0, remainingMs: 0, mode: 'in-order', loop: true, intervalMs: 10000 };
 
 const routes = {
@@ -288,7 +283,8 @@ const routes = {
   'POST /api/pattern': (req, res) => jsonResponse(res, 200, { status: 'ok' }),
   'POST /api/image': (req, res) => jsonResponse(res, 200, { status: 'ok' }),
   'POST /api/live': (req, res) => jsonResponse(res, 200, { status: 'ok' }),
-  'GET /api/sd/list': (req, res) => jsonResponse(res, 200, { files: ['demo1.pov', 'demo2.pov'] }),
+  'GET /api/sd/list': (req, res) => jsonResponse(res, 200, { files: ['demo1', 'demo2'] }),
+  'POST /api/sd/starters': (req, res) => jsonResponse(res, 200, { status: 'ok' }),
   'GET /api/sd/info': (req, res) => jsonResponse(res, 200, {
     present: state.sdCardPresent,
     totalSpace: 4 * 1024 * 1024 * 1024,

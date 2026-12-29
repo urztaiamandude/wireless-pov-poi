@@ -85,6 +85,7 @@ Current issue tracker aligned to the present repository structure.
 ---
 
 - 2026-12-28: Bank playlists — saved standard/show banks on the ESP32, UART 0x18 entry cues to the Teensy, quick-access Fire/music-reactive, Banks UI replacing the fixed Pattern Library grid. ADR-028.
+- 2026-12-29: SD images are the source of truth. Default show shuffles every SD image for 30 s, or color-fades when the card is empty or missing. Banks live in `/poi_banks/banks.json`. Starter images are optional. ADR-029 supersedes ADR-028.
 
 ## Known Issues
 

@@ -6,7 +6,7 @@ A comprehensive React-based web interface for controlling and configuring the Ne
 
 - **Dashboard**: Fleet control interface for managing multiple POV devices, including live draw (`POST /api/live`)
 - **Image Lab**: Upload images or generate procedural art, create sequences
-- **Banks**: saved, editable bank playlists (standard banks with one interval, in-order/random, loop; show banks with per-entry durations), quick-access Fire/music-reactive solo tiles, and a bank editor page with rename and an add-from-storage picker (Generated / Reactive family plus the 13 procedural starter images, mirrored from `scripts/generate_starter_bank.py`, including A13 Roaring Fire as an image entry). Banks persist on the ESP32 (`/api/banks*`); loading a bank starts playback on the ESP32 clock, cueing the Teensy per entry over UART `0x18`.
+- **Banks**: saved, editable bank playlists of SD image ids and generated patterns (standard banks with one interval, in-order/random, loop; show banks with per-entry durations), one-tap Show for an SD image, optional starter-image install, and quick-access Fire/music-reactive/color-fade solo tiles. Banks persist on the Teensy SD card (`/api/banks*`); loading a bank starts playback on the ESP32 clock, cueing the Teensy per entry over UART `0x18`. With no bank selected the Teensy shuffles every SD image.
 - **Advanced Settings**: LED count, WiFi, and refresh rate (10–1000 FPS)
 - **Wiring Guide**: Visual reference for hardware connections
 

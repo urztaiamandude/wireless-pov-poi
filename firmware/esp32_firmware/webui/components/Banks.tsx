@@ -4,18 +4,21 @@ import {
   SkipBack, SkipForward, Square, Trash2, X,
 } from 'lucide-react';
 import { getDeviceBase } from '../deviceAddress';
-import { createRawRGB } from '../povImage';
-import { STARTER_BANK, STARTER_COLUMNS, STARTER_LEDS, drawPatternStrip } from '../starterBank';
 
 /**
- * Banks: saved, editable playlists of pattern references.
+ * Banks: saved, editable playlists of SD image ids and generated patterns.
  *
- * A bank is filled from storage ahead of time and saved on the ESP32
- * (SPIFFS /banks.json). Loading a bank starts playback: the ESP32
- * clock steps entry by entry and cues the Teensy with UART 0x18.
- * Standard banks have one interval for every entry, play in order and
- * loop by default, or pick a random entry from the same bank each
- * interval. Show banks give every entry its own duration.
+ * Images live on the Teensy SD card. Banks persist next to them in
+ * /poi_banks/banks.json so reflashing ESP32 SPIFFS cannot wipe them.
+ * Loading a bank starts playback: the ESP32 clock steps entry by entry
+ * and cues the Teensy with UART 0x18. Standard banks have one interval
+ * for every entry, play in order and loop by default, or pick a random
+ * entry from the same bank each interval. Show banks give every entry
+ * its own duration.
+ *
+ * When no bank is selected, the Teensy plays every SD image for 30 s
+ * and picks the next one at random. An empty or missing card falls
+ * back to a whole-strip color fade.
  *
  * Design inspiration only; no source from these projects is copied:
  * - WLED (Christian Schwinne / Aircoookie and contributors, EUPL-1.2)
@@ -28,10 +31,8 @@ import { STARTER_BANK, STARTER_COLUMNS, STARTER_LEDS, drawPatternStrip } from '.
  *   re-expressed as generated entries and quick-access solo play.
  *
  * Fire is generated pattern type 4 (gyro + music reactive). VU Meter,
- * Audio Rainbow, and Audio Sparkle are types 11, 13, and 15. Roaring
- * Fire is a stored starter image (A13), not reactive. Starter images
- * are rendered in this UI and uploaded to image slots 5-17 before a
- * bank that references them plays.
+ * Audio Rainbow, and Audio Sparkle are types 11, 13, and 15. Color
+ * fade is type 19. Image entries name a stable file stem.
  */
 
 type EntryKind = 'image' | 'generated' | 'blackout';
@@ -40,8 +41,8 @@ type BankKind = 'standard' | 'show';
 interface BankEntry {
   kind: EntryKind;
   ref: number;
+  id?: string;
   name: string;
-  starter?: string;
   durationMs?: number;
 }
 
@@ -77,6 +78,7 @@ const GENERATED: BankEntry[] = [
   { kind: 'generated', ref: 11, name: 'VU Meter · music reactive' },
   { kind: 'generated', ref: 13, name: 'Audio Rainbow · music reactive' },
   { kind: 'generated', ref: 15, name: 'Audio Sparkle · music reactive' },
+  { kind: 'generated', ref: 19, name: 'Color fade · whole strip' },
   { kind: 'blackout', ref: 0, name: 'Blackout' },
 ];
 
@@ -85,20 +87,9 @@ const QUICK_ACCESS: { label: string; entry: BankEntry }[] = [
   { label: 'VU Meter', entry: { kind: 'generated', ref: 11, name: 'VU Meter' } },
   { label: 'Audio Rainbow', entry: { kind: 'generated', ref: 13, name: 'Audio Rainbow' } },
   { label: 'Audio Sparkle', entry: { kind: 'generated', ref: 15, name: 'Audio Sparkle' } },
+  { label: 'Color fade', entry: { kind: 'generated', ref: 19, name: 'Color fade' } },
   { label: 'Blackout', entry: { kind: 'blackout', ref: 0, name: 'Blackout' } },
 ];
-
-const STARTER_FIRST_SLOT = 5;
-
-function starterEntry(index: number): BankEntry {
-  const pattern = STARTER_BANK[index];
-  return {
-    kind: 'image',
-    ref: STARTER_FIRST_SLOT + index,
-    name: pattern.name,
-    starter: pattern.name,
-  };
-}
 
 async function api(path: string, body?: unknown): Promise<any> {
   const res = await fetch(`${getDeviceBase()}${path}`, body === undefined
@@ -113,14 +104,20 @@ async function api(path: string, body?: unknown): Promise<any> {
   return json;
 }
 
+function imageStem(name: string): string {
+  return name.replace(/\.pov$/i, '');
+}
+
 const Banks: React.FC = () => {
   const [banks, setBanks] = useState<Bank[]>([]);
   const [playback, setPlayback] = useState<Playback | null>(null);
+  const [sdFiles, setSdFiles] = useState<string[]>([]);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [focusRename, setFocusRename] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const editorFlush = useRef<(() => Promise<void>) | null>(null);
 
   const refresh = useCallback(async () => {
     const json = await api('/api/banks');
@@ -128,16 +125,22 @@ const Banks: React.FC = () => {
     setPlayback(json.playback ?? null);
   }, []);
 
+  const refreshSd = useCallback(async () => {
+    const json = await api('/api/sd/list');
+    const files = Array.isArray(json.files) ? json.files.map((name: string) => imageStem(name)) : [];
+    setSdFiles(files);
+  }, []);
+
   useEffect(() => {
     refresh().catch((e) => setError(`Could not load banks: ${e.message}`));
+    refreshSd().catch(() => undefined);
     const timer = setInterval(() => {
-      // Poll playback only; never clobber an editor mid-typing.
       api('/api/banks')
         .then((json) => setPlayback(json.playback ?? null))
         .catch(() => undefined);
     }, 1000);
     return () => clearInterval(timer);
-  }, [refresh]);
+  }, [refresh, refreshSd]);
 
   const run = async (label: string, fn: () => Promise<void>) => {
     setBusy(label);
@@ -151,37 +154,14 @@ const Banks: React.FC = () => {
     }
   };
 
-  // Starter pictures are rendered here, so upload any the bank
-  // references into their reserved slots before playback starts.
-  const preloadStarters = async (bank: Bank) => {
-    const needed = new Map<string, BankEntry>();
-    for (const entry of bank.entries) {
-      if (entry.starter) needed.set(entry.starter, entry);
-    }
-    for (const entry of needed.values()) {
-      const canvas = document.createElement('canvas');
-      drawPatternStrip(canvas, entry.starter as string);
-      const { blob, filename } = createRawRGB(canvas);
-      const form = new FormData();
-      form.append('file', blob, filename);
-      form.append('slot', String(entry.ref));
-      form.append('show', '0');
-      const res = await fetch(`${getDeviceBase()}/api/image`, {
-        method: 'POST',
-        body: form,
-      });
-      if (!res.ok) throw new Error(`Uploading ${entry.name} failed (HTTP ${res.status})`);
-    }
-  };
-
   const loadBank = (bank: Bank) => {
     if (bank.entries.length === 0) {
       setEditingId(bank.id);
-      setNotice('That bank is empty — add patterns from storage first.');
+      setNotice('That bank is empty — add images or generated patterns first.');
       return;
     }
     void run(`load-${bank.id}`, async () => {
-      await preloadStarters(bank);
+      if (editorFlush.current) await editorFlush.current();
       const json = await api('/api/banks/play', { id: bank.id });
       setBanks(json.banks ?? banks);
       setPlayback(json.playback ?? null);
@@ -205,6 +185,15 @@ const Banks: React.FC = () => {
     });
   };
 
+  const showImage = (id: string) => {
+    void run(`show-${id}`, async () => {
+      await api('/api/sd/load', { filename: `${id}.pov` });
+      const json = await api('/api/banks');
+      setPlayback(json.playback ?? null);
+      setNotice(`Showing ${id}.`);
+    });
+  };
+
   const editing = banks.find((b) => b.id === editingId) ?? null;
 
   if (editing) {
@@ -212,19 +201,22 @@ const Banks: React.FC = () => {
       <BankEditor
         bank={editing}
         playback={playback}
+        sdFiles={sdFiles}
         focusRename={focusRename}
         busy={busy}
         error={error}
+        flushRef={editorFlush}
         onBack={() => {
-          setEditingId(null);
-          setFocusRename(false);
-          void refresh().catch(() => undefined);
+          void run('leave-editor', async () => {
+            if (editorFlush.current) await editorFlush.current();
+            setEditingId(null);
+            setFocusRename(false);
+            await refresh();
+          });
         }}
         onChange={(next) =>
           setBanks((prev) => prev.map((b) => (b.id === next.id ? next : b)))}
         onSaved={(saved) =>
-          // Merge only the version so a save response cannot clobber
-          // keystrokes typed while the request was in flight.
           setBanks((prev) =>
             prev.map((b) => (b.id === saved.id ? { ...b, version: saved.version } : b)))}
         onDelete={() =>
@@ -235,6 +227,7 @@ const Banks: React.FC = () => {
             setEditingId(null);
           })}
         onReload={() => loadBank(editing)}
+        onShowImage={showImage}
         setError={setError}
       />
     );
@@ -245,8 +238,8 @@ const Banks: React.FC = () => {
       <header>
         <h2 className="text-2xl font-bold text-white">Banks</h2>
         <p className="text-sm text-slate-400 mt-1">
-          Saved playlists of patterns. Load a bank and it plays entry by entry;
-          edit banks anytime without disturbing what is playing.
+          With no bank selected, the poi shuffles every image on the SD card
+          for 30 seconds each. Load a bank to play that playlist instead.
         </p>
       </header>
 
@@ -261,11 +254,63 @@ const Banks: React.FC = () => {
         />
       )}
 
+      <section aria-label="SD images" className="bg-slate-900 border border-slate-800 rounded-xl p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <h3 className="text-sm font-semibold uppercase tracking-widest text-slate-400">
+            Images on the SD card
+          </h3>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              disabled={busy !== null}
+              onClick={() => void run('refresh-sd', refreshSd)}
+              className="px-3 py-2 rounded-lg text-sm bg-slate-800 text-slate-100 hover:bg-slate-700 disabled:opacity-50"
+            >
+              Refresh list
+            </button>
+            <button
+              type="button"
+              disabled={busy !== null}
+              onClick={() =>
+                void run('install-starters', async () => {
+                  await api('/api/sd/starters', {});
+                  await refreshSd();
+                  setNotice('Optional starter images are on the card.');
+                })}
+              className="px-3 py-2 rounded-lg text-sm bg-slate-800 text-slate-100 hover:bg-slate-700 disabled:opacity-50"
+            >
+              Install starter images
+            </button>
+          </div>
+        </div>
+        {sdFiles.length === 0 ? (
+          <p className="text-sm text-slate-500">
+            No SD images yet. Upload from Image Lab, copy .pov files into
+            /poi_images, or install the optional starter set.
+          </p>
+        ) : (
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
+            {sdFiles.map((id) => (
+              <button
+                key={id}
+                type="button"
+                disabled={busy !== null}
+                onClick={() => showImage(id)}
+                className="rounded-xl border border-slate-800 bg-slate-950 px-3 py-3 text-left hover:border-cyan-600 disabled:opacity-50"
+              >
+                <span className="block text-sm font-medium text-white truncate">{id}</span>
+                <span className="block text-[11px] text-cyan-300 mt-1">Show</span>
+              </button>
+            ))}
+          </div>
+        )}
+      </section>
+
       <section aria-label="Quick access" className="bg-slate-900 border border-orange-900 rounded-xl p-4">
         <h3 className="text-sm font-semibold uppercase tracking-widest text-orange-300 mb-3">
-          🔥 Quick access — fire &amp; music-reactive
+          Quick access — fire, music-reactive, and color fade
         </h3>
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
           {QUICK_ACCESS.map(({ label, entry }) => (
             <button
               key={label}
@@ -301,7 +346,7 @@ const Banks: React.FC = () => {
           >
             <span className="flex items-center gap-2 font-semibold"><Plus size={18} /> New standard bank</span>
             <span className="block text-xs text-cyan-300/70 mt-1">
-              One interval for every pattern · in order or random · loops by default
+              One interval for every entry · in order or random · loops by default
             </span>
           </button>
           <button
@@ -312,7 +357,7 @@ const Banks: React.FC = () => {
           >
             <span className="flex items-center gap-2 font-semibold"><Plus size={18} /> New show bank</span>
             <span className="block text-xs text-purple-300/70 mt-1">
-              Custom duration for each pattern · built for a timed show
+              Custom duration for each entry · built for a timed show
             </span>
           </button>
         </div>
@@ -380,7 +425,7 @@ const Banks: React.FC = () => {
           );
         })}
         {banks.length === 0 && (
-          <p className="text-sm text-slate-500">No banks yet — create one above.</p>
+          <p className="text-sm text-slate-500">No banks yet — create one above. The default show still plays SD images.</p>
         )}
       </section>
     </div>
@@ -500,26 +545,30 @@ const TransportButton: React.FC<{
 interface BankEditorProps {
   bank: Bank;
   playback: Playback | null;
+  sdFiles: string[];
   focusRename: boolean;
   busy: string | null;
   error: string | null;
+  flushRef: React.MutableRefObject<(() => Promise<void>) | null>;
   onBack: () => void;
   onChange: (bank: Bank) => void;
   onSaved: (bank: Bank) => void;
   onDelete: () => void;
   onReload: () => void;
+  onShowImage: (id: string) => void;
   setError: (error: string | null) => void;
 }
 
 const BankEditor: React.FC<BankEditorProps> = ({
-  bank, playback, focusRename, busy, error,
-  onBack, onChange, onSaved, onDelete, onReload, setError,
+  bank, playback, sdFiles, focusRename, busy, error, flushRef,
+  onBack, onChange, onSaved, onDelete, onReload, onShowImage, setError,
 }) => {
   const [saveState, setSaveState] = useState<'saved' | 'saving' | 'dirty'>('saved');
-  const [customSlot, setCustomSlot] = useState(18);
   const renameRef = useRef<HTMLInputElement>(null);
   const saveTimer = useRef<number | undefined>(undefined);
+  const latestBank = useRef(bank);
   const playingThis = playback?.active && !playback.solo && playback.bankId === bank.id;
+  latestBank.current = bank;
 
   useEffect(() => {
     if (focusRename && renameRef.current) {
@@ -528,23 +577,36 @@ const BankEditor: React.FC<BankEditorProps> = ({
     }
   }, [focusRename]);
 
+  const saveNow = useCallback(async (next: Bank) => {
+    window.clearTimeout(saveTimer.current);
+    setSaveState('saving');
+    const json = await api('/api/banks/save', { bank: next });
+    onSaved(json.bank);
+    setSaveState('saved');
+  }, [onSaved]);
+
+  useEffect(() => {
+    flushRef.current = async () => {
+      if (saveState === 'saved') return;
+      await saveNow(latestBank.current);
+    };
+    return () => {
+      flushRef.current = null;
+    };
+  }, [flushRef, saveNow, saveState]);
+
   const update = useCallback((next: Bank) => {
     onChange(next);
+    latestBank.current = next;
     setSaveState('dirty');
     window.clearTimeout(saveTimer.current);
     saveTimer.current = window.setTimeout(() => {
-      setSaveState('saving');
-      api('/api/banks/save', { bank: next })
-        .then((json) => {
-          onSaved(json.bank);
-          setSaveState('saved');
-        })
-        .catch((e) => {
-          setSaveState('dirty');
-          setError(`Saving bank failed: ${e.message}`);
-        });
+      void saveNow(next).catch((e) => {
+        setSaveState('dirty');
+        setError(`Saving bank failed: ${e instanceof Error ? e.message : 'Request failed'}`);
+      });
     }, 600);
-  }, [onChange, onSaved, setError]);
+  }, [onChange, saveNow, setError]);
 
   const totalMs = useMemo(
     () => bank.entries.reduce(
@@ -620,7 +682,7 @@ const BankEditor: React.FC<BankEditorProps> = ({
           <div className="grid sm:grid-cols-3 gap-4">
             <div>
               <label htmlFor="bank-interval" className="block text-sm text-slate-300 mb-1">
-                Interval: <span className="font-semibold text-white">{bank.intervalMs / 1000}s</span> per pattern
+                Interval: <span className="font-semibold text-white">{bank.intervalMs / 1000}s</span> per entry
               </label>
               <input
                 id="bank-interval"
@@ -700,48 +762,54 @@ const BankEditor: React.FC<BankEditorProps> = ({
         </h3>
         {bank.entries.length === 0 && (
           <p className="text-sm text-slate-500 border border-dashed border-slate-800 rounded-xl p-4">
-            Empty bank. Add patterns from storage below, then Load &amp; play it
+            Empty bank. Add SD images or generated patterns below, then Load &amp; play it
             from the main page.
           </p>
         )}
         {bank.entries.map((entry, index) => (
           <div
-            key={`${index}-${entry.kind}-${entry.ref}-${entry.name}`}
+            key={`${index}-${entry.kind}-${entry.id ?? entry.ref}-${entry.name}`}
             className="flex items-center gap-3 rounded-xl border border-slate-800 bg-slate-900 p-3"
           >
             <span className="text-slate-500 font-mono text-sm w-6">{index + 1}</span>
-            {entry.starter && <StarterThumb name={entry.starter} />}
             <div className="flex-1 min-w-0">
               <p className="font-medium text-white truncate">{entry.name}</p>
               <p className="text-xs text-slate-500">
                 {entry.kind === 'image'
-                  ? `image slot ${entry.ref}${entry.starter ? ' · starter image' : ''}`
+                  ? `SD image ${entry.id ?? entry.name}`
                   : entry.kind === 'generated'
                     ? `generated type ${entry.ref}`
                     : 'blackout'}
               </p>
             </div>
-            {bank.kind === 'show' && (
-              <label className="text-sm text-slate-300">
-                <input
-                  type="number"
-                  min={0.25}
-                  step={0.5}
-                  value={(entry.durationMs ?? 10000) / 1000}
-                  aria-label={`Duration for ${entry.name} in seconds`}
-                  onChange={(e) => {
-                    const entries = [...bank.entries];
-                    entries[index] = {
-                      ...entry,
-                      durationMs: Math.max(250, Math.round(Number(e.target.value) * 1000)),
-                    };
-                    update({ ...bank, entries });
-                  }}
-                  className="w-20 rounded bg-slate-950 border border-slate-700 px-2 py-1 text-white"
-                />{' '}
-                s
-              </label>
+            {entry.kind === 'image' && entry.id && (
+              <button
+                type="button"
+                onClick={() => onShowImage(entry.id as string)}
+                className="px-3 py-1 rounded-lg text-xs font-semibold bg-cyan-900 text-cyan-100 hover:bg-cyan-800"
+              >
+                Show
+              </button>
             )}
+            <label className="text-sm text-slate-300">
+              <input
+                type="number"
+                min={0.25}
+                step={0.5}
+                value={(entry.durationMs ?? (bank.kind === 'show' ? 10000 : bank.intervalMs)) / 1000}
+                aria-label={`Duration for ${entry.name} in seconds`}
+                onChange={(e) => {
+                  const entries = [...bank.entries];
+                  entries[index] = {
+                    ...entry,
+                    durationMs: Math.max(250, Math.round(Number(e.target.value) * 1000)),
+                  };
+                  update({ ...bank, entries });
+                }}
+                className="w-20 rounded bg-slate-950 border border-slate-700 px-2 py-1 text-white"
+              />{' '}
+              s
+            </label>
             <div className="flex gap-1">
               <IconButton label={`Move ${entry.name} up`} onClick={() => move(index, -1)}>
                 <ChevronUp size={16} />
@@ -784,53 +852,38 @@ const BankEditor: React.FC<BankEditorProps> = ({
         </div>
         <div>
           <h4 className="text-xs font-bold uppercase tracking-wide text-cyan-300 mb-2">
-            Images in storage
+            Images on the SD card
           </h4>
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
-            {STARTER_BANK.map((pattern, index) => (
-              <button
-                key={pattern.slot}
-                type="button"
-                onClick={() => addEntry(starterEntry(index))}
-                className="rounded-xl border border-slate-800 bg-slate-950 p-2 text-left hover:border-cyan-600"
-              >
-                <StarterThumb name={pattern.name} wide />
-                <span className="block mt-2 text-sm font-medium text-white">
-                  + {pattern.name}
-                </span>
-                <span className="block text-[11px] text-slate-500">
-                  image · {pattern.slot}
-                  {pattern.name === 'Roaring Fire' ? ' · not reactive' : ''}
-                </span>
-              </button>
-            ))}
-          </div>
-          <div className="flex flex-wrap items-center gap-2 mt-3">
-            <label className="text-sm text-slate-300" htmlFor="custom-slot">
-              Uploaded image slot
-            </label>
-            <input
-              id="custom-slot"
-              type="number"
-              min={0}
-              max={127}
-              value={customSlot}
-              onChange={(e) => setCustomSlot(Number(e.target.value))}
-              className="w-20 rounded bg-slate-950 border border-slate-700 px-2 py-1 text-white"
-            />
-            <button
-              type="button"
-              onClick={() =>
-                addEntry({
-                  kind: 'image',
-                  ref: Math.max(0, Math.min(127, customSlot)),
-                  name: `Image slot ${customSlot}`,
-                })}
-              className="px-3 py-2 rounded-lg text-sm bg-slate-800 text-slate-100 hover:bg-slate-700"
-            >
-              + Add image slot
-            </button>
-          </div>
+          {sdFiles.length === 0 ? (
+            <p className="text-sm text-slate-500">No SD images yet.</p>
+          ) : (
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
+              {sdFiles.map((id) => (
+                <div
+                  key={id}
+                  className="rounded-xl border border-slate-800 bg-slate-950 p-2"
+                >
+                  <span className="block text-sm font-medium text-white truncate">{id}</span>
+                  <div className="flex gap-2 mt-2">
+                    <button
+                      type="button"
+                      onClick={() => addEntry({ kind: 'image', ref: 0, id, name: id })}
+                      className="px-2 py-1 rounded text-xs bg-slate-800 text-slate-100 hover:bg-slate-700"
+                    >
+                      + Add
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onShowImage(id)}
+                      className="px-2 py-1 rounded text-xs bg-cyan-900 text-cyan-100 hover:bg-cyan-800"
+                    >
+                      Show
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </section>
 
@@ -863,24 +916,5 @@ const IconButton: React.FC<{
     {children}
   </button>
 );
-
-const StarterThumb: React.FC<{ name: string; wide?: boolean }> = React.memo(
-  ({ name, wide }) => {
-    const ref = useRef<HTMLCanvasElement>(null);
-    useEffect(() => {
-      if (ref.current) drawPatternStrip(ref.current, name);
-    }, [name]);
-    return (
-      <canvas
-        ref={ref}
-        width={STARTER_COLUMNS}
-        height={STARTER_LEDS}
-        aria-hidden
-        className={`${wide ? 'w-full h-9' : 'w-20 h-8'} rounded bg-black [image-rendering:pixelated] shrink-0`}
-      />
-    );
-  },
-);
-StarterThumb.displayName = 'StarterThumb';
 
 export default Banks;

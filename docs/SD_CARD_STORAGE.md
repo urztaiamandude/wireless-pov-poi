@@ -40,7 +40,13 @@ The running sketch is `firmware/teensy_firmware/teensy_firmware.ino`. It creates
    - Optional `/tmp` directory for temporary files
    - No benefit to creating separate scratch partitions
 
-3. **Card specifications**:
+3. **Put images on a fresh card**:
+   - Copy native `.pov` files, or older POV1 `.pov` files, into `/poi_images`. Names should be letters, digits, `_`, or `-`, at most 31 characters before `.pov`.
+   - USB/MTP on the Teensy can copy those files. Image Lab upload also writes `/poi_images/<id>.pov`.
+   - After the next catalog refresh, the default show plays every file in that folder. Demo pictures that exist only in RAM do not count.
+   - Optional starter images are not written at boot. Install them with `POST /api/sd/starters` or the Banks page if you want that set.
+
+4. **Card specifications**:
    - Type: Class 10 or UHS-I (UHS-I preferred)
    - Capacity: 8GB–64GB (64GB microSDXC works fine)
    - Avoid older/slower cards for best performance

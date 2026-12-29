@@ -43,9 +43,9 @@ The gap analysis notes the packed R3G3B2 pixel as a reference and does not recom
 - Author: GitHub owner `Mitchlol`, profile name Mitch Lustig. The README does not add another name.
 - License: GNU GPL-3.0 (repository LICENSE and the README).
 
-The gap analysis uses it for the button menu, battery UX, timed sequencer, BLE app, and current limiting. Those are not in this sync change. Starter Bank A and bank entries treat each pattern as an image or generated reference the performer picks into a saved bank, which builds on the Open Pixel Poi patterns-are-images and banks idea. No GPL source is copied.
+The gap analysis uses it for the button menu, battery UX, timed sequencer, BLE app, and current limiting. Those are not in this sync change. Bank entries treat each pattern as an SD image or generated reference the performer picks into a saved bank, which builds on the Open Pixel Poi patterns-are-images and banks idea. No GPL source is copied.
 
-The BLE bridge reuses the Open-Pixel-Poi opcode numbers, including `CC_SET_PATTERN` (`0x04`) and `CC_SET_PATTERN_ALL` (`0x06`). Auto-cycle on `0x06` is that project's "play every stored pattern" idea, applied to this firmware's 19 pattern slots. Open-Pixel-Poi `CC_SET_PATTERN` uploads a bitmap; this poi's `0x04` body is the type-and-color pattern record in [docs/BLE_PROTOCOL.md](docs/BLE_PROTOCOL.md). No GPL source is copied.
+The BLE bridge reuses the Open-Pixel-Poi opcode numbers, including `CC_SET_PATTERN` (`0x04`) and `CC_SET_PATTERN_ALL` (`0x06`). Auto-cycle on `0x06` is that project's "play every stored pattern" idea, applied to this firmware's 20 pattern slots. Open-Pixel-Poi `CC_SET_PATTERN` uploads a bitmap; this poi's `0x04` body is the type-and-color pattern record in [docs/BLE_PROTOCOL.md](docs/BLE_PROTOCOL.md). No GPL source is copied.
 
 ## pov-library
 

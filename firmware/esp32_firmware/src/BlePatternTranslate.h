@@ -26,7 +26,7 @@ static const uint8_t kBleSetPatternAllOpcode = 0x06;
 static const uint8_t kTeensyUploadPatternCmd = 0x03;
 static const uint8_t kTeensySetModeCmd = 0x01;
 static const uint8_t kTeensyPatternMode = 0x02;
-static const uint8_t kBlePatternMaxIndex = 18;
+static const uint8_t kBlePatternMaxIndex = 19;
 static const uint8_t kBlePatternTypeFirstLen = 8;
 static const uint8_t kTeensyPatternPayloadLen = 9;
 static const uint8_t kBlePatternDefaultSlot = 0;
@@ -34,7 +34,7 @@ static const uint8_t kBlePatternAutoCycleIndex = 0xFF;
 
 // Writes the 9-byte Teensy pattern body. Returns false when the BLE
 // payload is neither the 8-byte type-first form nor a 9-byte slot-first
-// form with slot and type in 0–18.
+// form with slot and type in 0–19.
 inline bool blePatternPayloadToTeensy(const uint8_t* blePayload, uint8_t bleLen,
                                       uint8_t out[9]) {
   if (blePayload == 0 || out == 0) return false;

@@ -66,6 +66,7 @@
 #define MSG_SET_PATTERN     0x11
 #define MSG_SET_BRIGHTNESS  0x12
 #define MSG_SET_FRAMERATE   0x13
+#define MSG_BANK_CUE        0x14
 #define MSG_HEARTBEAT       0x20
 #define MSG_SHOW_PROPOSE    0x21
 #define MSG_SYNC_TIME       0x30
@@ -186,6 +187,7 @@ typedef void (*SyncPeerUpdateCallback)(const SyncPeer* peer);
 typedef bool (*SyncImageCallback)(uint8_t slot, uint16_t width, uint16_t height,
                                   const uint8_t* rgb, uint32_t rgbLen);
 typedef bool (*SyncSequenceCallback)(const uint8_t* payload, uint8_t len);
+typedef void (*SyncBankCueCallback)(const uint8_t* payload, uint8_t len);
 
 #define MAX_SYNC_PEERS 6
 static_assert(MAX_SYNC_PEERS == kSyncMaxPeers, "peer cap matches the saved blob");
@@ -200,7 +202,7 @@ public:
                  _onModeChange(nullptr), _onPattern(nullptr),
                  _onBrightness(nullptr), _onFrameRate(nullptr),
                  _onSyncTime(nullptr), _onPeerUpdate(nullptr),
-                 _onImage(nullptr), _onSequence(nullptr),
+                 _onImage(nullptr), _onSequence(nullptr), _onBankCue(nullptr),
                  _autoPairEnabled(false), _timeOffset(0) {
     memset(_peers, 0, sizeof(_peers));
     memset(_retired, 0, sizeof(_retired));
@@ -474,6 +476,12 @@ public:
     });
   }
 
+  void broadcastBankCue(const uint8_t* payload, uint8_t len) {
+    if (payload == nullptr || len == 0 || len > 42) return;
+    if (_syncMode == SYNC_INDEPENDENT) return;
+    broadcastToPeers(MSG_BANK_CUE, payload, len);
+  }
+
   void broadcastBrightness(uint8_t brightness) {
     uint8_t clamped = clampBrightness(brightness);
     editLocalShow([clamped](SyncShowState& show) {
@@ -522,6 +530,7 @@ public:
   void onPeerUpdate(SyncPeerUpdateCallback cb) { _onPeerUpdate = cb; }
   void onImage(SyncImageCallback cb) { _onImage = cb; }
   void onSequence(SyncSequenceCallback cb) { _onSequence = cb; }
+  void onBankCue(SyncBankCueCallback cb) { _onBankCue = cb; }
 
   // Cache the scaled RGB (row 0 is LED 0) and, in mirror mode, send it to
   // every paired peer. Independent mode keeps the cache unused.
@@ -627,7 +636,8 @@ private:
     APPLY_BRIGHTNESS = 3,
     APPLY_FRAMERATE = 4,
     APPLY_TIME = 5,
-    APPLY_SHOW = 6
+    APPLY_SHOW = 6,
+    APPLY_BANK_CUE = 7
   };
 
   enum ContentTxPhase : uint8_t {
@@ -641,6 +651,8 @@ private:
     ApplyKind kind;
     SyncShowState show;
     int32_t timeOffset;
+    uint8_t bankLen;
+    uint8_t bankPayload[42];
   };
 
   struct OutPacket {
@@ -694,6 +706,7 @@ private:
   SyncPeerUpdateCallback _onPeerUpdate;
   SyncImageCallback _onImage;
   SyncSequenceCallback _onSequence;
+  SyncBankCueCallback _onBankCue;
 
   uint8_t* _txImage;
   uint8_t* _rxImage;
@@ -1174,6 +1187,9 @@ private:
         if (_onBrightness) _onBrightness(ev.show.brightness);
         if (_onFrameRate && ev.show.fps > 0) _onFrameRate(ev.show.fps);
         break;
+      case APPLY_BANK_CUE:
+        if (_onBankCue) _onBankCue(ev.bankPayload, ev.bankLen);
+        break;
       default:
         break;
     }
@@ -1386,6 +1402,9 @@ private:
       case MSG_SET_FRAMERATE:
         handleSetFrameRate(mac, payload, payloadLen);
         break;
+      case MSG_BANK_CUE:
+        handleBankCue(mac, payload, payloadLen);
+        break;
       case MSG_HEARTBEAT:
         handleHeartbeat(mac, payload, payloadLen);
         break;
@@ -1593,6 +1612,19 @@ private:
     ev.show.g2 = incoming.g2;
     ev.show.b2 = incoming.b2;
     ev.show.speed = incoming.speed;
+    enqueueApply(ev);
+  }
+
+  void handleBankCue(const uint8_t* mac, const uint8_t* payload, int len) {
+    int idx = 0;
+    if (!senderPaired(mac, &idx)) return;
+    if (payload == nullptr || len < 1 || len > 42) return;
+    if (!syncAcceptSetCommand(_syncMode == SYNC_INDEPENDENT, _rxAuthMatch)) return;
+    ApplyEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.kind = APPLY_BANK_CUE;
+    ev.bankLen = (uint8_t)len;
+    memcpy(ev.bankPayload, payload, (size_t)len);
     enqueueApply(ev);
   }
 

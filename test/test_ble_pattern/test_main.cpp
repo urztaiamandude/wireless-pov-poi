@@ -51,14 +51,16 @@ void testShortAndLongPayloadsAreRejected() {
 }
 
 void testOutOfRangeTypeOrSlotIsRejected() {
-  uint8_t typeFirst[] = {19, 0, 0, 0, 0, 0, 0, 50};
-  uint8_t slotFirst[] = {19, 0, 0, 0, 0, 0, 0, 0, 50};
+  uint8_t typeFirst[] = {20, 0, 0, 0, 0, 0, 0, 50};
+  uint8_t slotFirst[] = {20, 0, 0, 0, 0, 0, 0, 0, 50};
   uint8_t body[9];
   TEST_ASSERT_FALSE(blePatternPayloadToTeensy(typeFirst, 8, body));
   TEST_ASSERT_FALSE(blePatternPayloadToTeensy(slotFirst, 9, body));
   slotFirst[0] = 0;
-  slotFirst[1] = 19;
+  slotFirst[1] = 20;
   TEST_ASSERT_FALSE(blePatternPayloadToTeensy(slotFirst, 9, body));
+  typeFirst[0] = 19;
+  TEST_ASSERT_TRUE(blePatternPayloadToTeensy(typeFirst, 8, body));
 }
 
 void testPatternAllFrameIsModeTwoIndexFf() {
@@ -76,82 +78,82 @@ void testAutoCycleRequestedOnlyForModeTwoIndexFf() {
 }
 
 void testAutoCycleSkipsInactiveSlotsAndWraps() {
-  uint8_t active[19];
+  uint8_t active[20];
   memset(active, 0, sizeof(active));
   active[0] = 1;
   active[2] = 1;
   active[6] = 1;
-  TEST_ASSERT_EQUAL_UINT8(0, firstActivePatternSlot(active, 19));
-  TEST_ASSERT_EQUAL_UINT8(2, nextActivePatternSlot(active, 19, 0));
-  TEST_ASSERT_EQUAL_UINT8(6, nextActivePatternSlot(active, 19, 2));
-  TEST_ASSERT_EQUAL_UINT8(0, nextActivePatternSlot(active, 19, 6));
-  TEST_ASSERT_EQUAL_UINT8(2, nextActivePatternSlot(active, 19, 1));
+  TEST_ASSERT_EQUAL_UINT8(0, firstActivePatternSlot(active, 20));
+  TEST_ASSERT_EQUAL_UINT8(2, nextActivePatternSlot(active, 20, 0));
+  TEST_ASSERT_EQUAL_UINT8(6, nextActivePatternSlot(active, 20, 2));
+  TEST_ASSERT_EQUAL_UINT8(0, nextActivePatternSlot(active, 20, 6));
+  TEST_ASSERT_EQUAL_UINT8(2, nextActivePatternSlot(active, 20, 1));
 }
 
 void testAutoCycleNoneActiveReturnsNone() {
-  uint8_t active[19];
+  uint8_t active[20];
   memset(active, 0, sizeof(active));
-  TEST_ASSERT_EQUAL_UINT8(kPatternAutoCycleNone, firstActivePatternSlot(active, 19));
-  TEST_ASSERT_EQUAL_UINT8(kPatternAutoCycleNone, nextActivePatternSlot(active, 19, 0));
+  TEST_ASSERT_EQUAL_UINT8(kPatternAutoCycleNone, firstActivePatternSlot(active, 20));
+  TEST_ASSERT_EQUAL_UINT8(kPatternAutoCycleNone, nextActivePatternSlot(active, 20, 0));
 }
 
 void testAutoCycleSlotFollowsSyncedClock() {
-  uint8_t active[19];
+  uint8_t active[20];
   memset(active, 0, sizeof(active));
   active[1] = 1;
   active[4] = 1;
   active[7] = 1;
-  TEST_ASSERT_EQUAL_UINT8(1, patternAutoCycleSlotAtTime(active, 19, 0, kPatternAutoCycleDwellMs));
-  TEST_ASSERT_EQUAL_UINT8(1, patternAutoCycleSlotAtTime(active, 19, kPatternAutoCycleDwellMs - 1,
+  TEST_ASSERT_EQUAL_UINT8(1, patternAutoCycleSlotAtTime(active, 20, 0, kPatternAutoCycleDwellMs));
+  TEST_ASSERT_EQUAL_UINT8(1, patternAutoCycleSlotAtTime(active, 20, kPatternAutoCycleDwellMs - 1,
                                                         kPatternAutoCycleDwellMs));
-  TEST_ASSERT_EQUAL_UINT8(4, patternAutoCycleSlotAtTime(active, 19, kPatternAutoCycleDwellMs,
+  TEST_ASSERT_EQUAL_UINT8(4, patternAutoCycleSlotAtTime(active, 20, kPatternAutoCycleDwellMs,
                                                         kPatternAutoCycleDwellMs));
-  TEST_ASSERT_EQUAL_UINT8(7, patternAutoCycleSlotAtTime(active, 19, 2 * kPatternAutoCycleDwellMs,
+  TEST_ASSERT_EQUAL_UINT8(7, patternAutoCycleSlotAtTime(active, 20, 2 * kPatternAutoCycleDwellMs,
                                                         kPatternAutoCycleDwellMs));
-  TEST_ASSERT_EQUAL_UINT8(1, patternAutoCycleSlotAtTime(active, 19, 3 * kPatternAutoCycleDwellMs,
+  TEST_ASSERT_EQUAL_UINT8(1, patternAutoCycleSlotAtTime(active, 20, 3 * kPatternAutoCycleDwellMs,
                                                         kPatternAutoCycleDwellMs));
 }
 
 void testLateJoinLandsOnTheSameSlotAsAPeer() {
-  uint8_t active[19];
+  uint8_t active[20];
   memset(active, 0, sizeof(active));
   active[0] = 1;
   active[2] = 1;
   active[5] = 1;
   const uint32_t leaderNow = 5 * kPatternAutoCycleDwellMs + 250;
-  const uint8_t leaderSlot = patternAutoCycleSlotAtTime(active, 19, leaderNow,
+  const uint8_t leaderSlot = patternAutoCycleSlotAtTime(active, 20, leaderNow,
                                                         kPatternAutoCycleDwellMs);
   // Follower reboot at the same synced time, not at local start.
-  const uint8_t followerSlot = patternAutoCycleSlotAtTime(active, 19, leaderNow,
+  const uint8_t followerSlot = patternAutoCycleSlotAtTime(active, 20, leaderNow,
                                                           kPatternAutoCycleDwellMs);
   TEST_ASSERT_EQUAL_UINT8(5, leaderSlot);
   TEST_ASSERT_EQUAL_UINT8(leaderSlot, followerSlot);
-  TEST_ASSERT_TRUE(leaderSlot != firstActivePatternSlot(active, 19));
+  TEST_ASSERT_TRUE(leaderSlot != firstActivePatternSlot(active, 20));
 }
 
 void testAutoCycleTickHoldsThenAdvances() {
-  uint8_t active[19];
+  uint8_t active[20];
   memset(active, 0, sizeof(active));
   active[1] = 1;
   active[4] = 1;
   uint8_t slot = 1;
   uint32_t last = 1000;
-  TEST_ASSERT_FALSE(patternAutoCycleTick(active, 19, 1000 + kPatternAutoCycleDwellMs - 1,
+  TEST_ASSERT_FALSE(patternAutoCycleTick(active, 20, 1000 + kPatternAutoCycleDwellMs - 1,
                                          kPatternAutoCycleDwellMs, &slot, &last));
   TEST_ASSERT_EQUAL_UINT8(1, slot);
-  TEST_ASSERT_TRUE(patternAutoCycleTick(active, 19, 1000 + kPatternAutoCycleDwellMs,
+  TEST_ASSERT_TRUE(patternAutoCycleTick(active, 20, 1000 + kPatternAutoCycleDwellMs,
                                         kPatternAutoCycleDwellMs, &slot, &last));
   TEST_ASSERT_EQUAL_UINT8(4, slot);
   TEST_ASSERT_EQUAL_UINT32(1000 + kPatternAutoCycleDwellMs, last);
 }
 
 void testAutoCycleTickRecoversWhenCurrentSlotGoesInactive() {
-  uint8_t active[19];
+  uint8_t active[20];
   memset(active, 0, sizeof(active));
   active[3] = 1;
   uint8_t slot = 1;
   uint32_t last = 50;
-  TEST_ASSERT_TRUE(patternAutoCycleTick(active, 19, 80, kPatternAutoCycleDwellMs, &slot, &last));
+  TEST_ASSERT_TRUE(patternAutoCycleTick(active, 20, 80, kPatternAutoCycleDwellMs, &slot, &last));
   TEST_ASSERT_EQUAL_UINT8(3, slot);
   TEST_ASSERT_EQUAL_UINT32(80, last);
 }
@@ -170,16 +172,16 @@ void testSyncClockLatchIgnoresTeensyUptime() {
   TEST_ASSERT_EQUAL_UINT32(50000, syncClockNowMs(leaderTeensyMs, leaderOffset));
   TEST_ASSERT_EQUAL_UINT32(50000, syncClockNowMs(followerTeensyMs, followerOffset));
 
-  uint8_t active[19];
+  uint8_t active[20];
   memset(active, 0, sizeof(active));
   active[1] = 1;
   active[4] = 1;
   active[7] = 1;
   const uint8_t leaderSlot = patternAutoCycleSlotAtTime(
-      active, 19, syncClockNowMs(leaderTeensyMs, leaderOffset),
+      active, 20, syncClockNowMs(leaderTeensyMs, leaderOffset),
       kPatternAutoCycleDwellMs);
   const uint8_t followerSlot = patternAutoCycleSlotAtTime(
-      active, 19, syncClockNowMs(followerTeensyMs, followerOffset),
+      active, 20, syncClockNowMs(followerTeensyMs, followerOffset),
       kPatternAutoCycleDwellMs);
   TEST_ASSERT_EQUAL_UINT8(leaderSlot, followerSlot);
 }

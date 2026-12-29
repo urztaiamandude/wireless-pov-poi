@@ -4,6 +4,18 @@ Entries are reverse-chronological. Search this file before debugging any recurri
 
 ---
 
+### 2026-12-29 — BUG-026: Bank review issues from the SPIFFS playlist design
+
+**Issue**: PR #239 review found starter preload form order, starter slots overlapping user slots, generated-entry mirroring that overwrote follower pattern slot 18, `/api/pattern` leaving a generated bank entry on screen, `/api/sd/load` not stopping playback, display handlers cancelling playback before validation, a non-atomic `/banks.json` save, and Banks editor autosave races.
+
+**Root Cause**: Banks lived in ESP32 SPIFFS, image entries were RAM slots, and several handlers stopped the clock before checking the request.
+
+**Solution**: Images persist on the Teensy SD card and banks name file stems. Generated follower cues use ESP-NOW `MSG_BANK_CUE` (`0x14`). Pattern, mode, sequence, live, and SD load clear bank state after the request is valid. Bank saves write a temp file and recover from tmp/bak. The Banks editor flushes autosave before leaving or reloading.
+
+**Prevention**: Validate a display request before cancelling bank playback. Keep bank files on the Teensy card and write them atomically.
+
+---
+
 ### 2026-12-20 — BUG-025: Wi-Fi AP failed with ESP_ERR_NO_MEM after BLE started
 
 **Issue**: On an ESP32-S3 N16R8, firmware built from `main` (`e3bf7b2`) used 81.5% static RAM (267020 of 327680 bytes). BLE initialized, then `esp_wifi_init` returned 257 (`ESP_ERR_NO_MEM`) with `Expected to init 4 rx buffer, actual is 1`. The AP stayed at `0.0.0.0` and `POV-POI-WiFi` never appeared. The same board booted Wi-Fi AP, BLE, and ESP-NOW together at `facd33b`, before PRs #231–#234.

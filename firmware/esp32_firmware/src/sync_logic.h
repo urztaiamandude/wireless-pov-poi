@@ -614,7 +614,7 @@ static_assert(kSyncChunkHeaderLen + kSyncChunkDataMax == kSyncMaxPayload,
 static_assert(kSyncMaxImageBytes == 38400u, "strip image is 400x32 RGB");
 
 // Sequence UART body: slot 1–4, 1–10 items, loop 0 or 1, and a length that
-// matches the item count. Pattern items are 0–18. Image items use 7 bits.
+// matches the item count. Pattern items are 0–19. Image items use 7 bits.
 inline bool syncSequencePayloadValid(const uint8_t* payload, uint8_t len) {
   if (!payload || len < 3) return false;
   uint8_t slot = payload[0];
@@ -626,7 +626,7 @@ inline bool syncSequencePayloadValid(const uint8_t* payload, uint8_t len) {
   if (len != (uint8_t)(3u + (uint8_t)(count * 3u))) return false;
   for (uint8_t i = 0; i < count; i++) {
     uint8_t item = payload[3u + (uint8_t)(i * 3u)];
-    if ((item & 0x80u) != 0 && (item & 0x7Fu) > 18) return false;
+    if ((item & 0x80u) != 0 && (item & 0x7Fu) > 19) return false;
   }
   return true;
 }

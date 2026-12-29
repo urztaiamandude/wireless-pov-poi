@@ -5,7 +5,7 @@
  * UART 0x04 payload:
  *   seqIndex, count, loop, then count triples of
  *   (item, duration_hi, duration_lo).
- * Item bit 7: 0 = image index 0–127, 1 = pattern index 0–18.
+ * Item bit 7: 0 = image index 0–127, 1 = pattern index 0–19.
  * count is 1–10. seqIndex is 0–4.
  *
  * File /poi_sequences/default.seq:
@@ -21,7 +21,7 @@
 
 static const uint8_t kMaxSequences = 5;
 static const uint8_t kMaxSequenceItems = 10;
-static const uint8_t kMaxSequencePatternIndex = 18;
+static const uint8_t kMaxSequencePatternIndex = 19;
 static const uint8_t kSequenceItemIndexMask = 0x7F;
 static const uint8_t kSequenceItemPatternFlag = 0x80;
 static const uint16_t kSequenceDurationMinMs = 100;

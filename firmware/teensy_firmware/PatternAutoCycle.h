@@ -22,7 +22,7 @@
 
 static const uint8_t kPatternMode = 2;
 static const uint8_t kPatternAutoCycleIndex = 0xFF;
-static const uint8_t kPatternSlotCount = 19;
+static const uint8_t kPatternSlotCount = 20;
 static const uint32_t kPatternAutoCycleDwellMs = 4000;
 static const uint8_t kPatternAutoCycleNone = 0xFF;
 

@@ -34,12 +34,18 @@
 #include "PovImageFile.h"
 #include "FrameRate.h"
 #include "ImageSlots.h"
+#include "ImageCatalog.h"
+#include "ImageStoreLogic.h"
 #include "SequenceStore.h"
 #include "BankPlaylist.h"
+#include "BankFile.h"
+#include "StarterImages.h"
 #include "PatternAutoCycle.h"
 #include "SyncClock.h"
 #include "FireSim.h"
 #include "AudioSense.h"
+#include "DefaultShow.h"
+#include "ColorFade.h"
 
 // Teensy 4.1 PSRAM support - declare external_psram_size if not already declared
 #ifdef ARDUINO_TEENSY41
@@ -150,7 +156,7 @@ static_assert(IMAGE_MAX_WIDTH == kPovImageMaxWidth, "image width cap");
 static_assert(MAX_IMAGES == kMaxImageSlots, "PSRAM slots match the 7-bit sequence index");
 #endif
 static_assert(IMAGE_HEIGHT == kPovImageHeight, "image height is the 32-pixel strip");
-#define MAX_PATTERNS 19
+#define MAX_PATTERNS 20
 static_assert(MAX_PATTERNS == kPatternSlotCount, "auto-cycle walks every pattern slot");
 #define MAX_SEQUENCES 5
 static_assert(MAX_SEQUENCES == kMaxSequences, "sequence slot count");
@@ -189,14 +195,29 @@ struct POVImage {
   bool active;
 };
 
+void serviceImagePreload();
+void startImagePreload(const char* id);
+bool loadImageIdInto(const char* id, POVImage& dest);
+bool showImageId(const char* id);
+bool showImageSlot(uint8_t slot);
+void refreshImageCatalog();
+bool persistPlayImageToSd(const char* id);
+void installStarterImages();
+void recoverBankFile();
+void handleBankFileCommand(const uint8_t* payload, uint16_t dataLen);
+void startDefaultShow();
+void stopDefaultShow();
+void serviceDefaultShow();
+
 // Pattern structure
-// Pattern types (0-18):
+// Pattern types (0-19):
 //   Basic:  0=rainbow, 1=wave, 2=gradient, 3=sparkle, 4=fire, 5=comet
 //           6=breathing, 7=strobe, 8=meteor, 9=wipe, 10=plasma
 //   Audio (MAX9814): 11=VU meter, 12=pulse, 13=rainbow, 14=center burst, 15=sparkle
 //   Extra:  16=split spin, 17=theater chase, 18=retro strobe (temporal color interleaving)
+//           19=color fade (smooth random solid color across the whole strip)
 struct Pattern {
-  uint8_t type;   // Pattern type (0-18), see types above
+  uint8_t type;   // Pattern type (0-19), see types above
   CRGB color1;    // Primary color for pattern
   CRGB color2;    // Secondary color for pattern
   uint8_t speed;  // Animation speed (1-255): higher = faster animation
@@ -257,10 +278,11 @@ uint8_t currentSequenceItem = 0;
 uint32_t sequenceStartTime = 0;
 bool sequencePlaying = false;
 
-// Bank playlist entry state (UART 0x18). Saved banks and the entry
-// clock live on the ESP32; it cues one entry at a time and this state
-// mirrors the cue so generated entries render by type without
-// overwriting a user pattern slot. See BankPlaylist.h.
+// Bank playlist entry state (UART 0x18). Saved banks live on the Teensy
+// SD card; the ESP32 owns the entry clock and cues one entry at a time.
+// Generated entries render by type from g_bankPattern so a user pattern
+// slot is not overwritten. Image entries name a file stem and load into
+// g_sdPlay. See BankPlaylist.h.
 bool g_bankActive = false;
 bool g_bankPaused = false;
 uint8_t g_bankEntryKind = kBankEntryBlackout;
@@ -269,11 +291,38 @@ uint8_t g_bankEntryIndex = 0;
 uint8_t g_bankEntryCount = 0;
 uint32_t g_bankEntryDurationMs = 0;
 Pattern g_bankPattern = {0, CRGB::Red, CRGB::Blue, 50, false};
+char g_bankImageId[kImageIdMaxLen + 1] = {0};
 
 // Next image upload slot (default 0; set via command 0x0B before command 0x02).
-// Allows the ESP32 to store uploaded images in specific slots for multi-image sequences.
-// Automatically resets to 0 after each image upload so the slot must be re-sent each time.
+// Sequence slots 5-127 map to the sorted SD catalog. 0x0C can name the
+// file stem the next upload writes. Both reset after the next 0x02.
 uint8_t g_nextImageSlot = 0;
+char g_nextImageId[kImageIdMaxLen + 1] = {0};
+
+// SD images are the source of truth. PSRAM keeps the picture on the
+// strip (g_sdPlay) and the next bank image (g_sdPreload) so a cue can
+// swap without waiting on the card. Demo slots 0-4 stay in images[].
+#ifdef ARDUINO_TEENSY41
+EXTMEM POVImage g_sdPlay;
+EXTMEM POVImage g_sdPreload;
+#else
+POVImage g_sdPlay;
+POVImage g_sdPreload;
+#endif
+bool g_displayFromSdPlay = false;
+char g_sdPlayId[kImageIdMaxLen + 1] = {0};
+char g_sdPreloadId[kImageIdMaxLen + 1] = {0};
+char g_imageCatalog[kImageCatalogMax][kImageIdMaxLen + 1];
+uint8_t g_imageCatalogCount = 0;
+
+// Default / fallback show. Runs on the Teensy with or without the ESP32.
+bool g_defaultShowActive = false;
+bool g_defaultShowColorFade = false;
+int g_defaultShowIndex = -1;
+uint32_t g_defaultShowDeadlineMs = 0;
+uint32_t g_defaultShowCatalogMs = 0;
+ColorFadeState g_colorFade = {};
+Pattern g_defaultFadePattern = {kColorFadePatternType, CRGB::White, CRGB::Black, 50, true};
 
 // SD card initialization state
 #ifdef SD_SUPPORT
@@ -570,6 +619,9 @@ uint16_t activeImageWidth() {
       index = item & 0x7F;
     }
   }
+  if (g_displayFromSdPlay) {
+    return g_sdPlay.active ? g_sdPlay.width : 0;
+  }
   if (!image || index >= MAX_IMAGES || !images[index].active) return 0;
   return images[index].width;
 }
@@ -740,8 +792,9 @@ void setup() {
     initSDCard();
   #endif
   
-  // Startup animation
+  // Startup animation, then the SD shuffle or the color-fade fallback.
   startupAnimation();
+  startDefaultShow();
   
   Serial.println("Teensy 4.1 Nebula Poi Ready!");
   Serial.println("Commands: IMAGE, PATTERN, SEQUENCE, LIVE, STATUS");
@@ -767,6 +820,9 @@ uint8_t patternDisplayIndex() {
 // from g_bankPattern (by type), everything else from its slot.
 Pattern* effectivePattern() {
   if (currentMode != 2) return nullptr;
+  if (g_defaultShowActive && g_defaultShowColorFade) {
+    return &g_defaultFadePattern;
+  }
   if (g_bankActive && g_bankEntryKind == kBankEntryGenerated) {
     return &g_bankPattern;
   }
@@ -779,6 +835,91 @@ void clearBankEntry() {
   g_bankActive = false;
   g_bankPaused = false;
   g_bankPattern.active = false;
+}
+
+void stopDefaultShow() {
+  g_defaultShowActive = false;
+  g_defaultShowColorFade = false;
+}
+
+void beginDefaultColorFade() {
+  g_defaultShowActive = true;
+  g_defaultShowColorFade = true;
+  g_defaultShowIndex = -1;
+  g_displayFromSdPlay = false;
+  currentMode = 2;
+  currentIndex = kColorFadePatternType;
+  colorFadeBegin(&g_colorFade, millis(), (uint32_t)micros() ^ 0xA5A5u);
+  Serial.println("Default show: color fade (no SD images)");
+}
+
+void showDefaultCatalogIndex(int index) {
+  if (index < 0 || index >= g_imageCatalogCount) {
+    beginDefaultColorFade();
+    return;
+  }
+  g_defaultShowActive = true;
+  g_defaultShowColorFade = false;
+  g_defaultShowIndex = index;
+  currentMode = 1;
+  currentIndex = (uint8_t)(kFirstUserImageSlot + index);
+  currentColumn = 0;
+  if (!showImageId(g_imageCatalog[index])) {
+    Serial.print("Default show: failed to load ");
+    Serial.println(g_imageCatalog[index]);
+  }
+  g_defaultShowDeadlineMs = millis() + kDefaultShowHoldMs;
+  const int preload = defaultShowPreloadIndex(index, g_imageCatalogCount,
+                                              (uint32_t)micros() ^ (uint32_t)millis());
+  if (preload >= 0 && preload != index) {
+    startImagePreload(g_imageCatalog[preload]);
+  }
+  Serial.print("Default show: ");
+  Serial.print(g_imageCatalog[index]);
+  Serial.println(" for 30 s");
+}
+
+void startDefaultShow() {
+  clearBankEntry();
+  sequencePlaying = false;
+  refreshImageCatalog();
+  if (g_imageCatalogCount == 0) {
+    beginDefaultColorFade();
+    return;
+  }
+  const int first = defaultShowNextIndex(-1, g_imageCatalogCount,
+                                         (uint32_t)micros() ^ (uint32_t)millis());
+  showDefaultCatalogIndex(first);
+}
+
+void serviceDefaultShow() {
+  if (!g_defaultShowActive) return;
+  if (g_defaultShowColorFade) {
+    // A missing card stays on the fade. Recheck the catalog about
+    // once a second so a card inserted later can start the shuffle
+    // without scanning SD on every display loop.
+    if ((int32_t)(millis() - g_defaultShowCatalogMs) >= 1000) {
+      g_defaultShowCatalogMs = millis();
+      refreshImageCatalog();
+    }
+    if (g_imageCatalogCount > 0) {
+      const int first = defaultShowNextIndex(-1, g_imageCatalogCount,
+                                             (uint32_t)micros() ^ (uint32_t)millis());
+      showDefaultCatalogIndex(first);
+    }
+    return;
+  }
+  if ((int32_t)(millis() - g_defaultShowDeadlineMs) < 0) return;
+  refreshImageCatalog();
+  if (g_imageCatalogCount == 0) {
+    beginDefaultColorFade();
+    return;
+  }
+  int current = g_defaultShowIndex;
+  if (current < 0 || current >= g_imageCatalogCount) current = 0;
+  const int next = defaultShowNextIndex(current, g_imageCatalogCount,
+                                        (uint32_t)micros() ^ (uint32_t)millis());
+  showDefaultCatalogIndex(next);
 }
 
 uint32_t patternAutoCycleNowMs() {
@@ -832,6 +973,8 @@ void loop() {
   }
 
   servicePatternAutoCycle();
+  serviceImagePreload();
+  serviceDefaultShow();
 
   // One MAX9814 sample about every 2 ms, independent of the display gate.
   // A missing mic stays at level 0 after the noise floor and quiet-window
@@ -867,6 +1010,16 @@ void loop() {
   g_spin.poll(millis(), g_battery.i2cBusy());
 }
 
+void serviceImagePreload();
+void startImagePreload(const char* id);
+bool loadImageIdInto(const char* id, POVImage& dest);
+bool showImageId(const char* id);
+bool showImageSlot(uint8_t slot);
+void refreshImageCatalog();
+bool persistPlayImageToSd(const char* id);
+void installStarterImages();
+void recoverBankFile();
+
 void initStorage() {
   // Clear all storage
   for (int i = 0; i < MAX_IMAGES; i++) {
@@ -874,6 +1027,16 @@ void initStorage() {
     images[i].width = 0;
     images[i].height = 0;
   }
+  g_sdPlay.active = false;
+  g_sdPlay.width = 0;
+  g_sdPlay.height = 0;
+  g_sdPreload.active = false;
+  g_sdPreload.width = 0;
+  g_sdPreload.height = 0;
+  g_displayFromSdPlay = false;
+  g_sdPlayId[0] = '\0';
+  g_sdPreloadId[0] = '\0';
+  g_imageCatalogCount = 0;
   
   for (int i = 0; i < MAX_PATTERNS; i++) {
     patterns[i].active = false;
@@ -929,6 +1092,12 @@ void initStorage() {
   patterns[6].color1 = CRGB::White;
   patterns[6].color2 = CRGB::Black;
   patterns[6].speed = 90;
+
+  patterns[19].active = true;
+  patterns[19].type = kColorFadePatternType;  // Color fade
+  patterns[19].color1 = CRGB::White;
+  patterns[19].color2 = CRGB::Black;
+  patterns[19].speed = 50;
   
   // Initialize with default demo images
   createDemoImages();
@@ -1178,8 +1347,9 @@ void processSerialCommands() {
 }
 
 // UART 0x18 bank entry / transport. Payload layout and validation
-// live in BankPlaylist.h. The ESP32 owns saved banks and the entry
-// clock; this only switches the display to the cued entry.
+// live in BankPlaylist.h. The ESP32 owns the entry clock; this
+// switches the display to the cued entry. Image entries load the
+// named SD file. A matching preload swaps in without a second read.
 bool handleBankCommand(const uint8_t* payload, uint16_t dataLen) {
   if (!bankEntryPayloadValid(payload, dataLen)) return false;
   const uint8_t sub = payload[0];
@@ -1195,45 +1365,68 @@ bool handleBankCommand(const uint8_t* payload, uint16_t dataLen) {
   }
   if (sub == kBankCmdStop) {
     clearBankEntry();
-    currentMode = 0;
-    currentIndex = 0;
     sequencePlaying = false;
-    FastLED.clear();
+    startDefaultShow();
+    return true;
+  }
+  if (sub == kBankCmdPreload) {
+    const uint8_t idLen = payload[1];
+    char id[kImageIdMaxLen + 1];
+    memcpy(id, payload + 2, idLen);
+    id[idLen] = '\0';
+    if (strcmp(id, g_sdPlayId) == 0 && g_sdPlay.active) return true;
+    if (strcmp(id, g_sdPreloadId) == 0 && g_sdPreload.active) return true;
+    if (!loadImageIdInto(id, g_sdPreload)) return false;
+    strncpy(g_sdPreloadId, id, kImageIdMaxLen);
+    g_sdPreloadId[kImageIdMaxLen] = '\0';
     return true;
   }
   // Entry cue (also solo quick-access: index 0, count 1).
+  stopDefaultShow();
   g_bankActive = true;
   g_bankPaused = false;
   g_bankEntryKind = payload[1];
-  g_bankEntryRef = payload[2];
-  g_bankEntryIndex = payload[3];
-  g_bankEntryCount = payload[4];
-  g_bankEntryDurationMs = ((uint32_t)payload[5] << 24) |
-                          ((uint32_t)payload[6] << 16) |
-                          ((uint32_t)payload[7] << 8) | payload[8];
+  g_bankEntryRef = payload[8];
+  g_bankEntryIndex = payload[2];
+  g_bankEntryCount = payload[3];
+  g_bankEntryDurationMs = ((uint32_t)payload[4] << 24) |
+                          ((uint32_t)payload[5] << 16) |
+                          ((uint32_t)payload[6] << 8) | payload[7];
   sequencePlaying = false;
   g_autoCycleSlot = kPatternAutoCycleNone;
+  g_bankImageId[0] = '\0';
   if (g_bankEntryKind == kBankEntryBlackout) {
     currentMode = 0;
     currentIndex = 0;
     g_bankPattern.active = false;
+    g_displayFromSdPlay = false;
     FastLED.clear();
   } else if (g_bankEntryKind == kBankEntryImage) {
+    const uint8_t idLen = payload[9];
+    memcpy(g_bankImageId, payload + 10, idLen);
+    g_bankImageId[idLen] = '\0';
     currentMode = 1;
-    currentIndex = g_bankEntryRef;
+    currentIndex = 0;
     currentColumn = 0;
     g_bankPattern.active = false;
+    if (!showImageId(g_bankImageId)) {
+      Serial.print("Bank image missing: ");
+      Serial.println(g_bankImageId);
+    }
   } else {
     // Generated by type, with the same defaults the web UI used for
     // Fire (orange/yellow, speed 120). No user pattern slot is touched.
     currentMode = 2;
     currentIndex = g_bankEntryRef;
+    g_displayFromSdPlay = false;
     g_bankPattern.type = g_bankEntryRef;
     g_bankPattern.active = true;
     g_bankPattern.speed = 50;
     g_bankPattern.color1 = CRGB::Red;
     g_bankPattern.color2 = CRGB::Blue;
-    if (g_bankEntryRef == 4) {  // Fire
+    if (g_bankEntryRef == kColorFadePatternType) {
+      colorFadeBegin(&g_colorFade, millis(), (uint32_t)micros() ^ 0xC0FFEEu);
+    } else if (g_bankEntryRef == 4) {  // Fire
       g_bankPattern.color1 = CRGB::OrangeRed;
       g_bankPattern.color2 = CRGB::Yellow;
       g_bankPattern.speed = 120;
@@ -1280,8 +1473,19 @@ void parseCommand() {
         // A plain mode command takes the display over from any bank
         // entry the ESP32 clock was cueing.
         clearBankEntry();
+        stopDefaultShow();
         currentMode = newMode;
         currentIndex = newIndex;
+        if (newMode == 1) {
+          showImageSlot(newIndex);
+        } else {
+          g_displayFromSdPlay = false;
+          if (newMode == 2 && newIndex < MAX_PATTERNS &&
+              patterns[newIndex].active &&
+              patterns[newIndex].type == kColorFadePatternType) {
+            colorFadeBegin(&g_colorFade, millis(), (uint32_t)micros() ^ 0xC0FFEEu);
+          }
+        }
         if (restartAutoCycle) {
           startPatternAutoCycle();
         } else if (!patternAutoCycleRequested(currentMode, currentIndex)) {
@@ -1294,21 +1498,28 @@ void parseCommand() {
       break;
       
     case 0x02:  // Upload image (uses 16-bit length in bytes 2-3)
+      stopDefaultShow();
       receiveImage();
       sendAck(cmd);
       break;
       
     case 0x03:  // Upload pattern
+      clearBankEntry();
+      stopDefaultShow();
       receivePattern();
       sendAck(cmd);
       break;
       
     case 0x04:  // Upload sequence
+      clearBankEntry();
+      stopDefaultShow();
       receiveSequence();
       sendAck(cmd);
       break;
       
     case 0x05:  // Live frame data
+      clearBankEntry();
+      stopDefaultShow();
       receiveLiveFrame();
       break;
       
@@ -1393,8 +1604,8 @@ void parseCommand() {
       break;
 
     case 0x0B:  // Set next image upload slot: [slotIndex:1]
-      // Allows the ESP32 to specify which image slot the next 0x02 command stores into.
-      // The slot resets to 0 after each image upload.
+      // Sequence slots still exist. The next 0x02 also writes the SD
+      // file named by 0x0C, or a generated stem when 0x0C was omitted.
       if (dataLen >= 1) {
         uint8_t reqSlot = cmdBuffer[3];
         if (reqSlot < MAX_IMAGES) {
@@ -1402,6 +1613,21 @@ void parseCommand() {
           Serial.printf("Next image upload slot set to: %u\n", g_nextImageSlot);
         } else {
           Serial.println("Set slot rejected: index out of range");
+        }
+      }
+      sendAck(cmd);
+      break;
+
+    case 0x0C:  // Set next image upload id: [idLen][id]
+      if (dataLen >= 1) {
+        const uint8_t idLen = cmdBuffer[3];
+        if (idLen > 0 && dataLen == (uint16_t)(1u + idLen) &&
+            imageIdIsValid((const char*)&cmdBuffer[4], idLen)) {
+          memcpy(g_nextImageId, &cmdBuffer[4], idLen);
+          g_nextImageId[idLen] = '\0';
+        } else {
+          g_nextImageId[0] = '\0';
+          Serial.println("Set image id rejected");
         }
       }
       sendAck(cmd);
@@ -1465,6 +1691,17 @@ void parseCommand() {
         ESP32_SERIAL.write(cmd);
         ESP32_SERIAL.write(0xFE);
       }
+      break;
+
+    case 0x19:  // Bank file on SD (BankFile.h)
+      #ifdef SD_SUPPORT
+      handleBankFileCommand(&cmdBuffer[3], dataLen);
+      #else
+      ESP32_SERIAL.write(0xFF);
+      ESP32_SERIAL.write(0xAB);
+      ESP32_SERIAL.write(cmd);
+      ESP32_SERIAL.write(0xFE);
+      #endif
       break;
 
     case 0x16:  // Set spin settings: enabled, auto, radius, centideg BE, min rate BE
@@ -1585,9 +1822,12 @@ void receiveImage() {
   Serial.print("x");
   Serial.println(srcHeight);
 
-  images[imgIndex].width = srcWidth;
-  images[imgIndex].height = srcHeight;
-  images[imgIndex].active = true;
+  // Uploads land in the play buffer and, when the card is present, on
+  // SD as native .pov. Demo slots 0-4 stay in images[] for sequences.
+  POVImage& dest = (imgIndex < kDemoImageSlotCount) ? images[imgIndex] : g_sdPlay;
+  dest.width = srcWidth;
+  dest.height = srcHeight;
+  dest.active = true;
 
   // Read pixel data directly
   uint32_t pixelCount = (uint32_t)srcWidth * srcHeight;
@@ -1598,15 +1838,43 @@ void receiveImage() {
     if (x >= IMAGE_MAX_WIDTH || y >= IMAGE_HEIGHT) continue;
     // Ensure we have all 3 bytes for this pixel
     if (bufferPos + 2 < (uint32_t)(cmdBufferIndex - 1)) { // -1 for end marker
-      images[imgIndex].pixels[x][y] = CRGB(
+      dest.pixels[x][y] = CRGB(
         cmdBuffer[bufferPos],
         cmdBuffer[bufferPos + 1],
         cmdBuffer[bufferPos + 2]
       );
     } else {
-      images[imgIndex].pixels[x][y] = CRGB::Black;
+      dest.pixels[x][y] = CRGB::Black;
     }
   }
+
+  char saveId[kImageIdMaxLen + 1];
+  saveId[0] = '\0';
+  if (g_nextImageId[0] != '\0') {
+    strncpy(saveId, g_nextImageId, kImageIdMaxLen);
+    saveId[kImageIdMaxLen] = '\0';
+  } else if (imgIndex >= kDemoImageSlotCount) {
+    snprintf(saveId, sizeof(saveId), "slot%u", (unsigned)imgIndex);
+  }
+  g_nextImageId[0] = '\0';
+
+  if (imgIndex < kDemoImageSlotCount) {
+    memcpy(&g_sdPlay, &images[imgIndex], sizeof(POVImage));
+  }
+  strncpy(g_sdPlayId, saveId[0] ? saveId : "upload", kImageIdMaxLen);
+  g_sdPlayId[kImageIdMaxLen] = '\0';
+  if (imgIndex >= kDemoImageSlotCount) {
+    g_displayFromSdPlay = true;
+  }
+
+  #ifdef SD_SUPPORT
+  if (sdInitialized && saveId[0] != '\0') {
+    persistPlayImageToSd(saveId);
+    refreshImageCatalog();
+  } else if (!sdInitialized) {
+    Serial.println("SD card missing; upload kept in RAM only");
+  }
+  #endif
   
   Serial.println("Image received and processed successfully");
 }
@@ -1621,6 +1889,9 @@ void receivePattern() {
   patterns[patIndex].color1 = CRGB(cmdBuffer[5], cmdBuffer[6], cmdBuffer[7]);
   patterns[patIndex].color2 = CRGB(cmdBuffer[8], cmdBuffer[9], cmdBuffer[10]);
   patterns[patIndex].speed = cmdBuffer[11];
+  if (patterns[patIndex].type == kColorFadePatternType) {
+    colorFadeBegin(&g_colorFade, millis(), (uint32_t)micros() ^ 0xC0FFEEu);
+  }
   
   Serial.print("Pattern ");
   Serial.print(patIndex);
@@ -1697,13 +1968,22 @@ void updateDisplay() {
   FastLED.show();
 }
 
+POVImage* displayedImage() {
+  if (g_displayFromSdPlay) {
+    return g_sdPlay.active ? &g_sdPlay : nullptr;
+  }
+  if (currentIndex >= MAX_IMAGES || !images[currentIndex].active) return nullptr;
+  return &images[currentIndex];
+}
+
 void displayImage() {
-  if (currentIndex >= MAX_IMAGES || !images[currentIndex].active) {
+  POVImage* shown = displayedImage();
+  if (shown == nullptr) {
     FastLED.clear();
     return;
   }
   
-  POVImage& img = images[currentIndex];
+  POVImage& img = *shown;
 
   // Leash poi: one column of this bitmap, then the next. The hand is the
   // center, not LED 0. nextImageColumn wraps at img.width so the picture
@@ -2146,6 +2426,13 @@ void displayPattern() {
       }
       break;
 
+    case kColorFadePatternType:  // Color fade — whole strip, one RGB
+      colorFadeStep(&g_colorFade, millis(), (uint32_t)micros() ^ (uint32_t)millis());
+      for (int i = g_displayLedStart; i < g_displayLedStart + g_displayLeds; i++) {
+        leds[i] = CRGB(g_colorFade.curR, g_colorFade.curG, g_colorFade.curB);
+      }
+      break;
+
     case RETRO_STROBE_PATTERN_TYPE:  // Retro Strobe — delegated to displayRetroStrobe()
       // Note: In Pattern mode (currentMode==2), loop() bypasses updateDisplay() entirely
       // for this pattern to achieve >1500 Hz. When called from Sequence mode, it still
@@ -2336,13 +2623,22 @@ void displaySequence() {
       FastLED.clear();
     }
   } else {
-    // Display image
-    if (actualIndex < MAX_IMAGES && images[actualIndex].active) {
-      // Temporarily set currentIndex for image display
+    // Display image. Demo slots stay in RAM. User slots load the
+    // matching catalog file into g_sdPlay when the item changes.
+    static uint8_t loadedSequenceSlot = 0xFF;
+    if (actualIndex < kDemoImageSlotCount && images[actualIndex].active) {
+      g_displayFromSdPlay = false;
       uint8_t savedIndex = currentIndex;
       currentIndex = actualIndex;
       displayImage();
       currentIndex = savedIndex;
+    } else if (actualIndex >= kFirstUserImageSlot) {
+      if (loadedSequenceSlot != actualIndex || !g_sdPlay.active) {
+        showImageSlot(actualIndex);
+        loadedSequenceSlot = actualIndex;
+      }
+      g_displayFromSdPlay = true;
+      displayImage();
     } else {
       FastLED.clear();
     }
@@ -2387,40 +2683,64 @@ void autoLoadPatternPreset();
 void autoLoadSequencesFromSD();
 void saveSequencesToSD();
 bool loadSequencesFromSD();
-bool loadPovImageFile(File& file, uint8_t slot);
+bool loadPovImageFile(File& file, POVImage& dest);
+bool writeNativePov(const char* path, const POVImage& img);
+void handleBankFileCommand(const uint8_t* payload, uint16_t dataLen);
 
-// Read one .pov into images[slot]. POV1 is row-major and top-first; rows
-// are reversed so row 0 in memory is the bottom of the picture. A file
-// this sketch saved is column-major and already in that order.
-bool loadPovImageFile(File& file, uint8_t slot) {
-  if (slot >= MAX_IMAGES) return false;
+// Incremental preload of the next bank image. A full 400x32 read can
+// take tens of milliseconds; doing it between columns keeps the strip
+// moving. The cue itself still loads immediately when the preload missed.
+struct ImagePreloadJob {
+  bool active;
+  File file;
+  PovFileLayout layout;
+  uint32_t nextPixel;
+  uint32_t pixelCount;
+  char id[kImageIdMaxLen + 1];
+} g_preloadJob = {};
 
+void cancelImagePreload() {
+  if (g_preloadJob.active) {
+    g_preloadJob.file.close();
+  }
+  g_preloadJob.active = false;
+  g_preloadJob.nextPixel = 0;
+  g_preloadJob.pixelCount = 0;
+  g_preloadJob.id[0] = '\0';
+}
+
+bool openPovLayout(File& file, PovFileLayout* layout) {
   uint8_t header[kPov1HeaderBytes];
   for (uint8_t i = 0; i < 4; i++) {
     int b = file.read();
     if (b < 0) return false;
     header[i] = (uint8_t)b;
   }
-
-  PovFileLayout layout;
-  PovFileKind kind = povFileIdentify(header, 4, IMAGE_MAX_WIDTH, IMAGE_HEIGHT, &layout);
+  PovFileKind kind = povFileIdentify(header, 4, IMAGE_MAX_WIDTH, IMAGE_HEIGHT, layout);
   if (kind == kPovFilePov1Header) {
     for (uint8_t i = 4; i < kPov1HeaderBytes; i++) {
       int b = file.read();
       if (b < 0) return false;
       header[i] = (uint8_t)b;
     }
-    kind = povFileIdentify(header, kPov1HeaderBytes, IMAGE_MAX_WIDTH, IMAGE_HEIGHT, &layout);
+    kind = povFileIdentify(header, kPov1HeaderBytes, IMAGE_MAX_WIDTH, IMAGE_HEIGHT, layout);
   }
   if (kind != kPovFilePov1 && kind != kPovFileNative) return false;
-
-  const uint32_t pixelBytes = (uint32_t)layout.width * (uint32_t)layout.height * 3u;
+  const uint32_t pixelBytes = (uint32_t)layout->width * (uint32_t)layout->height * 3u;
   const uint32_t headerBytes = (kind == kPovFilePov1) ? (uint32_t)kPov1HeaderBytes : 4u;
-  if ((uint32_t)file.size() < headerBytes + pixelBytes) return false;
+  return (uint32_t)file.size() >= headerBytes + pixelBytes;
+}
 
-  images[slot].active = false;
-  images[slot].width = layout.width;
-  images[slot].height = layout.height;
+// Read one .pov into dest. POV1 is row-major and top-first; rows
+// are reversed so row 0 in memory is the bottom of the picture. A file
+// this sketch saved is column-major and already in that order.
+bool loadPovImageFile(File& file, POVImage& dest) {
+  PovFileLayout layout;
+  if (!openPovLayout(file, &layout)) return false;
+
+  dest.active = false;
+  dest.width = layout.width;
+  dest.height = layout.height;
 
   const uint32_t count = (uint32_t)layout.width * (uint32_t)layout.height;
   for (uint32_t i = 0; i < count; i++) {
@@ -2428,22 +2748,403 @@ bool loadPovImageFile(File& file, uint8_t slot) {
     int g = file.read();
     int b = file.read();
     if (r < 0 || g < 0 || b < 0) {
-      images[slot].active = false;
+      dest.active = false;
       return false;
     }
     uint16_t x = 0;
     uint16_t y = 0;
     if (!povFilePixelCoord(layout, i, &x, &y)) {
-      images[slot].active = false;
+      dest.active = false;
       return false;
     }
-    images[slot].pixels[x][y].r = (uint8_t)r;
-    images[slot].pixels[x][y].g = (uint8_t)g;
-    images[slot].pixels[x][y].b = (uint8_t)b;
+    dest.pixels[x][y].r = (uint8_t)r;
+    dest.pixels[x][y].g = (uint8_t)g;
+    dest.pixels[x][y].b = (uint8_t)b;
   }
 
-  images[slot].active = true;
+  dest.active = true;
   return true;
+}
+
+bool writeNativePov(const char* path, const POVImage& img) {
+  if (!sdInitialized || path == 0 || !img.active) return false;
+  if (SD.exists(path) && !SD.remove(path)) return false;
+  File file = SD.open(path, FILE_WRITE);
+  if (!file) return false;
+  file.write((uint8_t)(img.width & 0xFF));
+  file.write((uint8_t)((img.width >> 8) & 0xFF));
+  file.write((uint8_t)(img.height & 0xFF));
+  file.write((uint8_t)((img.height >> 8) & 0xFF));
+  for (int x = 0; x < img.width; x++) {
+    for (int y = 0; y < img.height; y++) {
+      file.write(img.pixels[x][y].r);
+      file.write(img.pixels[x][y].g);
+      file.write(img.pixels[x][y].b);
+    }
+  }
+  file.close();
+  return true;
+}
+
+void imagePathForId(const char* id, char* path, size_t pathCap) {
+  snprintf(path, pathCap, "%s/%s.pov", SD_IMAGE_DIR, id);
+}
+
+void refreshImageCatalog() {
+  g_imageCatalogCount = 0;
+  if (!sdInitialized) return;
+  File dir = SD.open(SD_IMAGE_DIR);
+  if (!dir) return;
+  while (true) {
+    File entry = dir.openNextFile();
+    if (!entry) break;
+    char stem[kImageIdMaxLen + 1];
+    const bool ok = !entry.isDirectory() &&
+                    imageStemFromFilename(entry.name(), stem, sizeof(stem));
+    entry.close();
+    if (ok) imageCatalogInsert(g_imageCatalog, &g_imageCatalogCount, kImageCatalogMax, stem);
+  }
+  dir.close();
+}
+
+bool persistPlayImageToSd(const char* id) {
+  if (!sdInitialized || !imageIdIsValidCString(id) || !g_sdPlay.active) return false;
+  char path[MAX_FILEPATH_LEN];
+  imagePathForId(id, path, sizeof(path));
+  if (!writeNativePov(path, g_sdPlay)) {
+    Serial.print("Failed to write ");
+    Serial.println(path);
+    return false;
+  }
+  strncpy(g_sdPlayId, id, kImageIdMaxLen);
+  g_sdPlayId[kImageIdMaxLen] = '\0';
+  Serial.print("Saved image ");
+  Serial.println(path);
+  return true;
+}
+
+bool loadImageIdInto(const char* id, POVImage& dest) {
+  if (!imageIdIsValidCString(id)) return false;
+  if (!sdInitialized) {
+    // Missing card: a RAM-only upload can still be shown by id.
+    if (g_sdPlay.active && strcmp(id, g_sdPlayId) == 0 && &dest != &g_sdPlay) {
+      memcpy(&dest, &g_sdPlay, sizeof(POVImage));
+      return dest.active;
+    }
+    return g_sdPlay.active && strcmp(id, g_sdPlayId) == 0;
+  }
+  char path[MAX_FILEPATH_LEN];
+  imagePathForId(id, path, sizeof(path));
+  File file = SD.open(path, FILE_READ);
+  if (!file) return false;
+  PovFileLayout layout;
+  File probe = SD.open(path, FILE_READ);
+  const bool identified = probe && openPovLayout(probe, &layout);
+  const bool wasPov1 = identified && layout.kind == kPovFilePov1;
+  if (probe) probe.close();
+  const bool ok = loadPovImageFile(file, dest);
+  file.close();
+  if (ok && wasPov1) {
+    // Convert interchange POV1 files to the native column-major layout
+    // so the next load is a straight copy into display order.
+    writeNativePov(path, dest);
+  }
+  return ok;
+}
+
+void startImagePreload(const char* id) {
+  cancelImagePreload();
+  if (!sdInitialized || !imageIdIsValidCString(id)) return;
+  if (g_sdPlay.active && strcmp(g_sdPlayId, id) == 0) return;
+  char path[MAX_FILEPATH_LEN];
+  imagePathForId(id, path, sizeof(path));
+  File file = SD.open(path, FILE_READ);
+  if (!file) return;
+  PovFileLayout layout;
+  if (!openPovLayout(file, &layout)) {
+    file.close();
+    return;
+  }
+  g_preloadJob.file = file;
+  g_preloadJob.layout = layout;
+  g_preloadJob.nextPixel = 0;
+  g_preloadJob.pixelCount = (uint32_t)layout.width * (uint32_t)layout.height;
+  strncpy(g_preloadJob.id, id, kImageIdMaxLen);
+  g_preloadJob.id[kImageIdMaxLen] = '\0';
+  g_preloadJob.active = true;
+  g_sdPreload.active = false;
+  g_sdPreloadId[0] = '\0';
+}
+
+bool showImageId(const char* id) {
+  if (!imageIdIsValidCString(id)) return false;
+  if (g_preloadJob.active) cancelImagePreload();
+  if (g_sdPlay.active && strcmp(g_sdPlayId, id) == 0) {
+    g_displayFromSdPlay = true;
+    return true;
+  }
+  if (g_sdPreload.active && strcmp(g_sdPreloadId, id) == 0) {
+    // POVImage is ~38 KB. Copy in place; a stack temporary would overflow.
+    memcpy(&g_sdPlay, &g_sdPreload, sizeof(POVImage));
+    strncpy(g_sdPlayId, g_sdPreloadId, sizeof(g_sdPlayId));
+    g_sdPlayId[kImageIdMaxLen] = '\0';
+    g_sdPreload.active = false;
+    g_sdPreloadId[0] = '\0';
+    g_displayFromSdPlay = g_sdPlay.active;
+    currentColumn = 0;
+    return g_sdPlay.active;
+  }
+  if (!loadImageIdInto(id, g_sdPlay)) {
+    g_sdPlay.active = false;
+    g_displayFromSdPlay = true;
+    return false;
+  }
+  strncpy(g_sdPlayId, id, kImageIdMaxLen);
+  g_sdPlayId[kImageIdMaxLen] = '\0';
+  g_displayFromSdPlay = true;
+  currentColumn = 0;
+  return true;
+}
+
+bool showImageSlot(uint8_t slot) {
+  if (slot < kDemoImageSlotCount) {
+    g_displayFromSdPlay = false;
+    return images[slot].active;
+  }
+  const int catalogIndex = imageCatalogIndexForSlot(slot);
+  if (catalogIndex < 0 || catalogIndex >= g_imageCatalogCount) {
+    g_displayFromSdPlay = true;
+    g_sdPlay.active = false;
+    return false;
+  }
+  return showImageId(g_imageCatalog[catalogIndex]);
+}
+
+void serviceImagePreload() {
+  if (!g_preloadJob.active) return;
+  const uint8_t kPixelsPerTick = 64;
+  for (uint8_t n = 0; n < kPixelsPerTick && g_preloadJob.nextPixel < g_preloadJob.pixelCount; n++) {
+    int r = g_preloadJob.file.read();
+    int g = g_preloadJob.file.read();
+    int b = g_preloadJob.file.read();
+    if (r < 0 || g < 0 || b < 0) {
+      cancelImagePreload();
+      g_sdPreload.active = false;
+      return;
+    }
+    uint16_t x = 0;
+    uint16_t y = 0;
+    if (!povFilePixelCoord(g_preloadJob.layout, g_preloadJob.nextPixel, &x, &y)) {
+      cancelImagePreload();
+      g_sdPreload.active = false;
+      return;
+    }
+    g_sdPreload.pixels[x][y].r = (uint8_t)r;
+    g_sdPreload.pixels[x][y].g = (uint8_t)g;
+    g_sdPreload.pixels[x][y].b = (uint8_t)b;
+    g_preloadJob.nextPixel++;
+  }
+  if (g_preloadJob.nextPixel >= g_preloadJob.pixelCount) {
+    g_sdPreload.active = true;
+    strncpy(g_sdPreloadId, g_preloadJob.id, kImageIdMaxLen);
+    g_sdPreloadId[kImageIdMaxLen] = '\0';
+    const bool convert = g_preloadJob.layout.kind == kPovFilePov1;
+    char path[MAX_FILEPATH_LEN];
+    imagePathForId(g_preloadJob.id, path, sizeof(path));
+    cancelImagePreload();
+    if (convert) writeNativePov(path, g_sdPreload);
+  }
+}
+
+bool writeStarterImage(uint8_t index) {
+  char id[kImageIdMaxLen + 1];
+  if (!starterImageId(index, id, sizeof(id))) return false;
+  char path[MAX_FILEPATH_LEN];
+  imagePathForId(id, path, sizeof(path));
+  if (SD.exists(path)) return true;
+  g_sdPreload.width = kStarterColumns;
+  g_sdPreload.height = kStarterLeds;
+  g_sdPreload.active = true;
+  for (uint16_t x = 0; x < kStarterColumns; x++) {
+    for (uint16_t y = 0; y < kStarterLeds; y++) {
+      const StarterRgb px = starterPatternPixel(index, x, y);
+      g_sdPreload.pixels[x][y] = CRGB(px.r, px.g, px.b);
+    }
+  }
+  const bool ok = writeNativePov(path, g_sdPreload);
+  g_sdPreload.active = false;
+  return ok;
+}
+
+void installStarterImages() {
+  if (!sdInitialized) return;
+  uint8_t wrote = 0;
+  for (uint8_t i = 0; i < kStarterImageCount; i++) {
+    if (writeStarterImage(i)) wrote++;
+  }
+  Serial.print("Starter images ready: ");
+  Serial.println(wrote);
+}
+
+bool bankFileLooksValid(const char* path) {
+  File file = SD.open(path, FILE_READ);
+  if (!file) return false;
+  const uint32_t size = (uint32_t)file.size();
+  file.close();
+  return size > 2 && size <= kBankFileMaxBytes;
+}
+
+void recoverBankFile() {
+  if (!sdInitialized) return;
+  if (!SD.exists(kBankDir)) SD.mkdir(kBankDir);
+  if (bankFileLooksValid(kBankFile)) {
+    if (SD.exists(kBankTmp)) SD.remove(kBankTmp);
+    if (SD.exists(kBankBak)) SD.remove(kBankBak);
+    return;
+  }
+  const char* source = nullptr;
+  if (bankFileLooksValid(kBankTmp)) source = kBankTmp;
+  else if (bankFileLooksValid(kBankBak)) source = kBankBak;
+  if (!source) return;
+  if (SD.exists(kBankFile)) SD.remove(kBankFile);
+  if (SD.rename(source, kBankFile)) {
+    Serial.println("recoverBanks: restored banks.json");
+  }
+  if (SD.exists(kBankTmp)) SD.remove(kBankTmp);
+  if (SD.exists(kBankBak)) SD.remove(kBankBak);
+}
+
+uint8_t g_bankWriteBuf[kBankFileMaxBytes];
+uint16_t g_bankWriteLen = 0;
+uint16_t g_bankWriteGot = 0;
+
+void sendBankFileChunk(uint16_t offset, uint8_t maxLen) {
+  recoverBankFile();
+  File file = SD.open(kBankFile, FILE_READ);
+  uint16_t total = 0;
+  uint8_t chunk[kBankChunkMax];
+  uint8_t chunkLen = 0;
+  if (file) {
+    total = (uint16_t)file.size();
+    if (offset < total) {
+      file.seek(offset);
+      const uint16_t remain = (uint16_t)(total - offset);
+      chunkLen = (uint8_t)((remain < maxLen) ? remain : maxLen);
+      file.read(chunk, chunkLen);
+    }
+    file.close();
+  }
+  const uint8_t payloadLen = (uint8_t)(5u + chunkLen);
+  ESP32_SERIAL.write(0xFF);
+  ESP32_SERIAL.write(0xC5);
+  ESP32_SERIAL.write(payloadLen);
+  ESP32_SERIAL.write((uint8_t)(total >> 8));
+  ESP32_SERIAL.write((uint8_t)(total & 0xFF));
+  ESP32_SERIAL.write((uint8_t)(offset >> 8));
+  ESP32_SERIAL.write((uint8_t)(offset & 0xFF));
+  ESP32_SERIAL.write(chunkLen);
+  if (chunkLen) ESP32_SERIAL.write(chunk, chunkLen);
+  ESP32_SERIAL.write(0xFE);
+}
+
+bool commitBankFile() {
+  if (!sdInitialized) return false;
+  if (!SD.exists(kBankDir)) SD.mkdir(kBankDir);
+  if (SD.exists(kBankTmp) && !SD.remove(kBankTmp)) return false;
+  File file = SD.open(kBankTmp, FILE_WRITE);
+  if (!file) return false;
+  const size_t wrote = file.write(g_bankWriteBuf, g_bankWriteLen);
+  file.close();
+  if (wrote != g_bankWriteLen) {
+    SD.remove(kBankTmp);
+    return false;
+  }
+  if (SD.exists(kBankBak) && !SD.remove(kBankBak)) {
+    SD.remove(kBankTmp);
+    return false;
+  }
+  if (SD.exists(kBankFile) && !SD.rename(kBankFile, kBankBak)) {
+    SD.remove(kBankTmp);
+    return false;
+  }
+  if (!SD.rename(kBankTmp, kBankFile)) {
+    if (SD.exists(kBankBak)) SD.rename(kBankBak, kBankFile);
+    if (SD.exists(kBankTmp)) SD.remove(kBankTmp);
+    return false;
+  }
+  if (SD.exists(kBankBak)) SD.remove(kBankBak);
+  return true;
+}
+
+void handleBankFileCommand(const uint8_t* payload, uint16_t dataLen) {
+  if (payload == 0 || dataLen < 1 || !sdInitialized) {
+    ESP32_SERIAL.write(0xFF);
+    ESP32_SERIAL.write(0xAB);
+    ESP32_SERIAL.write(0x19);
+    ESP32_SERIAL.write(0xFE);
+    return;
+  }
+  const uint8_t op = payload[0];
+  if (op == kBankFileOpRead) {
+    if (!bankFileReadPayloadValid(payload, (uint8_t)dataLen)) {
+      ESP32_SERIAL.write(0xFF);
+      ESP32_SERIAL.write(0xAB);
+      ESP32_SERIAL.write(0x19);
+      ESP32_SERIAL.write(0xFE);
+      return;
+    }
+    sendBankFileChunk(bankFileReadOffset(payload), bankFileReadMax(payload));
+    return;
+  }
+  if (op == kBankFileOpWriteBegin && dataLen >= 3) {
+    g_bankWriteLen = (uint16_t)(((uint16_t)payload[1] << 8) | payload[2]);
+    g_bankWriteGot = 0;
+    if (g_bankWriteLen == 0 || g_bankWriteLen > kBankFileMaxBytes) {
+      ESP32_SERIAL.write(0xFF);
+      ESP32_SERIAL.write(0xAB);
+      ESP32_SERIAL.write(0x19);
+      ESP32_SERIAL.write(0xFE);
+      return;
+    }
+    sendAck(0x19);
+    return;
+  }
+  if (op == kBankFileOpWriteChunk && dataLen >= 3) {
+    const uint16_t offset = (uint16_t)(((uint16_t)payload[1] << 8) | payload[2]);
+    const uint8_t n = (uint8_t)(dataLen - 3);
+    if ((uint32_t)offset + n > g_bankWriteLen) {
+      ESP32_SERIAL.write(0xFF);
+      ESP32_SERIAL.write(0xAB);
+      ESP32_SERIAL.write(0x19);
+      ESP32_SERIAL.write(0xFE);
+      return;
+    }
+    memcpy(g_bankWriteBuf + offset, payload + 3, n);
+    if ((uint16_t)(offset + n) > g_bankWriteGot) g_bankWriteGot = (uint16_t)(offset + n);
+    sendAck(0x19);
+    return;
+  }
+  if (op == kBankFileOpWriteCommit) {
+    if (g_bankWriteGot != g_bankWriteLen || !commitBankFile()) {
+      ESP32_SERIAL.write(0xFF);
+      ESP32_SERIAL.write(0xAB);
+      ESP32_SERIAL.write(0x19);
+      ESP32_SERIAL.write(0xFE);
+      return;
+    }
+    sendAck(0x19);
+    return;
+  }
+  if (op == kBankFileOpInstallStarters) {
+    installStarterImages();
+    refreshImageCatalog();
+    sendAck(0x19);
+    return;
+  }
+  ESP32_SERIAL.write(0xFF);
+  ESP32_SERIAL.write(0xAB);
+  ESP32_SERIAL.write(0x19);
+  ESP32_SERIAL.write(0xFE);
 }
 
 void initSDCard() {
@@ -2478,10 +3179,20 @@ void initSDCard() {
     Serial.println(SD_SEQUENCE_DIR);
     SD.mkdir(SD_SEQUENCE_DIR);
   }
+
+  if (!SD.exists(kBankDir)) {
+    Serial.print("Creating directory: ");
+    Serial.println(kBankDir);
+    SD.mkdir(kBankDir);
+  }
   
   Serial.println("SD Card: Ready");
+
+  recoverBankFile();
   
-  // Auto-load saved images from SD into PSRAM slots (slots 5-127)
+  // Catalog the card. Pixel data stays on SD until a slot or bank
+  // entry asks for it, so boot does not stall on every file.
+  // Starter pictures are optional and are not written unless asked.
   autoLoadImagesFromSD();
   
   // Auto-load saved pattern preset from SD into RAM
@@ -2491,71 +3202,14 @@ void initSDCard() {
   autoLoadSequencesFromSD();
 }
 
-// Auto-load all .pov image files from SD into PSRAM slots on boot.
-// User upload slots start at 5 (0-4 are reserved for preloaded demo images).
+// Scan /poi_images into the sorted catalog. Pixels stay on the card
+// until showImageId() or a sequence slot asks for them.
 void autoLoadImagesFromSD() {
   if (!sdInitialized) return;
-  
-  File dir = SD.open(SD_IMAGE_DIR);
-  if (!dir) {
-    Serial.println("autoLoadImages: cannot open image dir");
-    return;
-  }
-  
-  // Slots 0-4 reserved for demo images; user-uploaded files start at slot 5
-  // and stop at 127, the last index a sequence item can name.
-  uint8_t slot = kFirstUserImageSlot;
-  int loaded = 0;
-  
-  while (true) {
-    File entry = dir.openNextFile();
-    if (!entry) break;
-    
-    String name = String(entry.name());
-    entry.close();
-    
-    if (!name.endsWith(".pov")) continue;
-    
-    // SD library returns just the base filename (no path separators)
-    String stem = name.substring(0, name.length() - 4);  // remove ".pov"
-    
-    if (stem.length() == 0 || stem.length() > MAX_FILENAME_LEN) continue;
-    
-    if (slot >= MAX_IMAGES) {
-      Serial.println("autoLoadImages: all image slots full, remaining SD files skipped");
-      break;
-    }
-    
-    // Build full path
-    char filepath[MAX_FILEPATH_LEN];
-    snprintf(filepath, sizeof(filepath), "%s/%s.pov", SD_IMAGE_DIR, stem.c_str());
-    
-    File file = SD.open(filepath, FILE_READ);
-    if (!file) continue;
-    
-    if (!loadPovImageFile(file, slot)) {
-      file.close();
-      Serial.print("autoLoadImages: skipping ");
-      Serial.print(filepath);
-      Serial.println(" (unreadable .pov)");
-      continue;
-    }
-    file.close();
-    
-    Serial.print("autoLoadImages: loaded ");
-    Serial.print(filepath);
-    Serial.print(" -> slot ");
-    Serial.println(slot);
-    
-    slot++;
-    loaded++;
-  }
-  
-  dir.close();
-  
+  refreshImageCatalog();
   Serial.print("autoLoadImages: ");
-  Serial.print(loaded);
-  Serial.println(" image(s) restored from SD");
+  Serial.print(g_imageCatalogCount);
+  Serial.println(" image(s) catalogued on SD");
 }
 
 // Auto-load the "default" pattern preset from SD on boot so patterns
@@ -2744,46 +3398,37 @@ void saveImageToSD() {
   // Get image index
   uint8_t imgIndex = cmdBuffer[4 + filenameLen];
   
-  if (imgIndex >= MAX_IMAGES || !images[imgIndex].active) {
+  POVImage* src = nullptr;
+  if (imgIndex < kDemoImageSlotCount && images[imgIndex].active) {
+    src = &images[imgIndex];
+  } else if (g_sdPlay.active) {
+    src = &g_sdPlay;
+  }
+  if (src == nullptr) {
     Serial.println("Invalid image index");
     sendAck(0x20);
     return;
   }
-  
-  // Build full path
-  char filepath[MAX_FILEPATH_LEN];
-  snprintf(filepath, sizeof(filepath), "%s/%s.pov", SD_IMAGE_DIR, filename);
-  
-  Serial.print("Saving image to: ");
-  Serial.println(filepath);
-  
-  // Open file for writing
-  File file = SD.open(filepath, FILE_WRITE);
-  if (!file) {
-    Serial.println("Failed to create file");
+
+  char stem[kImageIdMaxLen + 1];
+  if (!imageStemFromFilename(filename, stem, sizeof(stem))) {
+    Serial.println("Invalid image id");
     sendAck(0x20);
     return;
   }
   
-  POVImage& img = images[imgIndex];
+  char filepath[MAX_FILEPATH_LEN];
+  imagePathForId(stem, filepath, sizeof(filepath));
   
-  // Native header: width and height, little-endian. Pixels are column-major
-  // and already in display order (row 0 is the bottom LED). POV1 files
-  // from the Python tools use a 20-byte header; loadPovImageFile reads both.
-  file.write((uint8_t)(img.width & 0xFF));        // Low byte
-  file.write((uint8_t)((img.width >> 8) & 0xFF)); // High byte
-  file.write((uint8_t)(img.height & 0xFF));       // Low byte
-  file.write((uint8_t)((img.height >> 8) & 0xFF));// High byte
-  
-  for (int x = 0; x < img.width; x++) {
-    for (int y = 0; y < img.height; y++) {
-      file.write(img.pixels[x][y].r);
-      file.write(img.pixels[x][y].g);
-      file.write(img.pixels[x][y].b);
-    }
+  Serial.print("Saving image to: ");
+  Serial.println(filepath);
+
+  if (!writeNativePov(filepath, *src)) {
+    Serial.println("Failed to create file");
+    sendAck(0x20);
+    return;
   }
-  
-  file.close();
+  refreshImageCatalog();
   Serial.println("Image saved successfully");
   sendAck(0x20);
 }
@@ -2805,36 +3450,32 @@ void loadImageFromSD() {
   memcpy(filename, &cmdBuffer[4], filenameLen);
   filename[filenameLen] = '\0';
   
-  // Image slot follows filename
   uint8_t imgIndex = cmdBuffer[4 + filenameLen];
-  
-  // Build full path
-  char filepath[MAX_FILEPATH_LEN];
-  snprintf(filepath, sizeof(filepath), "%s/%s.pov", SD_IMAGE_DIR, filename);
-  
-  Serial.print("Loading image from: ");
-  Serial.println(filepath);
-  
-  // Open file for reading
-  File file = SD.open(filepath, FILE_READ);
-  if (!file) {
-    Serial.println("Failed to open file");
+  (void)imgIndex;
+
+  char stem[kImageIdMaxLen + 1];
+  if (!imageStemFromFilename(filename, stem, sizeof(stem))) {
+    Serial.println("Invalid image id");
     sendAck(0x24);
     return;
   }
   
-  if (!loadPovImageFile(file, imgIndex)) {
+  Serial.print("Loading image from SD: ");
+  Serial.println(stem);
+
+  if (!showImageId(stem)) {
     Serial.println("Image load failed");
-    file.close();
     sendAck(0x24);
     return;
   }
-  
-  file.close();
+  currentMode = 1;
+  currentIndex = imgIndex;
+  clearBankEntry();
+  stopDefaultShow();
   Serial.print("Image loaded successfully (");
-  Serial.print(images[imgIndex].width);
+  Serial.print(g_sdPlay.width);
   Serial.print("x");
-  Serial.print(images[imgIndex].height);
+  Serial.print(g_sdPlay.height);
   Serial.println(")");
   sendAck(0x24);
 }
@@ -2842,56 +3483,23 @@ void loadImageFromSD() {
 void listSDImages() {
   // Protocol: 0xFF 0x21 0 0xFE
   // Response: 0xFF 0xCC count [name1_len name1 ...] 0xFE
+  // Names are sorted stems so slot 5 is catalog[0].
   
   Serial.println("Listing SD images...");
-  
-  File dir = SD.open(SD_IMAGE_DIR);
-  if (!dir) {
-    Serial.println("Failed to open directory");
-    // Send empty list
-    ESP32_SERIAL.write(0xFF);
-    ESP32_SERIAL.write(0xCC);  // List response
-    ESP32_SERIAL.write(0);     // Count = 0
-    ESP32_SERIAL.write(0xFE);
-    return;
-  }
-  
-  // Count .pov files
-  uint8_t count = 0;
-  char filenames[MAX_SD_FILES][MAX_FILENAME_LEN];  // Store up to MAX_SD_FILES filenames
-  
-  File entry;
-  while ((entry = dir.openNextFile()) && count < MAX_SD_FILES) {
-    if (!entry.isDirectory()) {
-      const char* name = entry.name();
-      // Check if file ends with .pov
-      int len = strlen(name);
-      if (len > 4 && strcmp(name + len - 4, ".pov") == 0) {
-        // Copy filename without extension
-        int nameLen = len - 4;
-        if (nameLen > MAX_FILENAME_LEN - 1) nameLen = MAX_FILENAME_LEN - 1;
-        strncpy(filenames[count], name, nameLen);
-        filenames[count][nameLen] = '\0';
-        count++;
-      }
-    }
-    entry.close();
-  }
-  dir.close();
+  refreshImageCatalog();
   
   Serial.print("Found ");
-  Serial.print(count);
+  Serial.print(g_imageCatalogCount);
   Serial.println(" images");
   
-  // Send response
   ESP32_SERIAL.write(0xFF);
-  ESP32_SERIAL.write(0xCC);  // List response
-  ESP32_SERIAL.write(count);
+  ESP32_SERIAL.write(0xCC);
+  ESP32_SERIAL.write(g_imageCatalogCount);
   
-  for (int i = 0; i < count; i++) {
-    uint8_t nameLen = strlen(filenames[i]);
+  for (uint8_t i = 0; i < g_imageCatalogCount; i++) {
+    uint8_t nameLen = (uint8_t)strlen(g_imageCatalog[i]);
     ESP32_SERIAL.write(nameLen);
-    ESP32_SERIAL.write(filenames[i], nameLen);
+    ESP32_SERIAL.write(g_imageCatalog[i], nameLen);
   }
   
   ESP32_SERIAL.write(0xFE);
@@ -2922,6 +3530,7 @@ void deleteSDImage() {
   
   if (SD.remove(filepath)) {
     Serial.println("Image deleted successfully");
+    refreshImageCatalog();
     sendAck(0x22);
   } else {
     Serial.println("Failed to delete image");
@@ -3215,4 +3824,30 @@ void handlePatternSDCommand() {
   }
 }
 
+#else
+
+void serviceImagePreload() {}
+void startImagePreload(const char* id) {
+  (void)id;
+}
+bool loadImageIdInto(const char* id, POVImage& dest) {
+  (void)id;
+  (void)dest;
+  return false;
+}
+bool showImageId(const char* id) {
+  (void)id;
+  return false;
+}
+bool showImageSlot(uint8_t slot) {
+  g_displayFromSdPlay = false;
+  return slot < MAX_IMAGES && images[slot].active;
+}
+void refreshImageCatalog() {}
+bool persistPlayImageToSd(const char* id) {
+  (void)id;
+  return false;
+}
+void installStarterImages() {}
+void recoverBankFile() {}
 #endif  // SD_SUPPORT

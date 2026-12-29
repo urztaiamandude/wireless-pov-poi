@@ -418,7 +418,7 @@ The axis, bus, filter, minimum rate, and fixed-timing fallback below still stand
 ### ADR-028: Banks are saved playlists; the ESP32 owns the entry clock
 
 **Date**: 2026-12-28
-**Status**: Active
+**Status**: Superseded by ADR-029
 
 **Context**: The Pattern Library showed one fixed starter Bank A grid. Jordan's model: a bank is filled from storage ahead of time, saved, editable, and loading it starts playback entry by entry. Standard banks have one interval for every entry, play in order and loop by default, or pick a random entry from the same bank each interval. Show banks set each entry's duration individually. Fire and the music-reactive patterns need explicit access, both solo and as bank entries. The Teensy sequence player caps at 10 items and pattern slots conflate slot and type.
 
@@ -427,3 +427,18 @@ The axis, bus, filter, minimum rate, and fixed-timing fallback below still stand
 **Alternatives**: Run the clock on the Teensy as a bigger sequence. Rejected: banks are edited in the ESP32 web UI, ESP-NOW show mirroring already lives on the ESP32, and a Teensy clock would need the whole bank plus edit sync over UART. Store banks on Teensy microSD. Rejected for this change: the ESP32 would have to read them over UART and MTP-mount conflicts apply; SPIFFS keeps banks next to the editor. Configure a dedicated pattern slot for generated entries on the leader too. Rejected: it would clobber a user pattern slot.
 
 **Consequences**: Bank definitions do not sync between poi yet; only the playing entry mirrors, and image data must already exist on the follower (starter preload mirrors through the existing image copy). BLE display commands bypass the ESP32 bank clock, so a BLE mode change is overridden at the next bank entry. Idle Embers does not exist in firmware yet and is not offered. Hardware validation is still pending.
+
+---
+
+### ADR-029: SD images, Teensy default show, banks on the card
+
+**Date**: 2026-12-29
+**Status**: Active
+
+**Context**: Images and banks needed to survive an ESP32 reflash, and a fresh poi had to show something useful on boot even when the ESP32 was absent. A fixed Starter Bank A was the wrong default: the owner asked for a shuffle of whatever is actually on the card.
+
+**Decision**: Native `.pov` files in `/poi_images` are the source of truth. POV1 files stay readable and convert after load. The Teensy holds the current and next picture in PSRAM. With no bank selected, including on boot, the Teensy plays every catalogued SD image for 30 seconds and picks the next at random, with no immediate repeat when more than one file exists. Demo pictures that live only in RAM do not count. No card or no images falls back to pattern 19, a whole-strip color fade that still respects `MAX_BRIGHTNESS`. Banks persist in `/poi_banks/banks.json` on the same card and name images by file stem. The ESP32 still owns a selected bank's clock and cues UART `0x18`. Starter images stay optional (`POST /api/sd/starters`); boot does not seed Starter Bank A.
+
+**Alternatives**: Keep banks in ESP32 SPIFFS. Rejected: `uploadfs` would wipe them. Auto-install starter images and seed Starter Bank A. Rejected by the later owner direction. Stretch one image across 360 degrees. Rejected by the spin-geometry rule.
+
+**Consequences**: A fresh card needs `.pov` files in `/poi_images` before the shuffle can run. Paired poi need the same image ids on both cards. Hardware validation is still pending.
