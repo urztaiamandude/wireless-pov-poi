@@ -4,7 +4,7 @@
 
 ## Paired poi
 
-User storage on the card is identical on every paired poi. Uploads, deletions, and renames copy under the same stem, in mirror mode and in independent mode. UART `0x25` reads, writes, deletes, renames, and stats those files for the ESP32. See [POI_PAIRING.md](POI_PAIRING.md) for the conflict policy. Hardware settings are not stored on the card and are not copied.
+User storage on the card is identical on every paired poi. Uploads, deletions, and renames copy under the same stem, in mirror mode and in independent mode. UART `0x25` reads, writes, deletes, renames, and stats those files for the ESP32. A commit keeps the previous file until the replacement is installed, and a leftover `.bak` is restored if the current file is missing. A failed manifest read does not write an empty `/poi_sync/manifest.bin`. Bank files stay within 24000 bytes. Pattern names are 1–31 characters. See [POI_PAIRING.md](POI_PAIRING.md) for the conflict policy. Hardware settings are not stored on the card and are not copied.
 
 ## Overview
 

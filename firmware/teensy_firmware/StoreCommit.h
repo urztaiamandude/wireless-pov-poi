@@ -1,0 +1,38 @@
+/*
+ * Atomic replace for a paired-storage file.
+ *
+ * Write the new bytes beside the current file, move the current file to a
+ * backup, then install the new file. A failed install puts the backup back.
+ * The current file is never deleted before the replacement is in place, so a
+ * failed rename or a power loss leaves the previous image, bank, pattern,
+ * sequence, or manifest recoverable.
+ *
+ * No Arduino types. The Teensy sketch and the host test share this header.
+ */
+
+#ifndef STORE_COMMIT_H
+#define STORE_COMMIT_H
+
+#include <stdint.h>
+
+enum StoreCommitStep {
+  kStoreCommitWriteTmp = 1,
+  kStoreCommitMoveCurrentToBak = 2,
+  kStoreCommitInstallTmp = 3,
+  kStoreCommitRestoreBak = 4,
+  kStoreCommitDropBak = 5
+};
+
+// The previous file stays recoverable when the new file is not installed.
+inline bool storeCommitKeepsPrevious(bool hadCurrent, bool movedToBak,
+                                     bool installed, bool restored) {
+  if (!hadCurrent || installed) return true;
+  return movedToBak && restored;
+}
+
+// A missing current file with a backup present is an interrupted commit.
+inline bool storeCommitShouldRestore(bool currentExists, bool bakExists) {
+  return !currentExists && bakExists;
+}
+
+#endif

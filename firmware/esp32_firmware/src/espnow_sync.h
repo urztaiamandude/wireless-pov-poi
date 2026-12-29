@@ -558,7 +558,11 @@ public:
 
   bool contentIdle() const { return _txPhase == TX_IDLE && !_txNeedImage && !_txNeedFile; }
   bool contentFailed() const { return _contentFailed; }
-  void clearContentFailed() { _contentFailed = false; }
+  uint8_t contentFailedKind() const { return _contentFailedKind; }
+  void clearContentFailed() {
+    _contentFailed = false;
+    _contentFailedKind = 0;
+  }
 
   bool sendStoreOp(const uint8_t* payload, uint8_t len) {
     uint8_t mac[6];
@@ -593,7 +597,7 @@ public:
     _txImageShow = show;
     _txImageValid = true;
     _imageCachePending = false;
-    _contentFailed = false;
+    clearContentFailed();
     if (!hasPairedPeer()) return true;
     startContentTx(kSyncContentKindImage);
     return true;
@@ -610,7 +614,7 @@ public:
     _txFileName[sizeof(_txFileName) - 1] = '\0';
     _txFileLen = len;
     _txFileValid = true;
-    _contentFailed = false;
+    clearContentFailed();
     if (!hasPairedPeer()) return true;
     startContentTx(kSyncContentKindFile);
     return _txNeedFile || _txPhase != TX_IDLE || !hasPairedPeer();
@@ -785,6 +789,7 @@ private:
   bool _txFileValid = false;
   bool _txNeedFile = false;
   bool _contentFailed = false;
+  uint8_t _contentFailedKind = 0;
   volatile bool _fileReady = false;
   volatile bool _fileApplied = false;
   uint8_t _txSeqLen = 0;
@@ -2022,6 +2027,7 @@ private:
           if (_txRetries > kSyncContentMaxRetries) {
             Serial.println("[SYNC] Content begin timed out");
             _contentFailed = true;
+            _contentFailedKind = _txKind;
             finishContentPeer();
             return;
           }
@@ -2055,6 +2061,7 @@ private:
         if (_txRetries > kSyncContentMaxRetries) {
           Serial.println("[SYNC] Content transfer timed out");
           _contentFailed = true;
+          _contentFailedKind = _txKind;
           finishContentPeer();
           return;
         }

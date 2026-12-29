@@ -456,4 +456,4 @@ The axis, bus, filter, minimum rate, and fixed-timing fallback below still stand
 
 **Alternatives**: Copy storage only in mirror mode. Rejected: the owner required identical storage whenever the poi are paired. Treat a missing file as a delete. Rejected: a blank card would wipe the peer. Last writer by clock. Rejected: the poi clocks are not a shared wall clock; revisions are.
 
-**Consequences**: `GET /api/storage/sync` reports whether the peer copy is queued, offline, failed, or in conflict. A USB copy onto one card is a local edit on the next scan. Hardware validation on two real poi is still pending.
+**Consequences**: `GET /api/storage/sync` reports whether the peer copy is queued, offline, failed, or in conflict. A failed read or write keeps the previous file and the saved manifest, and it does not report `synced`. A USB copy onto one card is a local edit on the next scan. Hardware validation on two real poi is still pending.

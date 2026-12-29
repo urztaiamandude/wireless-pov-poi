@@ -51,7 +51,7 @@ static bool g_storageLoaded = false;
 static bool g_storageNeedScan = true;
 static bool g_storageReconcile = false;
 static bool g_peerManifestReady = false;
-static StoreRecord g_peerRecs[kStoreRecordMax];
+static StoreRecord* g_peerRecs = nullptr;
 static uint8_t g_peerCount = 0;
 static uint8_t g_reconcileIndex = 0;
 static bool g_pendingPush = false;
@@ -61,6 +61,8 @@ static bool g_waitingObject = false;
 static uint8_t g_waitKind = 0;
 static char g_waitName[32];
 static unsigned long g_waitSince = 0;
+static bool g_awaitRemoteFile = false;
+static StoreRecord g_awaitRemote;
 
 struct StoreOpMsg {
   uint8_t len;
@@ -87,10 +89,14 @@ inline bool storageEnsureBufs() {
     g_storeRecs = static_cast<StoreRecord*>(
         allocPreferPsram(sizeof(StoreRecord) * kStoreRecordMax));
   }
+  if (!g_peerRecs) {
+    g_peerRecs = static_cast<StoreRecord*>(
+        allocPreferPsram(sizeof(StoreRecord) * kStoreRecordMax));
+  }
   if (!g_storeFileBuf) {
     g_storeFileBuf = static_cast<uint8_t*>(allocPreferPsram(kStoreFileMaxBytes));
   }
-  return g_storeRecs && g_storeFileBuf;
+  return g_storeRecs && g_peerRecs && g_storeFileBuf;
 }
 
 inline bool storageStat(uint8_t kind, const char* name, uint16_t* sizeOut, uint32_t* crcOut) {
@@ -152,6 +158,7 @@ inline bool storageReadFile(uint8_t kind, const char* name, uint8_t* out, uint32
 
 inline bool storageWriteFile(uint8_t kind, const char* name, const uint8_t* data, uint32_t len) {
   if (!data || len == 0 || len > kStoreFileMaxBytes) return false;
+  if (kind == kStoreKindBanks && !storeBankWriteLenOk(len)) return false;
   const uint8_t n = (uint8_t)strlen(name);
   uint8_t begin[5 + 31];
   begin[0] = kStoreUartWriteBegin;
@@ -211,19 +218,17 @@ inline bool storageSaveManifest() {
 inline bool storageLoadManifest() {
   if (!storageEnsureBufs()) return false;
   uint32_t len = 0;
-  if (!storageReadFile(kStoreKindManifest, "manifest", g_storeFileBuf, kStoreManifestMaxBytes, &len) ||
-      len == 0) {
-    g_storeCount = 0;
-    g_storageLoaded = true;
-    return true;
-  }
+  const bool readOk = storageReadFile(kStoreKindManifest, "manifest", g_storeFileBuf,
+                                      kStoreManifestMaxBytes, &len);
   uint8_t count = 0;
-  if (!storeManifestUnpack(g_storeFileBuf, (uint16_t)len, g_storeRecs, kStoreRecordMax, &count)) {
-    g_storeCount = 0;
-    g_storageLoaded = true;
-    return true;
+  const bool unpackOk = readOk && len > 0 &&
+      storeManifestUnpack(g_storeFileBuf, (uint16_t)len, g_storeRecs, kStoreRecordMax, &count);
+  const StoreManifestLoad result = storeManifestLoadResult(readOk, len, unpackOk);
+  if (result == kStoreManifestKeep) {
+    g_storageState = kStorageFailed;
+    return false;
   }
-  g_storeCount = count;
+  g_storeCount = (result == kStoreManifestEmpty) ? 0 : count;
   g_storageLoaded = true;
   return true;
 }
@@ -238,7 +243,7 @@ inline bool storageUpsert(const StoreRecord& rec) {
     g_storeRecs[idx] = rec;
     return true;
   }
-  if (g_storeCount >= kStoreRecordMax) return false;
+  if (!storeRecordFits(g_storeCount, false)) return false;
   g_storeRecs[g_storeCount++] = rec;
   return true;
 }
@@ -259,22 +264,22 @@ inline bool storageListNames(uint8_t cmd, uint8_t marker, const uint8_t* payload
   }
   const uint8_t count = buffer[0];
   size_t pos = 1;
+  uint8_t seen = 0;
   for (uint8_t i = 0; i < count && pos < bytesRead; i++) {
     const uint8_t nameLen = buffer[pos++];
-    if (nameLen == 0 || pos + nameLen > bytesRead) break;
+    if (nameLen == 0 || nameLen > kStoreNameMax || pos + nameLen > bytesRead) return false;
     char name[32];
-    uint8_t copy = nameLen < 31 ? nameLen : 31;
-    memcpy(name, buffer + pos, copy);
-    name[copy] = '\0';
+    memcpy(name, buffer + pos, nameLen);
+    name[nameLen] = '\0';
     pos += nameLen;
     if (kind == kStoreKindImage) {
       char* dot = strstr(name, ".pov");
       if (dot) *dot = '\0';
     }
-    if (!storeNameValid(kind, name)) continue;
+    if (!storeNameValid(kind, name)) return false;
     uint16_t size = 0;
     uint32_t crc = 0;
-    if (!storageStat(kind, name, &size, &crc) || size == 0) continue;
+    if (!storageStat(kind, name, &size, &crc) || size == 0) return false;
     const int idx = storageFindLocal(kind, name);
     if (idx < 0) {
       StoreRecord rec;
@@ -284,7 +289,7 @@ inline bool storageListNames(uint8_t cmd, uint8_t marker, const uint8_t* payload
       rec.crc = crc;
       strncpy(rec.name, name, kStoreNameMax);
       storageFillOrigin(&rec);
-      storageUpsert(rec);
+      if (!storageUpsert(rec)) return false;
     } else if (!storeRecordDeleted(g_storeRecs[idx]) && g_storeRecs[idx].crc != crc) {
       g_storeRecs[idx].crc = crc;
       g_storeRecs[idx].rev = storeBumpRev(g_storeRecs[idx].rev);
@@ -297,21 +302,30 @@ inline bool storageListNames(uint8_t cmd, uint8_t marker, const uint8_t* payload
       g_storeRecs[idx].rev = storeBumpRev(g_storeRecs[idx].rev);
       storageFillOrigin(&g_storeRecs[idx]);
     }
+    seen++;
   }
-  return true;
+  return seen == count;
 }
 
-inline void storageScanCard() {
-  if (!g_storageLoaded) storageLoadManifest();
-  storageListNames(0x21, 0xCC, nullptr, 0, kStoreKindImage);
+inline bool storageScanCard() {
+  if (!g_storageLoaded && !storageLoadManifest()) {
+    g_storageState = kStorageFailed;
+    return false;
+  }
+  const bool imagesOk = storageListNames(0x21, 0xCC, nullptr, 0, kStoreKindImage);
   const uint8_t listCmd = 0x03;
-  storageListNames(0x30, 0xCD, &listCmd, 1, kStoreKindPattern);
+  const bool patternsOk = storageListNames(0x30, 0xCD, &listCmd, 1, kStoreKindPattern);
+  bool statsOk = true;
   const uint8_t singles[2] = {kStoreKindBanks, kStoreKindSequence};
   const char* names[2] = {"banks", "default"};
   for (uint8_t i = 0; i < 2; i++) {
     uint16_t size = 0;
     uint32_t crc = 0;
-    if (!storageStat(singles[i], names[i], &size, &crc) || size == 0) continue;
+    if (!storageStat(singles[i], names[i], &size, &crc)) {
+      statsOk = false;
+      break;
+    }
+    if (size == 0) continue;
     const int idx = storageFindLocal(singles[i], names[i]);
     if (idx < 0) {
       StoreRecord rec;
@@ -321,14 +335,21 @@ inline void storageScanCard() {
       rec.crc = crc;
       strncpy(rec.name, names[i], kStoreNameMax);
       storageFillOrigin(&rec);
-      storageUpsert(rec);
+      if (!storageUpsert(rec)) {
+        statsOk = false;
+        break;
+      }
     } else if (!storeRecordDeleted(g_storeRecs[idx]) && g_storeRecs[idx].crc != crc) {
       g_storeRecs[idx].crc = crc;
       g_storeRecs[idx].rev = storeBumpRev(g_storeRecs[idx].rev);
     }
   }
-  storageSaveManifest();
+  if (!storeScanMayCommit(imagesOk, patternsOk, statsOk) || !storageSaveManifest()) {
+    g_storageState = kStorageFailed;
+    return false;
+  }
   g_storageNeedScan = false;
+  return true;
 }
 
 inline bool storageSendAnnounce(const StoreRecord& rec) {
@@ -376,8 +397,14 @@ inline void storageMarkPeerResult(bool started) {
 
 // Call after a local SD mutation. deleted writes a tombstone.
 inline void storageAfterLocalChange(uint8_t kind, const char* name, bool deleted) {
-  if (!name || !storeNameValid(kind, name)) return;
-  if (!g_storageLoaded) storageLoadManifest();
+  if (!name || !storeNameValid(kind, name)) {
+    g_storageState = kStorageFailed;
+    return;
+  }
+  if (!g_storageLoaded && !storageLoadManifest()) {
+    g_storageState = kStorageFailed;
+    return;
+  }
   StoreRecord rec;
   storeRecordClear(&rec);
   const int idx = storageFindLocal(kind, name);
@@ -401,8 +428,10 @@ inline void storageAfterLocalChange(uint8_t kind, const char* name, bool deleted
     rec.flags = 0;
     rec.crc = crc;
   }
-  storageUpsert(rec);
-  storageSaveManifest();
+  if (!storageUpsert(rec) || !storageSaveManifest()) {
+    g_storageState = kStorageFailed;
+    return;
+  }
   if (g_storageApplying) return;
 
   uint8_t mac[6];
@@ -426,7 +455,10 @@ inline void storageAfterLocalChange(uint8_t kind, const char* name, bool deleted
   storageMarkPeerResult(started);
 }
 
+inline bool storageRequest(uint8_t op, uint8_t kind, const char* name);
+
 inline bool storageApplyRemoteFile(uint8_t kind, const char* name, const uint8_t* bytes, uint32_t len) {
+  if (!storageEnsureBufs()) return false;
   if (kind == kStoreKindManifest) {
     uint8_t count = 0;
     if (!storeManifestUnpack(bytes, (uint16_t)len, g_peerRecs, kStoreRecordMax, &count)) return true;
@@ -436,14 +468,39 @@ inline bool storageApplyRemoteFile(uint8_t kind, const char* name, const uint8_t
   }
   g_storageApplying = true;
   _syncCommandInProgress = true;
-  const bool ok = storageWriteFile(kind, name, bytes, len);
-  if (ok && kind == kStoreKindBanks) storageBanksReload();
+  bool ok = storageWriteFile(kind, name, bytes, len);
+  if (ok && kind == kStoreKindBanks && !storageBanksReload()) ok = false;
   _syncCommandInProgress = false;
   g_storageApplying = false;
+  if (!ok) {
+    g_storageState = kStorageFailed;
+    return false;
+  }
   if (g_waitingObject && kind == g_waitKind && strcmp(name, g_waitName) == 0) {
     g_waitingObject = false;
+    const int peer = storeFind(g_peerRecs, g_peerCount, kind, name);
+    if (peer >= 0) {
+      uint16_t size = 0;
+      uint32_t crc = 0;
+      if (!storageStat(kind, name, &size, &crc) || crc != g_peerRecs[peer].crc ||
+          !storageUpsert(g_peerRecs[peer]) || !storageSaveManifest()) {
+        g_storageState = kStorageFailed;
+        return false;
+      }
+    }
   }
-  return ok;
+  if (g_awaitRemoteFile && kind == g_awaitRemote.kind && strcmp(name, g_awaitRemote.name) == 0) {
+    uint16_t size = 0;
+    uint32_t crc = 0;
+    if (!storageStat(kind, name, &size, &crc) || crc != g_awaitRemote.crc ||
+        !storageUpsert(g_awaitRemote) || !storageSaveManifest()) {
+      g_storageState = kStorageFailed;
+      return false;
+    }
+    g_awaitRemoteFile = false;
+    if (g_storageState != kStorageConflict) g_storageState = kStorageSynced;
+  }
+  return true;
 }
 
 inline void storageApplyAnnounce(const uint8_t* payload, uint8_t len) {
@@ -463,7 +520,10 @@ inline void storageApplyAnnounce(const uint8_t* payload, uint8_t len) {
   remote.crc = (uint32_t)p[4] | ((uint32_t)p[5] << 8) | ((uint32_t)p[6] << 16) | ((uint32_t)p[7] << 24);
   if (p[8]) remote.flags = kStoreFlagDeleted;
   if (!storeNameValid(kind, name)) return;
-  if (!g_storageLoaded) storageLoadManifest();
+  if (!g_storageLoaded && !storageLoadManifest()) {
+    g_storageState = kStorageFailed;
+    return;
+  }
   const int idx = storageFindLocal(kind, name);
   const bool localHas = idx >= 0;
   StoreRecord local;
@@ -475,23 +535,49 @@ inline void storageApplyAnnounce(const uint8_t* payload, uint8_t len) {
     return;
   }
   if (action != kStoreTakeRemote) return;
-  g_storageApplying = true;
-  _syncCommandInProgress = true;
-  bool ok = true;
-  if (storeRecordDeleted(remote)) {
+  if (!storeRecordDeleted(remote)) {
     uint16_t size = 0;
     uint32_t crc = 0;
-    if (storageStat(kind, name, &size, &crc) && size > 0) ok = storageDeleteFile(kind, name);
-    if (ok && kind == kStoreKindBanks) storageBanksReload();
+    const bool matches = storageStat(kind, name, &size, &crc) && size > 0 && crc == remote.crc;
+    if (!storeAnnounceMayMarkSynced(false, matches)) {
+      g_awaitRemote = remote;
+      g_awaitRemoteFile = true;
+      g_waitingObject = true;
+      g_waitKind = kind;
+      strncpy(g_waitName, name, sizeof(g_waitName) - 1);
+      g_waitName[sizeof(g_waitName) - 1] = '\0';
+      g_waitSince = millis();
+      if (!storageRequest(kStoreOpRequestObject, kind, name)) {
+        g_storageState = kStorageFailed;
+        return;
+      }
+      g_storageState = kStorageQueued;
+      return;
+    }
+  } else {
+    g_storageApplying = true;
+    _syncCommandInProgress = true;
+    bool ok = true;
+    uint16_t size = 0;
+    uint32_t crc = 0;
+    if (!storageStat(kind, name, &size, &crc)) ok = false;
+    else if (size > 0) ok = storageDeleteFile(kind, name);
+    if (ok && kind == kStoreKindBanks && !storageBanksReload()) ok = false;
+    _syncCommandInProgress = false;
+    g_storageApplying = false;
+    if (!ok) {
+      g_storageState = kStorageFailed;
+      return;
+    }
   }
-  _syncCommandInProgress = false;
-  g_storageApplying = false;
-  if (!ok) {
+  if (!storageUpsert(remote) || !storageSaveManifest()) {
     g_storageState = kStorageFailed;
     return;
   }
-  storageUpsert(remote);
-  storageSaveManifest();
+  if (kind == kStoreKindBanks && !storeRecordDeleted(remote) && !storageBanksReload()) {
+    g_storageState = kStorageFailed;
+    return;
+  }
   if (g_storageState != kStorageConflict) g_storageState = kStorageSynced;
 }
 
@@ -517,8 +603,11 @@ inline void storageHandleQueuedOp(const uint8_t* payload, uint8_t len) {
     return;
   }
   if (op == kStoreOpRequestManifest) {
-    if (!g_storageLoaded) storageLoadManifest();
-    if (g_storageNeedScan) storageScanCard();
+    if (!g_storageLoaded && !storageLoadManifest()) {
+      g_storageState = kStorageFailed;
+      return;
+    }
+    if (g_storageNeedScan && !storageScanCard()) return;
     const uint16_t n = storeManifestPack(g_storeFileBuf, kStoreManifestMaxBytes, g_storeRecs, g_storeCount);
     if (n > 0) espNowSync.publishFile(kStoreKindManifest, "manifest", g_storeFileBuf, n);
     return;
@@ -589,7 +678,10 @@ inline void storageReconcileStep() {
     return;
   }
   if (!espNowSync.contentIdle()) return;
-  if (g_storageNeedScan) storageScanCard();
+  if (g_storageNeedScan && !storageScanCard()) {
+    g_storageReconcile = false;
+    return;
+  }
   if (!g_peerManifestReady) {
     storageRequest(kStoreOpRequestManifest, 0, nullptr);
     return;
@@ -597,6 +689,7 @@ inline void storageReconcileStep() {
   if (g_waitingObject) {
     if (millis() - g_waitSince > 20000) {
       g_waitingObject = false;
+      g_awaitRemoteFile = false;
       g_storageState = kStorageFailed;
       g_storageReconcile = false;
     }
@@ -663,10 +756,15 @@ inline void storageReconcileStep() {
         g_storageApplying = true;
         uint16_t size = 0;
         uint32_t crc = 0;
-        if (storageStat(kind, name, &size, &crc) && size > 0) storageDeleteFile(kind, name);
+        bool ok = storageStat(kind, name, &size, &crc);
+        if (ok && size > 0) ok = storageDeleteFile(kind, name);
+        if (ok && kind == kStoreKindBanks && !storageBanksReload()) ok = false;
         g_storageApplying = false;
-        storageUpsert(remote);
-        storageSaveManifest();
+        if (!ok || !storageUpsert(remote) || !storageSaveManifest()) {
+          g_storageState = kStorageFailed;
+          g_storageReconcile = false;
+          return;
+        }
       } else {
         storageRequest(kStoreOpRequestObject, kind, name);
         g_waitingObject = true;
@@ -692,8 +790,15 @@ inline void storageLoop() {
     g_storeOpCount--;
     storageHandleQueuedOp(msg.data, msg.len);
   }
-  if (espNowSync.contentFailed()) {
+  if (g_awaitRemoteFile && millis() - g_waitSince > 20000) {
+    g_awaitRemoteFile = false;
+    g_waitingObject = false;
     g_storageState = kStorageFailed;
+  }
+  if (espNowSync.contentFailed()) {
+    if (storeContentFailureIsStorage(espNowSync.contentFailedKind())) {
+      g_storageState = kStorageFailed;
+    }
     espNowSync.clearContentFailed();
   } else if (g_pendingPush && espNowSync.contentIdle()) {
     g_pendingPush = false;
@@ -701,7 +806,8 @@ inline void storageLoop() {
     bool started = storagePushObject(g_pendingKind, g_pendingName);
     if (started && idx >= 0) started = storageSendAnnounce(g_storeRecs[idx]);
     storageMarkPeerResult(started);
-  } else if (g_storageState == kStorageQueued && espNowSync.contentIdle() && !g_pendingPush) {
+  } else if (g_storageState == kStorageQueued && espNowSync.contentIdle() && !g_pendingPush &&
+             !g_waitingObject && !g_awaitRemoteFile) {
     g_storageState = kStorageSynced;
   }
   static bool wasOnline = false;
@@ -726,7 +832,10 @@ inline bool storageRenameLocal(const char* from, const char* to) {
   if (!storeNameValid(kStoreKindImage, from) || !storeNameValid(kStoreKindImage, to)) return false;
   if (!storageRenameImage(from, to)) return false;
   if (!storageBanksRewriteImage(from, to)) return false;
-  if (!g_storageLoaded) storageLoadManifest();
+  if (!g_storageLoaded && !storageLoadManifest()) {
+    g_storageState = kStorageFailed;
+    return false;
+  }
   StoreRecord oldRec;
   storeRecordClear(&oldRec);
   const int idx = storageFindLocal(kStoreKindImage, from);

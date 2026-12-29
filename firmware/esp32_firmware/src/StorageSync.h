@@ -25,9 +25,12 @@ static const uint8_t kStoreKindManifest = 5;
 
 static const uint8_t kStoreFlagDeleted = 1;
 static const uint8_t kStoreNameMax = 31;
-static const uint8_t kStoreRecordMax = 160;
-static const uint16_t kStoreManifestMaxBytes = 8192;
+// Manifest count is one byte. 100 images, 100 patterns, banks, sequence,
+// and tombstones must fit without dropping a stored record.
+static const uint8_t kStoreRecordMax = 255;
+static const uint16_t kStoreManifestMaxBytes = 16384;
 static const uint32_t kStoreFileMaxBytes = 38404;  // native .pov: 4-byte header + 400x32 RGB
+static const uint16_t kStoreBankFileMaxBytes = 24000;
 
 static const uint8_t kStoreOpAnnounce = 1;
 static const uint8_t kStoreOpRequestManifest = 2;
@@ -172,6 +175,43 @@ inline int storeFind(const StoreRecord* recs, uint8_t count, uint8_t kind, const
 
 // The lower MAC drives reconcile so both poi do not push the same file
 // at once. Either poi still sends a live change it just made.
+enum StoreManifestLoad {
+  kStoreManifestKeep = 0,
+  kStoreManifestEmpty = 1,
+  kStoreManifestReady = 2
+};
+
+// A failed read or a corrupt file is not an empty manifest. Keep the
+// previous table and do not write an empty history over the card.
+inline StoreManifestLoad storeManifestLoadResult(bool readOk, uint32_t len, bool unpackOk) {
+  if (!readOk) return kStoreManifestKeep;
+  if (len == 0) return kStoreManifestEmpty;
+  if (!unpackOk) return kStoreManifestKeep;
+  return kStoreManifestReady;
+}
+
+inline bool storeScanMayCommit(bool imageListOk, bool patternListOk, bool statsOk) {
+  return imageListOk && patternListOk && statsOk;
+}
+
+// A live remote record is not synced until the local file matches its CRC.
+inline bool storeAnnounceMayMarkSynced(bool remoteDeleted, bool localFileMatches) {
+  return remoteDeleted || localFileMatches;
+}
+
+inline bool storeRecordFits(uint8_t count, bool replacing) {
+  return replacing || count < kStoreRecordMax;
+}
+
+// File transfers are paired storage. An image or sequence show copy is not.
+inline bool storeContentFailureIsStorage(uint8_t contentKind) {
+  return contentKind == 3;
+}
+
+inline bool storeBankWriteLenOk(uint32_t len) {
+  return len > 0 && len <= kStoreBankFileMaxBytes;
+}
+
 inline bool storeDrivesReconcile(const uint8_t localMac[6], const uint8_t peerMac[6]) {
   if (!localMac || !peerMac) return false;
   for (int i = 0; i < 6; i++) {

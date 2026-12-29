@@ -4,6 +4,18 @@ Entries are reverse-chronological. Search this file before debugging any recurri
 
 ---
 
+### 2026-12-29 — BUG-030: Paired storage could wipe history or report a false match
+
+**Issue**: A failed manifest read was treated as an empty table and the next save wrote that empty table over `/poi_sync/manifest.bin`. UART `0x25` commit deleted the current file before renaming the replacement. Reconcile deleted banks without reloading RAM. A live announce marked storage synced before the file arrived. The manifest held 160 records. A failed card listing still finished the scan. A sequence or image show-copy timeout marked storage failed. A synced bank file could exceed the 24000-byte loader. A 32-character pattern name was saved locally and skipped by paired sync.
+
+**Root Cause**: Read failure, a missing file, and a corrupt manifest shared one empty-table path. Commit removed the destination first. Several success paths ignored the file, the listing, or the record table.
+
+**Solution**: A failed or corrupt manifest read keeps the previous history and reports failure. Commit moves the current file to `.bak` and restores it if the install fails. Reconcile reloads banks after a bank delete. An announce stays queued until the file CRC matches. The manifest holds 255 records. A failed listing does not finish the scan. Only a storage file timeout marks storage failed. Bank writes stay within 24000 bytes. Pattern names are 1–31 characters, and a name that cannot be synced is rejected.
+
+**Prevention**: Do not treat a failed read as an empty store. Do not delete the current file before the replacement is in place. Do not report `synced` until the file is present.
+
+---
+
 ### 2026-12-29 — BUG-029: Mirrored upload stored the follower image by slot
 
 **Issue**: A mirrored image upload sent the slot, not the stem. The follower wrote `slotN` and later showed a different catalog entry. Duration fields also committed every keystroke, stored 250 ms for an empty field, and could store NaN.

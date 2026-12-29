@@ -39,6 +39,7 @@
 #include "SequenceStore.h"
 #include "BankPlaylist.h"
 #include "BankFile.h"
+#include "StoreCommit.h"
 #include "StarterImages.h"
 #include "PatternAutoCycle.h"
 #include "SyncClock.h"
@@ -207,6 +208,8 @@ void installStarterImages();
 void recoverBankFile();
 void handleBankFileCommand(const uint8_t* payload, uint16_t dataLen);
 void handleStoreFileCommand(const uint8_t* payload, uint16_t dataLen);
+static void storeRecoverPath(const char* path);
+static void storeRecoverInterrupted(const char* dirPath);
 void startDefaultShow();
 void stopDefaultShow();
 void serviceDefaultShow();
@@ -2815,9 +2818,32 @@ void imagePathForId(const char* id, char* path, size_t pathCap) {
   snprintf(path, pathCap, "%s/%s.pov", SD_IMAGE_DIR, id);
 }
 
+static void storeRecoverInterrupted(const char* dirPath) {
+  if (!dirPath || !SD.exists(dirPath)) return;
+  File dir = SD.open(dirPath);
+  if (!dir) return;
+  while (true) {
+    File entry = dir.openNextFile();
+    if (!entry) break;
+    String name = entry.name();
+    entry.close();
+    if (!name.endsWith(".bak")) continue;
+    String current = name.substring(0, name.length() - 4);
+    char bakPath[80];
+    char curPath[72];
+    snprintf(bakPath, sizeof(bakPath), "%s/%s", dirPath, name.c_str());
+    snprintf(curPath, sizeof(curPath), "%s/%s", dirPath, current.c_str());
+    if (storeCommitShouldRestore(SD.exists(curPath), SD.exists(bakPath))) {
+      SD.rename(bakPath, curPath);
+    }
+  }
+  dir.close();
+}
+
 void refreshImageCatalog() {
   g_imageCatalogCount = 0;
   if (!sdInitialized) return;
+  storeRecoverInterrupted(SD_IMAGE_DIR);
   File dir = SD.open(SD_IMAGE_DIR);
   if (!dir) return;
   while (true) {
@@ -3024,6 +3050,7 @@ bool bankFileLooksValid(const char* path) {
 void recoverBankFile() {
   if (!sdInitialized) return;
   if (!SD.exists(kBankDir)) SD.mkdir(kBankDir);
+  storeRecoverPath(kBankFile);
   if (bankFileLooksValid(kBankFile)) {
     if (SD.exists(kBankTmp)) SD.remove(kBankTmp);
     if (SD.exists(kBankBak)) SD.remove(kBankBak);
@@ -3218,6 +3245,18 @@ static bool storeNameOk(uint8_t kind, const char* name, uint8_t len) {
   return true;
 }
 
+static void storeBakPath(const char* path, char* bak, size_t cap) {
+  snprintf(bak, cap, "%s.bak", path);
+}
+
+static void storeRecoverPath(const char* path) {
+  char bak[72];
+  storeBakPath(path, bak, sizeof(bak));
+  if (storeCommitShouldRestore(SD.exists(path), SD.exists(bak))) {
+    SD.rename(bak, path);
+  }
+}
+
 static bool storePathFor(uint8_t kind, const char* name, char* path, size_t cap) {
   if (kind == 1) snprintf(path, cap, "%s/%s.pov", SD_IMAGE_DIR, name);
   else if (kind == 2) snprintf(path, cap, "%s/%s.pat", SD_PATTERN_DIR, name);
@@ -3246,6 +3285,7 @@ static void storeSendChunk(uint8_t kind, const char* name, uint16_t offset, uint
     storeReject();
     return;
   }
+  storeRecoverPath(path);
   if (maxLen == 0 || maxLen > kStoreChunkMax) maxLen = kStoreChunkMax;
   uint16_t total = 0;
   uint8_t chunk[kStoreChunkMax];
@@ -3281,6 +3321,7 @@ static void storeSendStat(uint8_t kind, const char* name) {
     storeReject();
     return;
   }
+  storeRecoverPath(path);
   uint16_t total = 0;
   uint32_t crc = 0;
   File file = SD.open(path, FILE_READ);
@@ -3344,7 +3385,8 @@ void handleStoreFileCommand(const uint8_t* payload, uint16_t dataLen) {
     }
     const uint16_t len = (uint16_t)(((uint16_t)payload[pos] << 8) | payload[pos + 1]);
     g_storeWriteGot = 0;
-    if (len == 0 || len > kStoreFileMaxBytes) {
+    if (len == 0 || len > kStoreFileMaxBytes ||
+        (kind == 3 && !bankFileWriteLenValid(len))) {
       g_storeWriteLen = 0;
       storeReject();
       return;
@@ -3402,11 +3444,33 @@ void handleStoreFileCommand(const uint8_t* payload, uint16_t dataLen) {
       storeReject();
       return;
     }
-    if (SD.exists(path)) SD.remove(path);
-    if (!SD.rename(tmp, path)) {
+    storeRecoverPath(path);
+    char bak[72];
+    storeBakPath(path, bak, sizeof(bak));
+    const bool hadCurrent = SD.exists(path);
+    bool movedToBak = false;
+    if (hadCurrent) {
+      if (SD.exists(bak) && !SD.remove(bak)) {
+        SD.remove(tmp);
+        storeReject();
+        return;
+      }
+      if (!SD.rename(path, bak)) {
+        SD.remove(tmp);
+        storeReject();
+        return;
+      }
+      movedToBak = true;
+    }
+    const bool installed = SD.rename(tmp, path);
+    bool restored = false;
+    if (!installed && movedToBak) restored = SD.rename(bak, path);
+    if (!installed || !storeCommitKeepsPrevious(hadCurrent, movedToBak, installed, restored)) {
+      if (SD.exists(tmp)) SD.remove(tmp);
       storeReject();
       return;
     }
+    if (movedToBak && SD.exists(bak)) SD.remove(bak);
     if (g_storeWriteKind == 1) refreshImageCatalog();
     g_storeWriteLen = 0;
     sendAck(0x25);
@@ -3564,6 +3628,7 @@ bool sequenceFileHasRecordSize(const char* path) {
 }
 
 void recoverSequenceFile() {
+  storeRecoverPath(SD_SEQUENCE_FILE);
   if (sequenceFileHasRecordSize(SD_SEQUENCE_FILE)) {
     if (SD.exists(SD_SEQUENCE_TMP)) SD.remove(SD_SEQUENCE_TMP);
     if (SD.exists(SD_SEQUENCE_BAK)) SD.remove(SD_SEQUENCE_BAK);
@@ -3903,7 +3968,7 @@ void sendSDInfo() {
 // ==================== PATTERN PRESET FUNCTIONS ====================
 #define PATTERN_FILE_MAGIC 0x50415431  // "PAT1" in hex
 
-void savePatternPreset(const char* presetName) {
+bool savePatternPreset(const char* presetName) {
   // Save all active patterns to a preset file
   
   // Create pattern directory if it doesn't exist
@@ -3922,7 +3987,7 @@ void savePatternPreset(const char* presetName) {
   File file = SD.open(filepath, FILE_WRITE);
   if (!file) {
     Serial.println("Failed to create pattern file");
-    return;
+    return false;
   }
   
   // Write magic number
@@ -3948,6 +4013,7 @@ void savePatternPreset(const char* presetName) {
   
   file.close();
   Serial.println("Pattern preset saved successfully");
+  return true;
 }
 
 bool loadPatternPreset(const char* presetName) {
@@ -4036,6 +4102,7 @@ bool loadPatternPreset(const char* presetName) {
 
 void listPatternPresets() {
   // List all pattern preset files on SD card
+  storeRecoverInterrupted(SD_PATTERN_DIR);
   
   if (!SD.exists(SD_PATTERN_DIR)) {
     Serial.println("No pattern presets directory");
@@ -4103,11 +4170,24 @@ void handlePatternSDCommand() {
   switch (subCmd) {
     case 0x01: {  // Save
       uint8_t nameLen = cmdBuffer[4];
-      if (nameLen > 0 && nameLen < MAX_FILENAME_LEN) {
+      if (nameLen == 0 || nameLen >= MAX_FILENAME_LEN) {
+        ESP32_SERIAL.write(0xFF);
+        ESP32_SERIAL.write(0xAB);
+        ESP32_SERIAL.write(0x30);
+        ESP32_SERIAL.write(0xFE);
+        break;
+      }
+      {
         char name[MAX_FILENAME_LEN];
         memcpy(name, &cmdBuffer[5], nameLen);
         name[nameLen] = '\0';
-        savePatternPreset(name);
+        if (!savePatternPreset(name)) {
+          ESP32_SERIAL.write(0xFF);
+          ESP32_SERIAL.write(0xAB);
+          ESP32_SERIAL.write(0x30);
+          ESP32_SERIAL.write(0xFE);
+          break;
+        }
       }
       sendAck(0x30);
       break;

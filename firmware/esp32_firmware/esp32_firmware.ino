@@ -4191,7 +4191,8 @@ void handleSDLoad() {
 // Returns true if every character of name is in [A-Za-z0-9_-].
 // Used by pattern-preset handlers to prevent path-traversal via '/' or '..'.
 static bool isValidPresetName(const String& name) {
-  if (name.length() == 0 || name.length() > MAX_SD_FILENAME_LEN) return false;
+  // Pattern files and paired storage names are at most 31 characters.
+  if (name.length() == 0 || name.length() > 31) return false;
   for (size_t i = 0; i < name.length(); i++) {
     char c = name[i];
     if (!isalnum(c) && c != '_' && c != '-') return false;
@@ -4203,7 +4204,10 @@ void handleInstallStarters() {
   uint8_t payload[1] = {kBankFileOpInstallStarters};
   if (!teensyAckOrFail(0x19, payload, 1, 20000)) return;
   g_storageNeedScan = true;
-  storageScanCard();
+  if (!storageScanCard()) {
+    server.send(500, "application/json", "{\"error\":\"SD scan failed\",\"sync\":\"failed\"}");
+    return;
+  }
   JsonDocument doc;
   doc["status"] = "ok";
   doc["sync"] = storageSyncStateName();

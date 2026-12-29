@@ -3,6 +3,8 @@
 
 #include "StorageSync.h"
 #include "sync_logic.h"
+#include "StoreCommit.h"
+#include "BankFile.h"
 
 void testMissingPeerRecordIsNotADelete() {
   StoreRecord local;
@@ -106,6 +108,67 @@ void testImageBeginRequiresTheSameStem() {
   TEST_ASSERT_FALSE(syncReceivedContentShouldSend());
 }
 
+void testManifestReadFailureKeepsHistory() {
+  TEST_ASSERT_EQUAL_INT(kStoreManifestKeep, storeManifestLoadResult(false, 40, true));
+  TEST_ASSERT_EQUAL_INT(kStoreManifestKeep, storeManifestLoadResult(true, 40, false));
+  TEST_ASSERT_EQUAL_INT(kStoreManifestEmpty, storeManifestLoadResult(true, 0, false));
+  TEST_ASSERT_EQUAL_INT(kStoreManifestReady, storeManifestLoadResult(true, 40, true));
+}
+
+void testCommitKeepsThePreviousFile() {
+  TEST_ASSERT_TRUE(storeCommitKeepsPrevious(true, true, false, true));
+  TEST_ASSERT_FALSE(storeCommitKeepsPrevious(true, false, false, false));
+  TEST_ASSERT_TRUE(storeCommitShouldRestore(false, true));
+  TEST_ASSERT_FALSE(storeCommitShouldRestore(true, true));
+}
+
+void testScanAndAnnounceDoNotClaimSuccessEarly() {
+  TEST_ASSERT_FALSE(storeScanMayCommit(false, true, true));
+  TEST_ASSERT_FALSE(storeScanMayCommit(true, false, true));
+  TEST_ASSERT_TRUE(storeScanMayCommit(true, true, true));
+  TEST_ASSERT_FALSE(storeAnnounceMayMarkSynced(false, false));
+  TEST_ASSERT_TRUE(storeAnnounceMayMarkSynced(false, true));
+  TEST_ASSERT_TRUE(storeAnnounceMayMarkSynced(true, false));
+}
+
+void testManifestHoldsCatalogAndTombstones() {
+  TEST_ASSERT_TRUE(kStoreRecordMax >= 202);
+  TEST_ASSERT_TRUE(storeRecordFits(254, false));
+  TEST_ASSERT_FALSE(storeRecordFits(255, false));
+  TEST_ASSERT_TRUE(storeRecordFits(255, true));
+  StoreRecord recs[2];
+  storeRecordClear(&recs[0]);
+  storeRecordClear(&recs[1]);
+  recs[0].kind = kStoreKindImage;
+  strcpy(recs[0].name, "moon");
+  recs[1].kind = kStoreKindPattern;
+  recs[1].flags = kStoreFlagDeleted;
+  strcpy(recs[1].name, "fire");
+  uint8_t packed[128];
+  const uint16_t n = storeManifestPack(packed, sizeof(packed), recs, 2);
+  TEST_ASSERT_TRUE(n > 2);
+  TEST_ASSERT_TRUE(n <= kStoreManifestMaxBytes);
+}
+
+void testShowCopyTimeoutIsNotStorageFailure() {
+  TEST_ASSERT_FALSE(storeContentFailureIsStorage(kSyncContentKindImage));
+  TEST_ASSERT_FALSE(storeContentFailureIsStorage(kSyncContentKindSequence));
+  TEST_ASSERT_TRUE(storeContentFailureIsStorage(kSyncContentKindFile));
+}
+
+void testBankSyncWriteStaysReloadable() {
+  TEST_ASSERT_TRUE(storeBankWriteLenOk(24000));
+  TEST_ASSERT_FALSE(storeBankWriteLenOk(24001));
+  TEST_ASSERT_TRUE(bankFileWriteLenValid(24000));
+  TEST_ASSERT_FALSE(bankFileWriteLenValid(24001));
+}
+
+void testPatternNameMustFitPairedStorage() {
+  TEST_ASSERT_TRUE(storeNameValid(kStoreKindPattern, "fire"));
+  TEST_ASSERT_TRUE(storeNameValid(kStoreKindPattern, "abcdefghijklmnopqrstuvwxyz12345"));
+  TEST_ASSERT_FALSE(storeNameValid(kStoreKindPattern, "abcdefghijklmnopqrstuvwxyz123456"));
+}
+
 void setUp() {}
 void tearDown() {}
 
@@ -117,5 +180,12 @@ int main() {
   RUN_TEST(testBlankCardDoesNotWipeThePeer);
   RUN_TEST(testManifestRoundTripAndLowerMacDrivesReconcile);
   RUN_TEST(testImageBeginRequiresTheSameStem);
+  RUN_TEST(testManifestReadFailureKeepsHistory);
+  RUN_TEST(testCommitKeepsThePreviousFile);
+  RUN_TEST(testScanAndAnnounceDoNotClaimSuccessEarly);
+  RUN_TEST(testManifestHoldsCatalogAndTombstones);
+  RUN_TEST(testShowCopyTimeoutIsNotStorageFailure);
+  RUN_TEST(testBankSyncWriteStaysReloadable);
+  RUN_TEST(testPatternNameMustFitPairedStorage);
   return UNITY_END();
 }

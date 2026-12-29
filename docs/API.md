@@ -573,7 +573,7 @@ The ESP32 does not mount the card. These routes send UART commands. `sdCardPrese
 | POST `/api/sd/load` | none | `{"status":"ok","slot":N}` | **400** if `filename` is missing, or if `slot` is present and not an integer 0–127. **504** if the Teensy does not ack |
 | POST `/api/sd/starters` | none | `{"status":"ok"}` | **504** if the Teensy does not ack. Boot does not install these files. |
 | GET `/api/sd/pattern/list` | yes | `{"presets":["name", ...]}` | **200** with `error` and `"presets":[]` |
-| POST `/api/sd/pattern/save` | **503** if absent | `{"status":"ok"}` | **400** if `name` is missing or not `[A-Za-z0-9_-]{1,32}` |
+| POST `/api/sd/pattern/save` | **503** if absent | `{"status":"ok"}` | **400** if `name` is missing or not `[A-Za-z0-9_-]{1,31}` |
 | POST `/api/sd/pattern/load` | **503** if absent | `{"status":"ok"}` | same name rules |
 
 Delete and load accept `{"filename":"name.pov"}`. A trailing `.pov` and any directory prefix are stripped. The stem is truncated to 32 bytes. Delete and load wait for the Teensy ack. A missing ack is **504**. The ack means the Teensy handled the command, not that a later directory listing already shows the change.

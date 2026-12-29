@@ -62,7 +62,7 @@ RGB is row-major. Row 0 is the bottom of the picture and is copied to LED 0. The
 | `0x22` | Delete SD image | filename |
 | `0x23` | SD card info | none |
 | `0x24` | Load SD image into a slot | filename, slot |
-| `0x25` | Paired storage file | Read `[1][kind][nameLen][name][offset BE16][max]` and stat `[9][kind][nameLen][name]` reply `0xFF 0xC6 LEN` plus the counted body. Write begin `[2]…[len BE16]`, chunk `[3][offset BE16][n][bytes]`, commit `[4]`, delete `[5]…`, and image rename `[6][fromLen][from][toLen][to]` ack `0xAA` or reject `0xAB`. Kind 1 image, 2 pattern, 3 banks, 4 sequence, 5 manifest. |
+| `0x25` | Paired storage file | Read `[1][kind][nameLen][name][offset BE16][max]` and stat `[9][kind][nameLen][name]` reply `0xFF 0xC6 LEN` plus the counted body. Write begin `[2]…[len BE16]`, chunk `[3][offset BE16][n][bytes]`, commit `[4]`, delete `[5]…`, and image rename `[6][fromLen][from][toLen][to]` ack `0xAA` or reject `0xAB`. Kind 1 image, 2 pattern, 3 banks, 4 sequence, 5 manifest. A bank write is 1–24000 bytes. Commit writes a temporary file, moves the current file to `.bak`, then installs the temporary file. A failed install restores the backup. |
 | `0x30` | Pattern preset | subcommand, then a name for save, load, and delete |
 
 `0x20`–`0x30` are compiled in because `SD_SUPPORT` is defined. SD paths are `/poi_images/*.pov`, `/poi_patterns/*.pat`, `/poi_sequences/default.seq`, `/poi_banks/banks.json`, and `/poi_sync/manifest.bin`. ESP-NOW content begin (`0x50`) carries the image stem so the follower stores the same file. Storage ops use `MSG_STORE_OP` (`0x53`).
