@@ -791,25 +791,27 @@ const BankEditor: React.FC<BankEditorProps> = ({
                 Show
               </button>
             )}
-            <label className="text-sm text-slate-300">
-              <input
-                type="number"
-                min={0.25}
-                step={0.5}
-                value={(entry.durationMs ?? (bank.kind === 'show' ? 10000 : bank.intervalMs)) / 1000}
-                aria-label={`Duration for ${entry.name} in seconds`}
-                onChange={(e) => {
-                  const entries = [...bank.entries];
-                  entries[index] = {
-                    ...entry,
-                    durationMs: Math.max(250, Math.round(Number(e.target.value) * 1000)),
-                  };
-                  update({ ...bank, entries });
-                }}
-                className="w-20 rounded bg-slate-950 border border-slate-700 px-2 py-1 text-white"
-              />{' '}
-              s
-            </label>
+            {bank.kind === 'show' && (
+              <label className="text-sm text-slate-300">
+                <input
+                  type="number"
+                  min={0.25}
+                  step={0.5}
+                  value={(entry.durationMs ?? 10000) / 1000}
+                  aria-label={`Duration for ${entry.name} in seconds`}
+                  onChange={(e) => {
+                    const entries = [...bank.entries];
+                    entries[index] = {
+                      ...entry,
+                      durationMs: Math.max(250, Math.round(Number(e.target.value) * 1000)),
+                    };
+                    update({ ...bank, entries });
+                  }}
+                  className="w-20 rounded bg-slate-950 border border-slate-700 px-2 py-1 text-white"
+                />{' '}
+                s
+              </label>
+            )}
             <div className="flex gap-1">
               <IconButton label={`Move ${entry.name} up`} onClick={() => move(index, -1)}>
                 <ChevronUp size={16} />

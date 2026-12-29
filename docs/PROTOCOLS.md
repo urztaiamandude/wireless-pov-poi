@@ -36,7 +36,7 @@ RGB is row-major. Row 0 is the bottom of the picture and is copied to LED 0. The
 | CMD | Meaning | Payload |
 |---|---|---|
 | `0x01` | Set mode | mode, index. Mode 2 with index `0xFF` auto-cycles active pattern slots (4 s each) from the synced millisecond clock. Status then reports index 255. Any other pattern index shows that slot. |
-| `0x02` | Upload image | 16-bit length, then width, height, RGB |
+| `0x02` | Upload image | 16-bit length, then width, height, RGB. Stores the frame and, when the card is present, writes `/poi_images/<id>.pov`. Does not stop the default show or change the picture on the strip. A later `0x01` or `0x24` shows it. |
 | `0x03` | Upload pattern | 9 bytes: slot, type, r1, g1, b1, r2, g2, b2, speed. Slot and type are 0–19. |
 | `0x04` | Upload sequence | sequence body. `seqIndex` 0–4, `count` 1–10, then that many item/duration triples. A bad index, count, short payload, or pattern index above 19 is dropped. A valid upload writes `/poi_sequences/default.tmp`, then replaces `/poi_sequences/default.seq` only after that write is complete. Boot reload accepts only a file whose size is exactly one SEQ1 record, and it restores `default.bak` or a complete `default.tmp` if `default.seq` is missing. |
 | `0x05` | Live frame | RGB for the current display height |

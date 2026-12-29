@@ -419,7 +419,7 @@ Slot assignment: `nextImageSlot` starts at **5** each boot (0–4 are the demo s
 
 `width` and `height` are the scaled size sent to the Teensy, not the file that was posted. A 128×64 upload is stored as 64×32.
 
-The handler names the file with UART `0x0C`, uploads with `0x02` (the Teensy writes the native `.pov` when the card is present), then tells the Teensy to show that image unless `show=0`. In mirror mode the scaled RGB is also copied to each paired peer over ESP-NOW.
+The handler names the file with UART `0x0C` and uploads with `0x02`. The Teensy writes the native `.pov` when the card is present and does not change the picture on the strip. Unless `show=0`, the handler then shows that stem with UART `0x24` (user slots) or `0x01` (demo slots 0–4). A rejected upload or `show=0` leaves the default SD shuffle or the current picture running. In mirror mode the scaled RGB is also copied to each paired peer over ESP-NOW.
 
 The Teensy pixel array is 400 columns by **32** rows (`IMAGE_HEIGHT`). `receiveImage()` drops a frame whose width or height is outside that array, so a bad UART frame cannot write past row 31.
 
@@ -441,11 +441,11 @@ A fresh card starts with an empty bank list. The Teensy default show plays whate
 
 ### POST `/api/banks/save`
 
-`{"bank":{...}}` validates and saves the whole bank (rename, interval/mode/loop, entry order, per-entry show durations), bumps `version`, and returns the saved bank plus playback state. Unknown id is **404**; invalid kind/mode/entry refs or more than 32 entries is **400** and leaves the saved bank untouched.
+`{"bank":{...}}` validates and saves the whole bank (rename, interval/mode/loop, entry order, per-entry show durations), bumps `version`, and returns the saved bank plus playback state. Unknown id is **404**; invalid kind/mode/entry refs or more than 32 entries is **400** and leaves the saved bank untouched. A failed SD write returns **500** and restores the previous RAM copy. Standard banks ignore per-entry `durationMs` and hold every entry for `intervalMs`.
 
 ### POST `/api/banks/delete`
 
-`{"id":"..."}` deletes the bank, stopping playback first if it is the playing bank, and returns the bank list plus playback state. Unknown id is **404**.
+`{"id":"..."}` deletes the bank and returns the bank list plus playback state. If that bank is playing, playback stops only after the SD write succeeds. A failed write returns **500** and leaves the saved list and RAM copy unchanged. Unknown id is **404**.
 
 ### POST `/api/banks/play`
 

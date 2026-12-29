@@ -201,6 +201,7 @@ bool loadImageIdInto(const char* id, POVImage& dest);
 bool showImageId(const char* id);
 bool showImageSlot(uint8_t slot);
 void refreshImageCatalog();
+bool persistImageToSd(const char* id, const POVImage& img);
 bool persistPlayImageToSd(const char* id);
 void installStarterImages();
 void recoverBankFile();
@@ -915,8 +916,10 @@ void serviceDefaultShow() {
     beginDefaultColorFade();
     return;
   }
-  int current = g_defaultShowIndex;
-  if (current < 0 || current >= g_imageCatalogCount) current = 0;
+  // The catalog is sorted, so an insert or delete can move the picture
+  // that is showing. Find it again by stem before the next random pick.
+  int current = imageCatalogFind(g_imageCatalog, g_imageCatalogCount, g_sdPlayId);
+  g_defaultShowIndex = current;
   const int next = defaultShowNextIndex(current, g_imageCatalogCount,
                                         (uint32_t)micros() ^ (uint32_t)millis());
   showDefaultCatalogIndex(next);
@@ -1016,6 +1019,7 @@ bool loadImageIdInto(const char* id, POVImage& dest);
 bool showImageId(const char* id);
 bool showImageSlot(uint8_t slot);
 void refreshImageCatalog();
+bool persistImageToSd(const char* id, const POVImage& img);
 bool persistPlayImageToSd(const char* id);
 void installStarterImages();
 void recoverBankFile();
@@ -1498,7 +1502,10 @@ void parseCommand() {
       break;
       
     case 0x02:  // Upload image (uses 16-bit length in bytes 2-3)
-      stopDefaultShow();
+      // Store only. A rejected frame or a silent store must not stop
+      // the default show or replace the picture already on the strip.
+      // A later 0x01 or 0x24 takes the display over when the upload
+      // is meant to be shown.
       receiveImage();
       sendAck(cmd);
       break;
@@ -1761,7 +1768,7 @@ void parseCommand() {
   }
 }
 
-void receiveImage() {
+bool receiveImage() {
   // Parse image header from command buffer
   // Protocol: 0xFF 0x02 dataLen_high dataLen_low width_low width_high height_low height_high [RGB data...] 0xFE
   // Updated to support 16-bit width/height values
@@ -1779,7 +1786,7 @@ void receiveImage() {
   
   if (imgIndex >= MAX_IMAGES) {
     Serial.println("Error: Invalid image index");
-    return;
+    return false;
   }
   
   if (cmdBufferIndex < expectedBytes) {
@@ -1814,7 +1821,7 @@ void receiveImage() {
     Serial.print(IMAGE_MAX_WIDTH);
     Serial.print("x");
     Serial.println(IMAGE_HEIGHT);
-    return;
+    return false;
   }
 
   Serial.print("Storing image at: ");
@@ -1822,9 +1829,11 @@ void receiveImage() {
   Serial.print("x");
   Serial.println(srcHeight);
 
-  // Uploads land in the play buffer and, when the card is present, on
-  // SD as native .pov. Demo slots 0-4 stay in images[] for sequences.
-  POVImage& dest = (imgIndex < kDemoImageSlotCount) ? images[imgIndex] : g_sdPlay;
+  // Demo slots 0-4 stay in images[]. A user upload lands in the preload
+  // buffer and, when the card is present, on SD as native .pov. The
+  // picture already on the strip stays in g_sdPlay until a show command.
+  if (imgIndex >= kDemoImageSlotCount) cancelImagePreload();
+  POVImage& dest = (imgIndex < kDemoImageSlotCount) ? images[imgIndex] : g_sdPreload;
   dest.width = srcWidth;
   dest.height = srcHeight;
   dest.active = true;
@@ -1858,25 +1867,29 @@ void receiveImage() {
   }
   g_nextImageId[0] = '\0';
 
-  if (imgIndex < kDemoImageSlotCount) {
-    memcpy(&g_sdPlay, &images[imgIndex], sizeof(POVImage));
-  }
-  strncpy(g_sdPlayId, saveId[0] ? saveId : "upload", kImageIdMaxLen);
-  g_sdPlayId[kImageIdMaxLen] = '\0';
   if (imgIndex >= kDemoImageSlotCount) {
-    g_displayFromSdPlay = true;
+    strncpy(g_sdPreloadId, saveId[0] ? saveId : "upload", kImageIdMaxLen);
+    g_sdPreloadId[kImageIdMaxLen] = '\0';
   }
 
   #ifdef SD_SUPPORT
   if (sdInitialized && saveId[0] != '\0') {
-    persistPlayImageToSd(saveId);
+    persistImageToSd(saveId, dest);
     refreshImageCatalog();
   } else if (!sdInitialized) {
     Serial.println("SD card missing; upload kept in RAM only");
   }
   #endif
+
+  // If this stem is already on the strip, refresh those pixels. A
+  // different stem stays off the display until 0x01 or 0x24.
+  if (imgIndex >= kDemoImageSlotCount && g_displayFromSdPlay &&
+      saveId[0] != '\0' && strcmp(g_sdPlayId, saveId) == 0) {
+    memcpy(&g_sdPlay, &dest, sizeof(POVImage));
+  }
   
   Serial.println("Image received and processed successfully");
+  return true;
 }
 
 void receivePattern() {
@@ -2807,20 +2820,22 @@ void refreshImageCatalog() {
   dir.close();
 }
 
-bool persistPlayImageToSd(const char* id) {
-  if (!sdInitialized || !imageIdIsValidCString(id) || !g_sdPlay.active) return false;
+bool persistImageToSd(const char* id, const POVImage& img) {
+  if (!sdInitialized || !imageIdIsValidCString(id) || !img.active) return false;
   char path[MAX_FILEPATH_LEN];
   imagePathForId(id, path, sizeof(path));
-  if (!writeNativePov(path, g_sdPlay)) {
+  if (!writeNativePov(path, img)) {
     Serial.print("Failed to write ");
     Serial.println(path);
     return false;
   }
-  strncpy(g_sdPlayId, id, kImageIdMaxLen);
-  g_sdPlayId[kImageIdMaxLen] = '\0';
   Serial.print("Saved image ");
   Serial.println(path);
   return true;
+}
+
+bool persistPlayImageToSd(const char* id) {
+  return persistImageToSd(id, g_sdPlay);
 }
 
 bool loadImageIdInto(const char* id, POVImage& dest) {
@@ -3830,6 +3845,7 @@ void serviceImagePreload() {}
 void startImagePreload(const char* id) {
   (void)id;
 }
+void cancelImagePreload() {}
 bool loadImageIdInto(const char* id, POVImage& dest) {
   (void)id;
   (void)dest;
@@ -3844,6 +3860,11 @@ bool showImageSlot(uint8_t slot) {
   return slot < MAX_IMAGES && images[slot].active;
 }
 void refreshImageCatalog() {}
+bool persistImageToSd(const char* id, const POVImage& img) {
+  (void)id;
+  (void)img;
+  return false;
+}
 bool persistPlayImageToSd(const char* id) {
   (void)id;
   return false;

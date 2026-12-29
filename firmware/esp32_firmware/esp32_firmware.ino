@@ -436,9 +436,14 @@ static String normalizeBank(JsonObject bank) {
     } else if (!bankEntryRefValid(bankEntryKindCode(entryKind.c_str()), ref)) {
       return "entry ref out of range";
     }
-    if (entry["durationMs"].is<int>()) {
+    if (kind == "standard") {
+      // A standard bank holds every entry for intervalMs. Drop a
+      // leftover per-entry duration so a later kind change cannot
+      // revive it by accident.
+      entry.remove("durationMs");
+    } else if (entry["durationMs"].is<int>()) {
       entry["durationMs"] = (int)bankClampDurationMs(entry["durationMs"].as<int>());
-    } else if (kind == "show") {
+    } else {
       entry["durationMs"] = (int)kBankDefaultIntervalMs;
     }
   }
@@ -446,10 +451,9 @@ static String normalizeBank(JsonObject bank) {
 }
 
 static uint32_t bankHoldMs(JsonObject bank, JsonObject entry) {
-  const uint32_t fallback = (String(bank["kind"] | "standard") == "show")
-      ? kBankDefaultIntervalMs
-      : g_bankPlayback.intervalMs;
-  if (entry["durationMs"].is<int>()) {
+  const bool showBank = String(bank["kind"] | "standard") == "show";
+  const uint32_t fallback = showBank ? kBankDefaultIntervalMs : g_bankPlayback.intervalMs;
+  if (showBank && entry["durationMs"].is<int>()) {
     return bankEntryDurationMs(fallback, 1, (uint32_t)entry["durationMs"].as<int>());
   }
   return bankClampDurationMs(fallback);
@@ -665,10 +669,13 @@ void handleSaveBank() {
     return;
   }
   const int version = (existing["version"] | 1) + 1;
+  JsonDocument previous;
+  previous.set(g_banksDoc);
   existing.set(copy.as<JsonObject>());
   existing["id"] = id;
   existing["version"] = version;
   if (!saveBanks()) {
+    g_banksDoc.set(previous);
     server.send(500, "application/json", "{\"error\":\"could not save bank\"}");
     return;
   }
@@ -692,14 +699,16 @@ void handleDeleteBank() {
   JsonArray banks = g_banksDoc["banks"].as<JsonArray>();
   for (size_t i = 0; i < banks.size(); i++) {
     if (id == (banks[i]["id"] | "")) {
-      if (g_bankPlayback.active && g_bankPlayback.bankId == id) {
-        cancelBankPlayback(true);
-      }
+      const bool wasPlaying = g_bankPlayback.active && g_bankPlayback.bankId == id;
+      JsonDocument previous;
+      previous.set(g_banksDoc);
       banks.remove(i);
       if (!saveBanks()) {
+        g_banksDoc.set(previous);
         server.send(500, "application/json", "{\"error\":\"could not save banks\"}");
         return;
       }
+      if (wasPlaying) cancelBankPlayback(true);
       sendBanksJson();
       return;
     }
@@ -3712,19 +3721,34 @@ void handleUploadImage() {
     // Track uploaded images
     if (state.imageCount < 255) state.imageCount++;
     
-    // Set mode to image display (unless this was a silent preload)
+    // 0x02 only stores. show=0 leaves the current picture and the
+    // default show alone. A shown user image is loaded by stem, because
+    // sequence slots follow the sorted catalog and can point at a
+    // different file after the upload.
     if (showImage) {
-    state.currentMode = 1;
-    state.currentIndex = assignedSlot;
-    uint8_t modePayload[2] = {state.currentMode, state.currentIndex};
-    if (g_teensyUart.commandAck(0x01, modePayload, 2, 400) != kTeensyAckOk) {
-      g_teensyUart.endSession();
-      server.send(504, "application/json", "{\"error\":\"Teensy did not acknowledge the command\"}");
-      return;
-    }
-    if (!_syncCommandInProgress) {
-      espNowSync.broadcastModeChange(state.currentMode, state.currentIndex);
-    }
+      state.currentMode = 1;
+      state.currentIndex = assignedSlot;
+      if (assignedSlot >= kFirstUserImageSlot) {
+        uint8_t loadPayload[2 + kImageIdMaxLen];
+        loadPayload[0] = imageIdLen;
+        memcpy(loadPayload + 1, imageId, imageIdLen);
+        loadPayload[1 + imageIdLen] = assignedSlot;
+        if (g_teensyUart.commandAck(0x24, loadPayload, (uint8_t)(2 + imageIdLen), 2000) != kTeensyAckOk) {
+          g_teensyUart.endSession();
+          server.send(504, "application/json", "{\"error\":\"Teensy did not acknowledge the command\"}");
+          return;
+        }
+      } else {
+        uint8_t modePayload[2] = {state.currentMode, state.currentIndex};
+        if (g_teensyUart.commandAck(0x01, modePayload, 2, 400) != kTeensyAckOk) {
+          g_teensyUart.endSession();
+          server.send(504, "application/json", "{\"error\":\"Teensy did not acknowledge the command\"}");
+          return;
+        }
+      }
+      if (!_syncCommandInProgress) {
+        espNowSync.broadcastModeChange(state.currentMode, state.currentIndex);
+      }
     }
     
     // The Teensy writes /poi_images/<id>.pov during 0x02 when the card

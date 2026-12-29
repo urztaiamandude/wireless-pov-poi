@@ -4,6 +4,18 @@ Entries are reverse-chronological. Search this file before debugging any recurri
 
 ---
 
+### 2026-12-29 — BUG-027: Bank save, default-show catalog, and silent upload
+
+**Issue**: A failed bank save or delete left the ESP32 RAM copy changed. After a catalog refresh the default show could pick the picture already on the strip. Standard banks honored a per-entry `durationMs`. UART `0x02` stopped the default show before the frame was accepted, and a `show=0` upload replaced the picture on the strip.
+
+**Root Cause**: Save and delete mutated `g_banksDoc` before the SD write. The default show reused a stale catalog index. `bankHoldMs` treated any integer `durationMs` as an override. Upload wrote `g_sdPlay` and called `stopDefaultShow()` up front.
+
+**Solution**: Restore the RAM bank document when the SD write fails, and stop playback only after a successful delete. Re-find the current default-show image by stem after the catalog refresh. Standard banks drop `durationMs` and hold `intervalMs`. `0x02` stores into the preload buffer and SD; `show=0` leaves the display alone, and a shown upload is loaded by stem with `0x24`.
+
+**Prevention**: Mutate bank RAM only after a successful card write, or restore it. Identify the showing default-show image by stem, not by catalog index. Keep standard-bank timing on `intervalMs`. Treat `0x02` as a store.
+
+---
+
 ### 2026-12-29 — BUG-026: Bank review issues from the SPIFFS playlist design
 
 **Issue**: PR #239 review found starter preload form order, starter slots overlapping user slots, generated-entry mirroring that overwrote follower pattern slot 18, `/api/pattern` leaving a generated bank entry on screen, `/api/sd/load` not stopping playback, display handlers cancelling playback before validation, a non-atomic `/banks.json` save, and Banks editor autosave races.

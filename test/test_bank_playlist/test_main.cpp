@@ -108,6 +108,24 @@ void testColorFadeMovesTowardTarget() {
                    state.curB != state.fromB);
 }
 
+void testDefaultShowFindsCurrentAfterCatalogShift() {
+  char catalog[4][kImageIdMaxLen + 1];
+  uint8_t count = 0;
+  TEST_ASSERT_EQUAL_INT(0, imageCatalogInsert(catalog, &count, 4, "bravo"));
+  TEST_ASSERT_EQUAL_INT(1, imageCatalogInsert(catalog, &count, 4, "charlie"));
+  TEST_ASSERT_EQUAL_INT(0, imageCatalogFind(catalog, count, "bravo"));
+  TEST_ASSERT_EQUAL_INT(0, imageCatalogInsert(catalog, &count, 4, "alpha"));
+  const int current = imageCatalogFind(catalog, count, "bravo");
+  TEST_ASSERT_EQUAL_INT(1, current);
+  for (uint32_t r = 0; r < 32; r++) {
+    const int pick = defaultShowNextIndex(current, count, r);
+    TEST_ASSERT_TRUE(pick >= 0 && pick < (int)count);
+    TEST_ASSERT_NOT_EQUAL_INT(current, pick);
+  }
+  TEST_ASSERT_EQUAL_INT(-1, imageCatalogFind(catalog, count, "missing"));
+  TEST_ASSERT_TRUE(defaultShowNextIndex(-1, count, 3) >= 0);
+}
+
 void testCatalogInsertKeepsSortedUniqueIds() {
   char catalog[4][kImageIdMaxLen + 1];
   uint8_t count = 0;
@@ -133,6 +151,7 @@ int main(int, char**) {
   RUN_TEST(testImagePayloadUsesStableId);
   RUN_TEST(testDefaultShowRandomAndHold);
   RUN_TEST(testColorFadeMovesTowardTarget);
+  RUN_TEST(testDefaultShowFindsCurrentAfterCatalogShift);
   RUN_TEST(testCatalogInsertKeepsSortedUniqueIds);
   return UNITY_END();
 }
