@@ -39,6 +39,7 @@
 #include "PatternAutoCycle.h"
 #include "SyncClock.h"
 #include "FireSim.h"
+#include "OneLed.h"
 #include "AudioSense.h"
 
 // Teensy 4.1 PSRAM support - declare external_psram_size if not already declared
@@ -150,7 +151,7 @@ static_assert(IMAGE_MAX_WIDTH == kPovImageMaxWidth, "image width cap");
 static_assert(MAX_IMAGES == kMaxImageSlots, "PSRAM slots match the 7-bit sequence index");
 #endif
 static_assert(IMAGE_HEIGHT == kPovImageHeight, "image height is the 32-pixel strip");
-#define MAX_PATTERNS 19
+#define MAX_PATTERNS 20
 static_assert(MAX_PATTERNS == kPatternSlotCount, "auto-cycle walks every pattern slot");
 #define MAX_SEQUENCES 5
 static_assert(MAX_SEQUENCES == kMaxSequences, "sequence slot count");
@@ -190,13 +191,14 @@ struct POVImage {
 };
 
 // Pattern structure
-// Pattern types (0-18):
+// Pattern types (0-19):
 //   Basic:  0=rainbow, 1=wave, 2=gradient, 3=sparkle, 4=fire, 5=comet
 //           6=breathing, 7=strobe, 8=meteor, 9=wipe, 10=plasma
 //   Audio (MAX9814): 11=VU meter, 12=pulse, 13=rainbow, 14=center burst, 15=sparkle
-//   Extra:  16=split spin, 17=theater chase, 18=retro strobe (temporal color interleaving)
+//   Extra:  16=split spin, 17=theater chase, 18=retro strobe (temporal color interleaving),
+//           19=one LED (single-point nostalgia, chemical-light green, slow hue cycle)
 struct Pattern {
-  uint8_t type;   // Pattern type (0-18), see types above
+  uint8_t type;   // Pattern type (0-19), see types above
   CRGB color1;    // Primary color for pattern
   CRGB color2;    // Secondary color for pattern
   uint8_t speed;  // Animation speed (1-255): higher = faster animation
@@ -1243,6 +1245,11 @@ bool handleBankCommand(const uint8_t* payload, uint16_t dataLen) {
     } else if (g_bankEntryRef == 15) {  // Audio sparkle
       g_bankPattern.color1 = CRGB::White;
       g_bankPattern.color2 = CRGB::Blue;
+    } else if (g_bankEntryRef == kOneLedPatternType) {  // One LED
+      // Chemical-light green, slow hue cycle (see OneLed.h).
+      g_bankPattern.color1 = CRGB(57, 255, 20);
+      g_bankPattern.color2 = CRGB::Black;
+      g_bankPattern.speed = 24;
     }
   }
   Serial.printf("Bank entry %u/%u kind=%u ref=%u dur=%lu\n",
@@ -2142,6 +2149,22 @@ void displayPattern() {
         for (int i = g_displayLedStart; i < g_displayLedStart + g_displayLeds; i++) {
           uint8_t phase = ((i - g_displayLedStart) + chaseOffset) % 3;
           leds[i] = (phase == 0) ? pat.color1 : pat.color2;
+        }
+      }
+      break;
+
+    case kOneLedPatternType:  // One LED - single-point nostalgia (OneLed.h)
+      {
+        const uint32_t nowMs = (uint32_t)((int32_t)millis() + syncTimeOffset);
+        const OneLedFrame frame = oneLedFrame(g_displayLeds, nowMs, pat.speed);
+        FastLED.clear();
+        if (g_displayLeds > 0) {
+          const int center = g_displayLedStart + frame.center;
+          leds[center] = CHSV(frame.hue, 255, frame.centerScale);
+          if (frame.hasNeighbors) {
+            leds[center - 1] = CHSV(frame.hue, 255, frame.neighborScale);
+            leds[center + 1] = CHSV(frame.hue, 255, frame.neighborScale);
+          }
         }
       }
       break;

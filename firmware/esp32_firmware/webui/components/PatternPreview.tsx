@@ -101,6 +101,7 @@ const PATTERNS: PatternDef[] = [
   { id: 15, label: 'Audio Sparkle', group: 'audio',    description: 'Sparkle intensity driven by audio level. More sparkles appear with louder input (0-8 sparkles per frame).' },
   { id: 16, label: 'Split Spin',    group: 'advanced',  description: 'Two solid color halves rotate around the strip. Creates a spinning bicolor effect when the poi is in motion.' },
   { id: 17, label: 'Theater Chase', group: 'advanced',  description: 'Classic theater-marquee chase. Every 3rd LED is lit, with the pattern shifting position each frame.' },
+  { id: 19, label: 'One LED',        group: 'advanced',  description: 'Single-point nostalgia: only 1-3 LEDs near the tip lit, rest black, starting chemical-light green with a slow hue cycle set by speed. Like a cheap rave poi or a chemical light.' },
 ];
 
 const DEFAULT_SPEED = 50;
@@ -477,6 +478,21 @@ const PatternCanvas: React.FC<PatternCanvasProps> = ({
           for (let i = 0; i < ledCount; i++) {
             const phase = (i + chaseOffset) % 3;
             leds[i] = phase === 0 ? copyRgb(c1) : copyRgb(c2);
+          }
+          break;
+        }
+
+        // ── 19: One LED ───────────────────────────────
+        case 19: {
+          const hue = 96 + Math.floor(timeMs * speed / 6000);
+          const center = ledCount >= 3 ? ledCount - 2 : ledCount - 1;
+          for (let i = 0; i < ledCount; i++) leds[i] = [0, 0, 0];
+          if (center >= 0) {
+            leds[center] = hsvToRgb(hue, 255, 255);
+            if (ledCount >= 3) {
+              leds[center - 1] = hsvToRgb(hue, 255, 96);
+              leds[center + 1] = hsvToRgb(hue, 255, 96);
+            }
           }
           break;
         }

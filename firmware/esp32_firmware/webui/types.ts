@@ -34,6 +34,6 @@ export interface SequenceItem {
   blob?: Blob;
   duration: number; // ms
   kind?: 'image' | 'pattern'; // default 'image'
-  patternId?: number;          // pattern type (0-17) when kind='pattern'
+  patternId?: number;          // pattern type (0-19) when kind='pattern'
   slot?: number;               // assigned Teensy image slot (set after upload)
 }

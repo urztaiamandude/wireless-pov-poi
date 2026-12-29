@@ -84,9 +84,9 @@ def translate_ble_to_internal(ble_cmd):
     elif ble_code == CC_SET_PATTERN:
         # 8-byte type-first body gets slot 0. 9-byte body is already
         # slot, type, colors, speed. Other lengths are rejected.
-        if len(data) == 8 and data[0] <= 18:
+        if len(data) == 8 and data[0] <= 19:
             payload = [0] + data
-        elif len(data) == 9 and data[0] <= 18 and data[1] <= 18:
+        elif len(data) == 9 and data[0] <= 19 and data[1] <= 19:
             payload = data
         else:
             return None

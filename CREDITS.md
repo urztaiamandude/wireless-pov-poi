@@ -27,7 +27,7 @@ The gap analysis uses the guide and that code for a broadcast controller, folder
 - Author: GitHub owner `tomjuggler`, profile name Tom. The README points at https://www.circusscientist.com/ and Magic Poi. It does not give a legal name beyond that.
 - License: none. The repository has no LICENSE file.
 
-The gap analysis uses it for ESP-NOW main/auxiliary state, a button, UDP pixels, and OTA. The sync firmware uses one idea: one poi publishes the show and the other applies it. Here the publisher is the lowest MAC, not a stored main/aux flag. The Banks quick-access tiles (Fire, music-reactive patterns, Blackout), the Generated / Reactive picker family, and bank playlists are inspired by SmartPoi's pattern families and special slots. No SmartPoi source is copied.
+The gap analysis uses it for ESP-NOW main/auxiliary state, a button, UDP pixels, and OTA. The sync firmware uses one idea: one poi publishes the show and the other applies it. Here the publisher is the lowest MAC, not a stored main/aux flag. The Banks quick-access tiles (every generated mode 0–19, grouped, plus Blackout), the grouped generated picker families, and bank playlists are inspired by SmartPoi's pattern families and special slots. Pattern 19 One LED is original to this project (single-LED rave poi / chemical-light nostalgia); no source was adapted for it. No SmartPoi source is copied.
 
 ## SmartPoiOffline
 

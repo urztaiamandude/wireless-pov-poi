@@ -33,7 +33,7 @@ The React app does not call `/api/multipoi/*`. Pairing controls live on the PROG
 
 - Brightness sent to `POST /api/brightness` goes through `clampBrightness`. The ceiling is 199.
 - Image rows in the browser are top-first. `POST /api/image` flips them so LED 0 is the bottom of the picture. Height follows the LED count, 1–32. Width stays at most 400. Do not polar-map or stretch a bitmap across 360 degrees.
-- Pattern ids are 0–18. Retro strobe is 18, and its speed byte keeps bit 7 as the RGB flag (`RETRO_STROBE_SPEED_MAX` is 127).
+- Pattern ids are 0–19. Retro strobe is 18, and its speed byte keeps bit 7 as the RGB flag (`RETRO_STROBE_SPEED_MAX` is 127).
 - The PROGMEM page stays self-contained: no CDN, relative `/api` paths. The React app may use npm. `check_forbidden_patterns.py` runs before the ESP32 PlatformIO build and rejects CDN URLs, `<script type="module">`, and bare ES imports in `webui/dist`. Do not add a CDN link to a file that is copied into that bundle.
 - Vite dev server: port 3000, host `0.0.0.0`, proxy `/api` to `VITE_API_PROXY_TARGET` (default `http://192.168.4.1`). In the browser and under Vite, API calls stay relative. The phone uses `deviceAddress.ts` instead.
 - Name the original creator in a comment wherever you adapt code or only an idea, and add the same credit in `CREDITS.md`. Do not copy Open-Pixel-Poi (GPLv3), WLED (EUPL), or SmartPoi (no license).

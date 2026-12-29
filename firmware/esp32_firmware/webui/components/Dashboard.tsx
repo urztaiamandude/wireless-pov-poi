@@ -68,6 +68,7 @@ const PATTERNS = [
   { id: 16, label: 'Split Spin',    group: 'advanced' },
   { id: 17, label: 'Theater Chase', group: 'advanced' },
   { id: 18, label: 'Retro Strobe',  group: 'advanced' },
+  { id: 19, label: 'One LED',       group: 'advanced' },
 ];
 
 const SD_API_TIMEOUT_MS = 3000;

@@ -10,7 +10,8 @@ void testEntryRefs() {
   TEST_ASSERT_FALSE(bankEntryRefValid(kBankEntryImage, 128));
   TEST_ASSERT_TRUE(bankEntryRefValid(kBankEntryGenerated, 4));   // Fire
   TEST_ASSERT_TRUE(bankEntryRefValid(kBankEntryGenerated, 18));
-  TEST_ASSERT_FALSE(bankEntryRefValid(kBankEntryGenerated, 19));
+  TEST_ASSERT_TRUE(bankEntryRefValid(kBankEntryGenerated, 19));  // One LED
+  TEST_ASSERT_FALSE(bankEntryRefValid(kBankEntryGenerated, 20));
   TEST_ASSERT_FALSE(bankEntryRefValid(3, 0));
 }
 
@@ -47,7 +48,7 @@ void testEntryPayloadRoundTrip() {
   TEST_ASSERT_EQUAL_UINT8(kBankCmdEntry, payload[0]);
   TEST_ASSERT_EQUAL_UINT8(4, payload[2]);
 
-  payload[2] = 19;  // generated type out of range
+  payload[2] = 20;  // generated type out of range
   TEST_ASSERT_FALSE(bankEntryPayloadValid(payload, sizeof(payload)));
   payload[2] = 4;
   payload[3] = 13;  // index == count

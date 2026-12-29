@@ -102,6 +102,14 @@ const mockBanks = [{
   entries: ['Nebula Spiral','Aurora Curtain','Checker Orbit','Fire Ring','Split Spin','Starfield','Waveform','Rainbow Strobe','Mandala','Ocean Swell','Sunset Bands','NEBULA Text','Roaring Fire']
     .map((name, i) => ({ kind: 'image', ref: 5 + i, name, starter: name })),
 }];
+// Mirrors bankEntryRefValid() in BankPlaylist.h: generated refs 0-19.
+function mockEntryRefOk(entry) {
+  if (!entry) return false;
+  if (entry.kind === 'blackout') return entry.ref === 0;
+  if (entry.kind === 'image') return entry.ref >= 0 && entry.ref <= 127;
+  if (entry.kind === 'generated') return entry.ref >= 0 && entry.ref <= 19;
+  return false;
+}
 let mockPlayback = { active: false, paused: false, solo: false, bankId: '', bankName: '', index: 0, count: 0, entryDurationMs: 0, remainingMs: 0, mode: 'in-order', loop: true, intervalMs: 10000 };
 
 const routes = {
@@ -254,6 +262,7 @@ const routes = {
     const d = parseJsonBody(body);
     const i = mockBanks.findIndex((b) => b.id === (d.bank && d.bank.id));
     if (i < 0) return jsonResponse(res, 404, { error: 'bank not found' });
+    if (d.bank && Array.isArray(d.bank.entries) && !d.bank.entries.every(mockEntryRefOk)) return jsonResponse(res, 400, { error: 'entry ref out of range' });
     mockBanks[i] = { ...d.bank, version: (mockBanks[i].version || 1) + 1 };
     jsonResponse(res, 200, { status: 'ok', bank: mockBanks[i], playback: mockPlayback });
   },
@@ -282,6 +291,7 @@ const routes = {
   },
   'POST /api/banks/solo': (req, res, body) => {
     const d = parseJsonBody(body);
+    if (!mockEntryRefOk(d.entry)) return jsonResponse(res, 400, { error: 'entry ref out of range' });
     mockPlayback = { ...mockPlayback, active: true, paused: false, solo: true, bankId: '', bankName: (d.entry && d.entry.name) || 'Quick access', index: 0, count: 1, entryName: d.entry && d.entry.name };
     jsonResponse(res, 200, { banks: mockBanks, playback: mockPlayback });
   },

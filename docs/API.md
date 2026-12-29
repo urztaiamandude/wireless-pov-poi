@@ -43,7 +43,7 @@ There is no rate limit and no WebSocket server. Nothing is registered at `/ws`. 
 | 3 | Sequence |
 | 4 | Live frame |
 
-Pattern ids are **0–18** (`MAX_PATTERNS` is 19):
+Pattern ids are **0–19** (`MAX_PATTERNS` is 20):
 
 | Id | Pattern |
 |---|---|
@@ -62,6 +62,7 @@ Pattern ids are **0–18** (`MAX_PATTERNS` is 19):
 | 16 | Split spin |
 | 17 | Theater chase |
 | 18 | Retro strobe |
+| 19 | One LED (single-point nostalgia: 1–3 LEDs near the tip, chemical-light green, slow hue cycle by speed) |
 
 Image slots the ESP32 will assign, load, or put in a sequence are **0–127**. The Teensy PSRAM array is `MAX_IMAGES` 128, matching that 7-bit sequence index. UART `0x0B` accepts the same 0–127 range. Web uploads start at slot 5 and stop at 127.
 
@@ -372,7 +373,7 @@ The power-mode name itself is not broadcast. The FPS write, and a brightness wri
 
 Defaults when a field is missing: `index` 0, `type` 0, `speed` 50, color1 red, color2 blue. Each channel is a byte.
 
-`index` and `type` above 18 are **clamped to 18**. They are not rejected. JSON that does not parse: **400** `{"error":"No data"}` (including a body that is present but invalid).
+`index` and `type` above 19 are **clamped to 18**. They are not rejected. JSON that does not parse: **400** `{"error":"No data"}` (including a body that is present but invalid).
 
 Success: **200** `{"status":"ok"}`. UART `0x03`, nine bytes: `[index][type][r1][g1][b1][r2][g2][b2][speed]`. In mirror mode the leader publishes this on the show heartbeat. This route does not switch the display to pattern mode; send `POST /api/mode` with `"mode": 2` and the same index.
 
@@ -398,7 +399,7 @@ For type 4 (Fire), `speed` is the base sparking. The Teensy then lowers cooling 
 | `items` | Required, at least one. Only the first **10** are sent; extras are dropped with no error. |
 | `kind` | `"pattern"` or anything else (treated as an image). Default `"image"`. |
 | image `index` | 0–127. Outside that range: **400**. |
-| pattern `index` | 0–18. Outside that range: **400**. |
+| pattern `index` | 0–19. Outside that range: **400**. |
 | `duration` | Milliseconds. Default 2000. Values under 100 are raised to 100. |
 
 Success: **200** `{"status":"ok","seqIndex":1,"itemCount":2}`. UART `0x04`. The Teensy stores the sequence in RAM and replaces `/poi_sequences/default.seq` only after the new record is fully written, then reloads that file on boot. This route does not start playback. Send `POST /api/mode` with `"mode": 3` and the sequence index. In mirror mode the same sequence body is also copied to each paired peer over ESP-NOW.
@@ -423,7 +424,7 @@ The Teensy pixel array is 400 columns by **32** rows (`IMAGE_HEIGHT`). `receiveI
 
 ## Bank playlists
 
-A bank is a saved, editable playlist of pattern references. Banks persist as JSON in ESP32 SPIFFS (`/banks.json`); note that `uploadfs` rewrites SPIFFS and therefore resets saved banks to the seeded Starter Bank A. At most 16 banks, 32 entries per bank, entry durations 250 ms–1 h (clamped). An entry is `{"kind":"image","ref":<slot 0-127>,"name":...}`, `{"kind":"generated","ref":<type 0-18>,"name":...}` (4 Fire, 11 VU meter, 13 audio rainbow, 15 audio sparkle), or `{"kind":"blackout","ref":0,"name":...}`. Starter-image entries also carry `"starter":"<name>"`; the web UI uploads those pictures to slots 5–17 before playback because they are rendered procedurally in the UI.
+A bank is a saved, editable playlist of pattern references. Banks persist as JSON in ESP32 SPIFFS (`/banks.json`); note that `uploadfs` rewrites SPIFFS and therefore resets saved banks to the seeded Starter Bank A. At most 16 banks, 32 entries per bank, entry durations 250 ms–1 h (clamped). An entry is `{"kind":"image","ref":<slot 0-127>,"name":...}`, `{"kind":"generated","ref":<type 0-19>,"name":...}` (every generated mode; 4 Fire, 11–15 music-reactive, 19 One LED), or `{"kind":"blackout","ref":0,"name":...}`. Starter-image entries also carry `"starter":"<name>"`; the web UI uploads those pictures to slots 5–17 before playback because they are rendered procedurally in the UI.
 
 The ESP32 owns the playback clock. Loading a bank starts playback immediately from a snapshot: editing the playing bank saves the edit but does not disturb playback until reload. Each entry is cued to the Teensy with UART `0x18` and mirrored to a paired poi through the ESP-NOW show state. Direct display routes (`/api/mode`, `/api/pattern`, `/api/sequence`, `/api/image` with show, `/api/live`) and peer-applied show changes stop the local bank clock.
 

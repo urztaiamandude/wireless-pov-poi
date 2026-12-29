@@ -133,7 +133,7 @@ const char* password = "povpoi123";
 #define SERIAL_RX_PIN 16  // DO NOT CHANGE: Teensy serial link
 static_assert(SERIAL_TX_PIN == 17, "SERIAL_TX_PIN must remain 17 for Teensy serial link");
 static_assert(SERIAL_RX_PIN == 16, "SERIAL_RX_PIN must remain 16 for Teensy serial link");
-const uint8_t kMaxPatternIndex = 18;
+const uint8_t kMaxPatternIndex = 19;
 
 // Keep these in sync with firmware/teensy_firmware/BatteryMonitor.h.
 // They describe the reading; the Teensy is what measures the pack.
@@ -460,6 +460,7 @@ static bool sendBankEntry(JsonObject entry, uint8_t index, uint8_t count,
       if (ref == 4) { r1 = 255; g1 = 69; b1 = 0; r2 = 255; g2 = 255; b2 = 0; speed = 120; }
       if (ref == 11) { r1 = 0; g1 = 255; b1 = 0; r2 = 255; g2 = 0; b2 = 0; }
       if (ref == 15) { r1 = 255; g1 = 255; b1 = 255; r2 = 0; g2 = 0; b2 = 255; }
+      if (ref == 19) { r1 = 57; g1 = 255; b1 = 20; r2 = 0; g2 = 0; b2 = 0; speed = 24; }  // One LED
       espNowSync.broadcastPattern(18, ref, r1, g1, b1, r2, g2, b2, speed);
     }
   }
@@ -1307,7 +1308,7 @@ static const char rootPage[] PROGMEM = R"rawliteral(
                     </div>
                 </div>
                 <div style="padding:10px;background:#1e293b;border-radius:8px;font-size:12px;color:#64748b;margin-top:4px">
-                    Images: 0=Smiley, 1=Rainbow, 2=Heart | Patterns: 0-18 | Sequences: 0=Demo Mix
+                    Images: 0=Smiley, 1=Rainbow, 2=Heart | Patterns: 0-19 | Sequences: 0=Demo Mix
                 </div>
             </div>
 
@@ -3323,7 +3324,7 @@ void handleUploadPattern() {
     uint8_t g2 = doc["color2"]["g"] | 0;
     uint8_t b2 = doc["color2"]["b"] | 255;
 
-    // Clamp both index and type to supported pattern range (0-18)
+    // Clamp both index and type to supported pattern range (0-19)
     if (index > kMaxPatternIndex) {
       index = kMaxPatternIndex;
     }
@@ -3361,13 +3362,13 @@ void handleUploadSequence() {
   //     "loop":   <true|false>, // whether to loop (default true)
   //     "items": [              // up to 10 items
   //       { "kind": "image",   "index": <0-127>, "duration": <ms> },
-  //       { "kind": "pattern", "index": <0-18>,  "duration": <ms> }
+  //       { "kind": "pattern", "index": <0-19>,  "duration": <ms> }
   //     ]
   //   }
   //
   // Teensy command 0x04 payload:
   //   [seqIndex][itemCount][loop][item0][dur0_h][dur0_l]...[itemN][durN_h][durN_l]
-  //   item byte: bit7=0 → image index (0-127), bit7=1 → pattern index (0-18)
+  //   item byte: bit7=0 → image index (0-127), bit7=1 → pattern index (0-19)
   //   Image indices are limited to 7 bits (0-127) because bit 7 encodes the kind.
 
   if (!server.hasArg("plain")) {
@@ -3418,9 +3419,9 @@ void handleUploadSequence() {
 
     uint8_t itemByte;
     if (kind == "pattern") {
-      // Pattern index must be 0-18 (Teensy MAX_PATTERNS-1)
+      // Pattern index must be 0-19 (Teensy MAX_PATTERNS-1)
       if (idx < 0 || idx > kMaxPatternIndex) {
-        server.send(400, "application/json", "{\"error\":\"pattern index out of range (0-18)\"}");
+        server.send(400, "application/json", "{\"error\":\"pattern index out of range (0-19)\"}");
         return;
       }
       itemByte = 0x80 | ((uint8_t)idx & 0x7F); // bit 7 = pattern

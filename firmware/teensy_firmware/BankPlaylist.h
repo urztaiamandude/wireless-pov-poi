@@ -24,8 +24,8 @@
  *   entry: [0][kind][ref][entryIndex][entryCount][durationMs BE32]
  *   pause: [1]   resume: [2]   stop: [3]
  * kind: 0 = blackout (ref 0), 1 = image slot (ref 0-127),
- *       2 = generated pattern type (ref 0-18; 4 = Fire, 11 = VU meter,
- *           13 = audio rainbow, 15 = audio sparkle)
+ *       2 = generated pattern type (ref 0-19; 4 = Fire, 11 = VU meter,
+ *           13 = audio rainbow, 15 = audio sparkle, 19 = One LED)
  * A solo quick-access pattern is an entry with index 0 and count 1.
  * durationMs is how long the ESP32 clock holds this entry; the Teensy
  * records it for status but does not advance entries itself.
@@ -55,7 +55,7 @@ static const uint8_t kBankEntryPayloadBytes = 9;
 inline bool bankEntryRefValid(uint8_t kind, int ref) {
   if (kind == kBankEntryBlackout) return ref == 0;
   if (kind == kBankEntryImage) return ref >= 0 && ref <= 127;
-  if (kind == kBankEntryGenerated) return ref >= 0 && ref <= 18;
+  if (kind == kBankEntryGenerated) return ref >= 0 && ref <= 19;
   return false;
 }
 

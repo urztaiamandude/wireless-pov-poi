@@ -51,13 +51,13 @@ void testShortAndLongPayloadsAreRejected() {
 }
 
 void testOutOfRangeTypeOrSlotIsRejected() {
-  uint8_t typeFirst[] = {19, 0, 0, 0, 0, 0, 0, 50};
-  uint8_t slotFirst[] = {19, 0, 0, 0, 0, 0, 0, 0, 50};
+  uint8_t typeFirst[] = {20, 0, 0, 0, 0, 0, 0, 50};
+  uint8_t slotFirst[] = {20, 0, 0, 0, 0, 0, 0, 0, 50};
   uint8_t body[9];
   TEST_ASSERT_FALSE(blePatternPayloadToTeensy(typeFirst, 8, body));
   TEST_ASSERT_FALSE(blePatternPayloadToTeensy(slotFirst, 9, body));
   slotFirst[0] = 0;
-  slotFirst[1] = 19;
+  slotFirst[1] = 20;
   TEST_ASSERT_FALSE(blePatternPayloadToTeensy(slotFirst, 9, body));
 }
 

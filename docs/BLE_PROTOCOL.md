@@ -77,7 +77,7 @@ is a one-byte frame delay of 20 ms on the Teensy (`0x07` with length 1). It is n
 D0 05 03 D1
 ```
 
-shows pattern slot 3, if that slot is active. Slots are 0–18. The old "1–15" range is wrong. This command does not upload pattern data.
+shows pattern slot 3, if that slot is active. Slots are 0–19. The old "1–15" range is wrong. This command does not upload pattern data.
 
 ### `0x0F` start a sequence
 
@@ -95,7 +95,7 @@ The bridge does not reshape the payload. The Teensy `receiveSequence()` reads:
 seqIndex  count  loop  (item  duration_hi  duration_lo) × count
 ```
 
-`seqIndex` must be 0–4 or the Teensy returns without storing. `count` must be 1–10. A short payload or a pattern index above 18 is dropped. Playback walks at most 10 items. `loop` is 0 or 1. Each `item` byte uses bit 7 as the kind flag: 0 = image index 0–127, 1 = pattern index 0–18. A valid upload replaces `/poi_sequences/default.seq` when the SD card is present.
+`seqIndex` must be 0–4 or the Teensy returns without storing. `count` must be 1–10. A short payload or a pattern index above 19 is dropped. Playback walks at most 10 items. `loop` is 0 or 1. Each `item` byte uses bit 7 as the kind flag: 0 = image index 0–127, 1 = pattern index 0–19. A valid upload replaces `/poi_sequences/default.seq` when the SD card is present.
 
 A payload that starts at `count` and omits `seqIndex` and `loop` is stored shifted. That layout is not implemented as a translator.
 
@@ -107,14 +107,14 @@ The Teensy stores nine data bytes (`receivePattern()`):
 slot  type  r1  g1  b1  r2  g2  b2  speed
 ```
 
-`slot` must be 0–18. `type` is the pattern id, also 0–18.
+`slot` must be 0–19. `type` is the pattern id, also 0–19.
 
 The bridge accepts two BLE bodies and always forwards the nine-byte Teensy form as `0xFF 0x03 0x09 … 0xFE`:
 
 1. Eight bytes, type first: `type, r1, g1, b1, r2, g2, b2, speed`. Slot `0` is inserted. This is the layout this page used to specify.
 2. Nine bytes, slot first: `slot, type, r1, g1, b1, r2, g2, b2, speed`. Same layout as `POST /api/pattern`.
 
-A type or slot outside 0–18, or any other length, is dropped and nothing is written to the UART.
+A type or slot outside 0–19, or any other length, is dropped and nothing is written to the UART.
 
 Eight-byte rainbow, speed 50:
 

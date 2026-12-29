@@ -27,8 +27,10 @@ import { STARTER_BANK, STARTER_COLUMNS, STARTER_LEDS, drawPatternStrip } from '.
  *   for pattern families and special Fire/Blackout slots, here
  *   re-expressed as generated entries and quick-access solo play.
  *
- * Fire is generated pattern type 4 (gyro + music reactive). VU Meter,
- * Audio Rainbow, and Audio Sparkle are types 11, 13, and 15. Roaring
+ * Every generated mode (types 0-19) is in quick access and in the
+ * add-from-storage picker, grouped basic / fire / strobe /
+ * music-reactive (11-15) / advanced / one-LED. Fire is type 4 (gyro +
+ * music reactive); One LED is type 19 (single-point nostalgia). Roaring
  * Fire is a stored starter image (A13), not reactive. Starter images
  * are rendered in this UI and uploaded to image slots 5-17 before a
  * bank that references them plays.
@@ -72,21 +74,67 @@ interface Playback {
   intervalMs: number;
 }
 
-const GENERATED: BankEntry[] = [
-  { kind: 'generated', ref: 4, name: 'Fire · gyro + music reactive' },
-  { kind: 'generated', ref: 11, name: 'VU Meter · music reactive' },
-  { kind: 'generated', ref: 13, name: 'Audio Rainbow · music reactive' },
-  { kind: 'generated', ref: 15, name: 'Audio Sparkle · music reactive' },
-  { kind: 'blackout', ref: 0, name: 'Blackout' },
+interface GeneratedGroup {
+  label: string;
+  entries: BankEntry[];
+}
+
+function generated(ref: number, name: string): BankEntry {
+  return { kind: 'generated', ref, name };
+}
+
+// All generated modes 0-19, grouped the way Jordan asked to reach
+// them: basic, fire, strobe, music-reactive, advanced, one-LED.
+const GENERATED_GROUPS: GeneratedGroup[] = [
+  {
+    label: 'Basic',
+    entries: [
+      generated(0, 'Rainbow'),
+      generated(1, 'Wave'),
+      generated(2, 'Gradient'),
+      generated(3, 'Sparkle'),
+      generated(5, 'Comet'),
+      generated(6, 'Breathing'),
+      generated(8, 'Meteor'),
+      generated(9, 'Wipe'),
+      generated(10, 'Plasma'),
+    ],
+  },
+  {
+    label: 'Fire',
+    entries: [generated(4, 'Fire · gyro + music reactive')],
+  },
+  {
+    label: 'Strobe',
+    entries: [
+      generated(7, 'Strobe'),
+      generated(18, 'Retro Strobe'),
+    ],
+  },
+  {
+    label: 'Music-reactive',
+    entries: [
+      generated(11, 'VU Meter · music reactive'),
+      generated(12, 'Pulse · music reactive'),
+      generated(13, 'Audio Rainbow · music reactive'),
+      generated(14, 'Center Burst · music reactive'),
+      generated(15, 'Audio Sparkle · music reactive'),
+    ],
+  },
+  {
+    label: 'Advanced',
+    entries: [
+      generated(16, 'Split Spin'),
+      generated(17, 'Theater Chase'),
+    ],
+  },
+  {
+    label: 'One LED',
+    entries: [generated(19, 'One LED · nostalgia')],
+  },
 ];
 
-const QUICK_ACCESS: { label: string; entry: BankEntry }[] = [
-  { label: 'Fire mode', entry: { kind: 'generated', ref: 4, name: 'Fire' } },
-  { label: 'VU Meter', entry: { kind: 'generated', ref: 11, name: 'VU Meter' } },
-  { label: 'Audio Rainbow', entry: { kind: 'generated', ref: 13, name: 'Audio Rainbow' } },
-  { label: 'Audio Sparkle', entry: { kind: 'generated', ref: 15, name: 'Audio Sparkle' } },
-  { label: 'Blackout', entry: { kind: 'blackout', ref: 0, name: 'Blackout' } },
-];
+const BLACKOUT_ENTRY: BankEntry = { kind: 'blackout', ref: 0, name: 'Blackout' };
 
 const STARTER_FIRST_SLOT = 5;
 
@@ -263,26 +311,48 @@ const Banks: React.FC = () => {
 
       <section aria-label="Quick access" className="bg-slate-900 border border-orange-900 rounded-xl p-4">
         <h3 className="text-sm font-semibold uppercase tracking-widest text-orange-300 mb-3">
-          🔥 Quick access — fire &amp; music-reactive
+          🔥 Quick access — all generated modes
         </h3>
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
-          {QUICK_ACCESS.map(({ label, entry }) => (
-            <button
-              key={label}
-              type="button"
-              disabled={busy !== null}
-              onClick={() =>
-                void run(`solo-${label}`, async () => {
-                  const json = await api('/api/banks/solo', { entry });
-                  setPlayback(json.playback ?? null);
-                  setNotice(`${label} playing solo. Load a bank or stop to end it.`);
-                })}
-              className="rounded-xl bg-orange-950 border border-orange-900 px-3 py-3 text-left text-orange-200 hover:bg-orange-900/60 disabled:opacity-50"
-            >
-              <Flame size={18} aria-hidden />
-              <span className="block font-semibold mt-1">{label}</span>
-            </button>
+        <div className="max-h-80 overflow-y-auto pr-1 space-y-3">
+          {GENERATED_GROUPS.map((group) => (
+            <div key={group.label}>
+              <h4 className="text-xs font-bold uppercase tracking-wide text-orange-300/80 mb-1">
+                {group.label}
+              </h4>
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
+                {group.entries.map((entry) => (
+                  <button
+                    key={entry.ref}
+                    type="button"
+                    disabled={busy !== null}
+                    onClick={() =>
+                      void run(`solo-${entry.name}`, async () => {
+                        const json = await api('/api/banks/solo', { entry });
+                        setPlayback(json.playback ?? null);
+                        setNotice(`${entry.name} playing solo. Load a bank or stop to end it.`);
+                      })}
+                    className="rounded-xl bg-orange-950 border border-orange-900 px-3 py-3 text-left text-orange-200 hover:bg-orange-900/60 disabled:opacity-50"
+                  >
+                    <Flame size={18} aria-hidden />
+                    <span className="block font-semibold mt-1">{entry.name}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
           ))}
+          <button
+            type="button"
+            disabled={busy !== null}
+            onClick={() =>
+              void run('solo-Blackout', async () => {
+                const json = await api('/api/banks/solo', { entry: BLACKOUT_ENTRY });
+                setPlayback(json.playback ?? null);
+                setNotice('Blackout playing solo. Load a bank or stop to end it.');
+              })}
+            className="rounded-xl bg-slate-950 border border-slate-700 px-3 py-3 text-left text-slate-200 hover:bg-slate-800 disabled:opacity-50"
+          >
+            <span className="block font-semibold">Blackout</span>
+          </button>
         </div>
       </section>
 
@@ -765,22 +835,33 @@ const BankEditor: React.FC<BankEditorProps> = ({
         <h3 className="text-sm font-semibold uppercase tracking-widest text-slate-400">
           Add from storage
         </h3>
-        <div>
-          <h4 className="text-xs font-bold uppercase tracking-wide text-orange-300 mb-2">
-            Generated / Reactive
-          </h4>
-          <div className="flex flex-wrap gap-2">
-            {GENERATED.map((entry) => (
-              <button
-                key={entry.name}
-                type="button"
-                onClick={() => addEntry({ ...entry })}
-                className="px-3 py-2 rounded-lg text-sm bg-orange-950 border border-orange-900 text-orange-200 hover:bg-orange-900/60"
-              >
-                + {entry.name}
-              </button>
-            ))}
+        {GENERATED_GROUPS.map((group) => (
+          <div key={group.label}>
+            <h4 className="text-xs font-bold uppercase tracking-wide text-orange-300 mb-2">
+              Generated · {group.label}
+            </h4>
+            <div className="flex flex-wrap gap-2">
+              {group.entries.map((entry) => (
+                <button
+                  key={entry.ref}
+                  type="button"
+                  onClick={() => addEntry({ ...entry })}
+                  className="px-3 py-2 rounded-lg text-sm bg-orange-950 border border-orange-900 text-orange-200 hover:bg-orange-900/60"
+                >
+                  + {entry.name}
+                </button>
+              ))}
+            </div>
           </div>
+        ))}
+        <div>
+          <button
+            type="button"
+            onClick={() => addEntry({ ...BLACKOUT_ENTRY })}
+            className="px-3 py-2 rounded-lg text-sm bg-slate-950 border border-slate-700 text-slate-200 hover:bg-slate-800"
+          >
+            + Blackout
+          </button>
         </div>
         <div>
           <h4 className="text-xs font-bold uppercase tracking-wide text-cyan-300 mb-2">
