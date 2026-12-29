@@ -442,3 +442,18 @@ The axis, bus, filter, minimum rate, and fixed-timing fallback below still stand
 **Alternatives**: Keep banks in ESP32 SPIFFS. Rejected: `uploadfs` would wipe them. Auto-install starter images and seed Starter Bank A. Rejected by the later owner direction. Stretch one image across 360 degrees. Rejected by the spin-geometry rule.
 
 **Consequences**: A fresh card needs `.pov` files in `/poi_images` before the shuffle can run. Paired poi need the same image ids on both cards. Hardware validation is still pending.
+
+---
+
+### ADR-030: Paired poi keep identical user storage
+
+**Date**: 2026-12-29
+**Status**: Active
+
+**Context**: The owner has said more than once that storage between paired poi must be identical. Mirror mode previously copied an upload by slot, and only while mirror was on. The follower could show a different file than the stem that was uploaded. Banks, patterns, and sequences were not copied. A peer that was offline missed the change.
+
+**Decision**: Any new or changed user storage on a poi is mirrored to paired poi: images, banks, saved patterns, and sequences. The copy uses the same filename or stem, in mirror mode and in independent mode, whichever poi made the change. The follower stores the image by stem and, in mirror mode, loads that stem. Rename is UART `0x25` and rewrites bank references on both cards. Revisions live in `/poi_sync/manifest.bin`. A missing name is not a delete. Only a newer tombstone deletes. Equal revisions with different bytes keep the local file and report a conflict. A blank card is filled from the peer and does not wipe the other card. The lower MAC drives reconnect reconcile. Transfers stay authenticated and are not echoed. Battery limits, LED config, gyro calibration, and pairing keys stay local. The rule is at the top of AGENTS.md.
+
+**Alternatives**: Copy storage only in mirror mode. Rejected: the owner required identical storage whenever the poi are paired. Treat a missing file as a delete. Rejected: a blank card would wipe the peer. Last writer by clock. Rejected: the poi clocks are not a shared wall clock; revisions are.
+
+**Consequences**: `GET /api/storage/sync` reports whether the peer copy is queued, offline, failed, or in conflict. A USB copy onto one card is a local edit on the next scan. Hardware validation on two real poi is still pending.

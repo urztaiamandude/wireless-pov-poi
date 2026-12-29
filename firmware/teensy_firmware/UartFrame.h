@@ -276,7 +276,7 @@ inline UartFrameStatus uartReplyFrameStatus(const uint8_t* buf, uint32_t filled,
   const uint8_t marker = buf[1];
   uint32_t frameLen = uartFixedReplyFrameLength(marker);
   if (frameLen == 0) {
-    if (marker == 0xC5) {
+    if (marker == 0xC5 || marker == 0xC6) {
       frameLen = uartCountedReplyFrameLength(buf, filled);
       if (frameLen == 0) return kUartNeedMore;
     } else if (marker != 0xCC && marker != 0xCD) {
@@ -326,7 +326,7 @@ inline UartParseEvent uartReplyParserFeed(UartReplyParser* parser, uint8_t byte,
   }
 
   uint32_t frameLen = uartFixedReplyFrameLength(parser->marker);
-  if (frameLen == 0 && parser->marker == 0xC5) {
+  if (frameLen == 0 && (parser->marker == 0xC5 || parser->marker == 0xC6)) {
     frameLen = uartCountedReplyFrameLength(parser->buf, parser->filled);
   }
   if (frameLen == 0) frameLen = uartNameListFrameLength(parser->buf, parser->filled, parser->cap);
@@ -362,6 +362,7 @@ inline bool uartCommandSendsAck(uint8_t cmd) {
     case 0x20:
     case 0x22:
     case 0x24:
+    case 0x25:
       return true;
     case 0x30:
       return true;
@@ -383,6 +384,10 @@ inline uint8_t uartCommandDataMarker(uint8_t cmd, const uint8_t* payload, uint8_
     case 0x17: return 0xB4;
     case 0x19:
       if (payload != 0 && payloadLen >= 1 && payload[0] == 0) return 0xC5;
+      return 0;
+    case 0x25:
+      // Read and stat reply with a counted chunk. Writes ack.
+      if (payload != 0 && payloadLen >= 1 && (payload[0] == 1 || payload[0] == 9)) return 0xC6;
       return 0;
     case 0x21: return 0xCC;
     case 0x23: return 0xDD;
@@ -418,7 +423,9 @@ inline uint32_t uartReplyFrameLength(const uint8_t* buf, uint32_t filled, uint32
   if (uartReplyFrameStatus(buf, filled, cap) != kUartFrameReady) return 0;
   const uint8_t marker = buf[1];
   uint32_t frameLen = uartFixedReplyFrameLength(marker);
-  if (frameLen == 0 && marker == 0xC5) frameLen = uartCountedReplyFrameLength(buf, filled);
+  if (frameLen == 0 && (marker == 0xC5 || marker == 0xC6)) {
+    frameLen = uartCountedReplyFrameLength(buf, filled);
+  }
   if (frameLen == 0) frameLen = uartNameListFrameLength(buf, filled, cap);
   return frameLen;
 }
@@ -439,7 +446,7 @@ inline uint32_t uartReplyToBleNotify(const uint8_t* frame, uint32_t frameLen,
     return 3;
   }
   uint32_t payloadStart = 2;
-  if (marker == 0xB4 || marker == 0xC5) payloadStart = 3;
+  if (marker == 0xB4 || marker == 0xC5 || marker == 0xC6) payloadStart = 3;
   if (frameLen < payloadStart + 1u) return 0;
   const uint32_t payloadLen = frameLen - payloadStart - 1u;
   if (3u + payloadLen > outCap) return 0;

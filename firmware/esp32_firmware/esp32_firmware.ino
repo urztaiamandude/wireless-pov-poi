@@ -44,6 +44,7 @@
 #include "UartFrame.h"
 #include "src/teensy_uart.h"
 #include "src/psram_buf.h"
+#include "src/StorageSync.h"
 static_assert(180 <= MAX_BRIGHTNESS, "powersave brightness cap is under the LED budget");
 static_assert(80 <= MAX_BRIGHTNESS, "ultrasave brightness cap is under the LED budget");
 
@@ -80,6 +81,8 @@ void handleInstallStarters();
 void handleLiveFrame();
 void handleSDList();
 void handleSDDelete();
+void handleSDRename();
+void handleStorageSync();
 void handleSDInfo();
 void handleSDLoad();
 void handleSDPatternList();
@@ -124,7 +127,8 @@ void applyBrightnessToTeensy(uint8_t brightness);
 void applyFrameRateToTeensy(uint16_t fps);
 void applySyncTimeToTeensy(int32_t offsetMs);
 bool applyImageToTeensy(uint8_t slot, uint16_t width, uint16_t height,
-                        const uint8_t* rgb, uint32_t rgbLen);
+                        const uint8_t* rgb, uint32_t rgbLen,
+                        const char* id, bool show);
 bool applySequenceToTeensy(const uint8_t* payload, uint8_t len);
 void applyBankCueToTeensy(const uint8_t* payload, uint8_t len);
 
@@ -465,6 +469,30 @@ static bool ensureBanksReady() {
   return g_banksLoaded;
 }
 
+bool storageBanksReload() {
+  g_banksLoaded = false;
+  loadBanks();
+  return g_banksLoaded;
+}
+
+bool storageBanksRewriteImage(const char* from, const char* to) {
+  if (!from || !to || !ensureBanksReady()) return false;
+  bool changed = false;
+  for (JsonObject bank : g_banksDoc["banks"].as<JsonArray>()) {
+    for (JsonObject entry : bank["entries"].as<JsonArray>()) {
+      const char* id = entry["id"] | "";
+      if (strcmp(id, from) == 0) {
+        entry["id"] = to;
+        changed = true;
+      }
+    }
+  }
+  if (!changed) return true;
+  return saveBanks();
+}
+
+#include "src/storage_runtime.h"
+
 static void sendBanksUnavailable() {
   server.send(503, "application/json",
               "{\"error\":\"SD banks unavailable; insert a card on the Teensy\"}");
@@ -629,6 +657,7 @@ void handleCreateBank() {
     server.send(500, "application/json", "{\"error\":\"could not save bank\"}");
     return;
   }
+  if (!_syncCommandInProgress) storageAfterLocalChange(kStoreKindBanks, "banks", false);
   JsonDocument doc;
   doc["status"] = "ok";
   doc["bank"] = bank;
@@ -674,6 +703,7 @@ void handleSaveBank() {
     server.send(500, "application/json", "{\"error\":\"could not save bank\"}");
     return;
   }
+  if (!_syncCommandInProgress) storageAfterLocalChange(kStoreKindBanks, "banks", false);
   JsonDocument doc;
   doc["status"] = "ok";
   doc["bank"] = existing;
@@ -703,6 +733,7 @@ void handleDeleteBank() {
         server.send(500, "application/json", "{\"error\":\"could not save banks\"}");
         return;
       }
+      if (!_syncCommandInProgress) storageAfterLocalChange(kStoreKindBanks, "banks", false);
       if (wasPlaying) cancelBankPlayback(true);
       sendBanksJson();
       return;
@@ -937,6 +968,7 @@ void loop() {
 
   // ESP-NOW sync loop (heartbeats, time sync, peer timeouts)
   espNowSync.loop();
+  storageLoop();
 
   // Check Teensy connection periodically
   static unsigned long lastCheck = 0;
@@ -1068,7 +1100,9 @@ void setupWebServer() {
   server.on("/api/sd/list", HTTP_GET, handleSDList);
   server.on("/api/sd/info", HTTP_GET, handleSDInfo);
   server.on("/api/sd/delete", HTTP_POST, handleSDDelete);
+  server.on("/api/sd/rename", HTTP_POST, handleSDRename);
   server.on("/api/sd/load", HTTP_POST, handleSDLoad);
+  server.on("/api/storage/sync", HTTP_GET, handleStorageSync);
   server.on("/api/sd/pattern/list", HTTP_GET, handleSDPatternList);
   server.on("/api/sd/pattern/save", HTTP_POST, handleSDPatternSave);
   server.on("/api/sd/pattern/load", HTTP_POST, handleSDPatternLoad);
@@ -3507,6 +3541,7 @@ void handleUploadSequence() {
     payload[5 + i * 3] = durLo[i];
   }
   if (!teensyAckOrFail(0x04, payload, dataLen)) return;
+  if (!_syncCommandInProgress) storageAfterLocalChange(kStoreKindSequence, "default", false);
 
   uint8_t seqPayload[3 + (kMaxSeqItems * 3)];
   seqPayload[0] = seqIndex;
@@ -3708,8 +3743,12 @@ void handleUploadImage() {
 
     Serial.printf("Image forwarded to Teensy (slot %u, id %s)\n", assignedSlot, imageId);
     if (!_syncCommandInProgress) {
-      espNowSync.mirrorImage(assignedSlot, fitted.width, fitted.height,
-                             g_scaledImageBuffer, pixelBytes);
+      const bool showPeer = showImage && espNowSync.getSyncMode() == SYNC_MIRROR;
+      if (!espNowSync.mirrorImage(assignedSlot, fitted.width, fitted.height,
+                                  g_scaledImageBuffer, pixelBytes, imageId, showPeer)) {
+        g_storageState = kStorageFailed;
+      }
+      if (state.sdCardPresent) storageAfterLocalChange(kStoreKindImage, imageId, false);
     }
     
     // Track uploaded images
@@ -3764,6 +3803,7 @@ void handleUploadImage() {
     resp["id"] = imageId;
     resp["width"] = (int)fitted.width;
     resp["height"] = (int)fitted.height;
+    resp["sync"] = storageSyncStateName();
     String respStr;
     serializeJson(resp, respStr);
     server.send(200, "application/json", respStr);
@@ -4023,11 +4063,58 @@ void handleSDDelete() {
     payload[0] = filenameLen;
     memcpy(payload + 1, filename.c_str(), filenameLen);
     if (!teensyAckOrFail(0x22, payload, (uint8_t)(filenameLen + 1), 2000)) return;
+    if (!_syncCommandInProgress) storageAfterLocalChange(kStoreKindImage, filename.c_str(), true);
 
-    server.send(200, "application/json", "{\"status\":\"ok\"}");
+    JsonDocument resp;
+    resp["status"] = "ok";
+    resp["sync"] = storageSyncStateName();
+    String out;
+    serializeJson(resp, out);
+    server.send(200, "application/json", out);
   } else {
     server.send(400, "application/json", "{\"error\":\"No data\"}");
   }
+}
+
+void handleSDRename() {
+  if (!server.hasArg("plain")) {
+    server.send(400, "application/json", "{\"error\":\"No data\"}");
+    return;
+  }
+  JsonDocument doc;
+  if (deserializeJson(doc, server.arg("plain")) ||
+      !doc["from"].is<const char*>() || !doc["to"].is<const char*>()) {
+    server.send(400, "application/json", "{\"error\":\"from and to are required\"}");
+    return;
+  }
+  String from = doc["from"].as<String>();
+  String to = doc["to"].as<String>();
+  from.trim();
+  to.trim();
+  if (from.endsWith(".pov")) from.remove(from.length() - 4);
+  if (to.endsWith(".pov")) to.remove(to.length() - 4);
+  if (!imageIdIsValidCString(from.c_str()) || !imageIdIsValidCString(to.c_str())) {
+    server.send(400, "application/json", "{\"error\":\"Invalid image id\"}");
+    return;
+  }
+  if (!storageRenameLocal(from.c_str(), to.c_str())) {
+    server.send(500, "application/json", "{\"error\":\"rename failed\"}");
+    return;
+  }
+  JsonDocument resp;
+  resp["status"] = "ok";
+  resp["sync"] = storageSyncStateName();
+  String out;
+  serializeJson(resp, out);
+  server.send(200, "application/json", out);
+}
+
+void handleStorageSync() {
+  JsonDocument doc;
+  doc["sync"] = storageSyncStateName();
+  String out;
+  serializeJson(doc, out);
+  server.send(200, "application/json", out);
 }
 
 void handleSDLoad() {
@@ -4115,8 +4202,11 @@ static bool isValidPresetName(const String& name) {
 void handleInstallStarters() {
   uint8_t payload[1] = {kBankFileOpInstallStarters};
   if (!teensyAckOrFail(0x19, payload, 1, 20000)) return;
+  g_storageNeedScan = true;
+  storageScanCard();
   JsonDocument doc;
   doc["status"] = "ok";
+  doc["sync"] = storageSyncStateName();
   String response;
   serializeJson(doc, response);
   server.send(200, "application/json", response);
@@ -4193,8 +4283,14 @@ void handleSDPatternSave() {
   payload[1] = nameLen;
   memcpy(payload + 2, presetName.c_str(), nameLen);
   if (!teensyAckOrFail(0x30, payload, (uint8_t)(2 + nameLen), 2000)) return;
+  if (!_syncCommandInProgress) storageAfterLocalChange(kStoreKindPattern, presetName.c_str(), false);
 
-  server.send(200, "application/json", "{\"status\":\"ok\"}");
+  JsonDocument resp;
+  resp["status"] = "ok";
+  resp["sync"] = storageSyncStateName();
+  String out;
+  serializeJson(resp, out);
+  server.send(200, "application/json", out);
 }
 
 // POST /api/sd/pattern/load  body: {"name":"presetname"}
@@ -4442,8 +4538,15 @@ void setupESPNowSync() {
   });
 
   espNowSync.onImage([](uint8_t slot, uint16_t width, uint16_t height,
-                        const uint8_t* rgb, uint32_t rgbLen) {
-    return applyImageToTeensy(slot, width, height, rgb, rgbLen);
+                        const uint8_t* rgb, uint32_t rgbLen,
+                        const char* id, bool show) {
+    return applyImageToTeensy(slot, width, height, rgb, rgbLen, id, show);
+  });
+  espNowSync.onFile([](uint8_t kind, const char* name, const uint8_t* bytes, uint32_t len) {
+    return storageApplyRemoteFile(kind, name, bytes, len);
+  });
+  espNowSync.onStoreOp([](const uint8_t* mac, const uint8_t* payload, uint8_t len) {
+    storageOnStoreOp(mac, payload, len);
   });
 
   espNowSync.onSequence([](const uint8_t* payload, uint8_t len) {
@@ -4517,31 +4620,49 @@ void applyFrameRateToTeensy(uint16_t fps) {
 }
 
 bool applyImageToTeensy(uint8_t slot, uint16_t width, uint16_t height,
-                        const uint8_t* rgb, uint32_t rgbLen) {
+                        const uint8_t* rgb, uint32_t rgbLen,
+                        const char* id, bool show) {
   // Drop a body the strip cannot store. Returning true releases the receive
   // buffer. A busy writer or a missing ack returns false so loop() retries.
   if (!rgb || !imageSlotIsValid(slot) || width == 0 || height == 0 ||
-      rgbLen != (uint32_t)width * (uint32_t)height * 3u || rgbLen > 65535u) {
+      rgbLen != (uint32_t)width * (uint32_t)height * 3u || rgbLen > 65535u ||
+      !id || !imageIdIsValidCString(id)) {
     return true;
   }
   _syncCommandInProgress = true;
+  g_storageApplying = true;
   if (!g_teensyUart.beginSession(50)) {
     _syncCommandInProgress = false;
+    g_storageApplying = false;
     return false;
   }
   bool ok = false;
-  if (g_teensyUart.commandAck(0x0B, &slot, 1, 400) == kTeensyAckOk) {
+  const uint8_t idLen = (uint8_t)strlen(id);
+  uint8_t idPayload[1 + 31];
+  idPayload[0] = idLen;
+  memcpy(idPayload + 1, id, idLen);
+  if (g_teensyUart.commandAck(0x0C, idPayload, (uint8_t)(1 + idLen), 400) == kTeensyAckOk &&
+      g_teensyUart.commandAck(0x0B, &slot, 1, 400) == kTeensyAckOk) {
     bool imageOk = g_teensyUart.writeImageHeader((uint16_t)rgbLen, width, height);
     imageOk = imageOk && g_teensyUart.writeBytes(rgb, rgbLen);
     imageOk = imageOk && g_teensyUart.writeTrailer();
     ok = imageOk && g_teensyUart.waitAck(0x02, 2000) == kTeensyAckOk;
   }
+  if (ok && show) {
+    uint8_t loadPayload[2 + 31];
+    loadPayload[0] = idLen;
+    memcpy(loadPayload + 1, id, idLen);
+    loadPayload[1 + idLen] = slot;
+    ok = g_teensyUart.commandAck(0x24, loadPayload, (uint8_t)(2 + idLen), 2000) == kTeensyAckOk;
+  }
   g_teensyUart.endSession();
   noteCutoffFromUart();
   if (ok) {
     state.nextImageSlot = syncNextImageSlotAfterStore(state.nextImageSlot, slot);
-    Serial.printf("[SYNC] Applied image slot=%u %ux%u from peer\n", slot, width, height);
+    storageAfterLocalChange(kStoreKindImage, id, false);
+    Serial.printf("[SYNC] Stored image %s slot=%u %ux%u from peer\n", id, slot, width, height);
   }
+  g_storageApplying = false;
   _syncCommandInProgress = false;
   return ok;
 }

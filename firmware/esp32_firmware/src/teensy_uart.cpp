@@ -207,7 +207,7 @@ bool TeensyUart::readReply(uint8_t marker, uint8_t* payload, size_t maxLen, size
       continue;
     }
     uint32_t frameLen = uartFixedReplyFrameLength(marker);
-    if (frameLen == 0 && marker == 0xC5) {
+    if (frameLen == 0 && (marker == 0xC5 || marker == 0xC6)) {
       frameLen = uartCountedReplyFrameLength(parser.buf, parser.filled);
     }
     if (frameLen == 0) frameLen = uartNameListFrameLength(parser.buf, parser.filled, kTeensyUartFrameBufSize);

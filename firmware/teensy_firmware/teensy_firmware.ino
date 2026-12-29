@@ -206,6 +206,7 @@ bool persistPlayImageToSd(const char* id);
 void installStarterImages();
 void recoverBankFile();
 void handleBankFileCommand(const uint8_t* payload, uint16_t dataLen);
+void handleStoreFileCommand(const uint8_t* payload, uint16_t dataLen);
 void startDefaultShow();
 void stopDefaultShow();
 void serviceDefaultShow();
@@ -1700,6 +1701,17 @@ void parseCommand() {
       }
       break;
 
+    case 0x25:  // Paired storage file access
+      #ifdef SD_SUPPORT
+      handleStoreFileCommand(&cmdBuffer[3], dataLen);
+      #else
+      ESP32_SERIAL.write(0xFF);
+      ESP32_SERIAL.write(0xAB);
+      ESP32_SERIAL.write(cmd);
+      ESP32_SERIAL.write(0xFE);
+      #endif
+      break;
+
     case 0x19:  // Bank file on SD (BankFile.h)
       #ifdef SD_SUPPORT
       handleBankFileCommand(&cmdBuffer[3], dataLen);
@@ -3162,6 +3174,300 @@ void handleBankFileCommand(const uint8_t* payload, uint16_t dataLen) {
   ESP32_SERIAL.write(0xAB);
   ESP32_SERIAL.write(0x19);
   ESP32_SERIAL.write(0xFE);
+}
+
+static const uint32_t kStoreFileMaxBytes = 38404;
+static const uint8_t kStoreChunkMax = 200;
+EXTMEM uint8_t g_storeWriteBuf[kStoreFileMaxBytes];
+uint8_t g_storeWriteKind = 0;
+char g_storeWriteName[32];
+uint16_t g_storeWriteLen = 0;
+uint16_t g_storeWriteGot = 0;
+
+static void storeReject() {
+  ESP32_SERIAL.write(0xFF);
+  ESP32_SERIAL.write(0xAB);
+  ESP32_SERIAL.write(0x25);
+  ESP32_SERIAL.write(0xFE);
+}
+
+static uint32_t storeCrc32(const uint8_t* data, uint32_t len) {
+  uint32_t crc = 0xFFFFFFFFu;
+  for (uint32_t i = 0; i < len; i++) {
+    crc ^= data[i];
+    for (int bit = 0; bit < 8; bit++) {
+      const uint32_t mask = (uint32_t)-(int32_t)(crc & 1u);
+      crc = (crc >> 1) ^ (0xEDB88320u & mask);
+    }
+  }
+  return ~crc;
+}
+
+static bool storeNameOk(uint8_t kind, const char* name, uint8_t len) {
+  if (!name || len == 0 || len > 31) return false;
+  if (kind == 3) return len == 5 && memcmp(name, "banks", 5) == 0;
+  if (kind == 4) return len == 7 && memcmp(name, "default", 7) == 0;
+  if (kind == 5) return len == 8 && memcmp(name, "manifest", 8) == 0;
+  if (kind != 1 && kind != 2) return false;
+  for (uint8_t i = 0; i < len; i++) {
+    const char c = name[i];
+    const bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                    (c >= '0' && c <= '9') || c == '_' || c == '-';
+    if (!ok) return false;
+  }
+  return true;
+}
+
+static bool storePathFor(uint8_t kind, const char* name, char* path, size_t cap) {
+  if (kind == 1) snprintf(path, cap, "%s/%s.pov", SD_IMAGE_DIR, name);
+  else if (kind == 2) snprintf(path, cap, "%s/%s.pat", SD_PATTERN_DIR, name);
+  else if (kind == 3) snprintf(path, cap, "%s", kBankFile);
+  else if (kind == 4) snprintf(path, cap, "%s", SD_SEQUENCE_FILE);
+  else if (kind == 5) snprintf(path, cap, "/poi_sync/manifest.bin");
+  else return false;
+  return true;
+}
+
+static bool storeReadName(const uint8_t* payload, uint16_t dataLen, uint16_t* pos,
+                          uint8_t* kind, char* name) {
+  if (*pos + 2 > dataLen) return false;
+  *kind = payload[(*pos)++];
+  const uint8_t n = payload[(*pos)++];
+  if (n == 0 || n > 31 || (uint16_t)(*pos + n) > dataLen) return false;
+  memcpy(name, payload + *pos, n);
+  name[n] = '\0';
+  *pos = (uint16_t)(*pos + n);
+  return storeNameOk(*kind, name, n);
+}
+
+static void storeSendChunk(uint8_t kind, const char* name, uint16_t offset, uint8_t maxLen) {
+  char path[64];
+  if (!storePathFor(kind, name, path, sizeof(path))) {
+    storeReject();
+    return;
+  }
+  if (maxLen == 0 || maxLen > kStoreChunkMax) maxLen = kStoreChunkMax;
+  uint16_t total = 0;
+  uint8_t chunk[kStoreChunkMax];
+  uint8_t chunkLen = 0;
+  File file = SD.open(path, FILE_READ);
+  if (file) {
+    const uint32_t size = (uint32_t)file.size();
+    total = size > 65535u ? 65535u : (uint16_t)size;
+    if (offset < total) {
+      file.seek(offset);
+      const uint16_t remain = (uint16_t)(total - offset);
+      chunkLen = (uint8_t)((remain < maxLen) ? remain : maxLen);
+      file.read(chunk, chunkLen);
+    }
+    file.close();
+  }
+  const uint8_t payloadLen = (uint8_t)(5u + chunkLen);
+  ESP32_SERIAL.write(0xFF);
+  ESP32_SERIAL.write(0xC6);
+  ESP32_SERIAL.write(payloadLen);
+  ESP32_SERIAL.write((uint8_t)(total >> 8));
+  ESP32_SERIAL.write((uint8_t)(total & 0xFF));
+  ESP32_SERIAL.write((uint8_t)(offset >> 8));
+  ESP32_SERIAL.write((uint8_t)(offset & 0xFF));
+  ESP32_SERIAL.write(chunkLen);
+  if (chunkLen) ESP32_SERIAL.write(chunk, chunkLen);
+  ESP32_SERIAL.write(0xFE);
+}
+
+static void storeSendStat(uint8_t kind, const char* name) {
+  char path[64];
+  if (!storePathFor(kind, name, path, sizeof(path))) {
+    storeReject();
+    return;
+  }
+  uint16_t total = 0;
+  uint32_t crc = 0;
+  File file = SD.open(path, FILE_READ);
+  if (file) {
+    const uint32_t size = (uint32_t)file.size();
+    if (size > 0 && size <= kStoreFileMaxBytes) {
+      total = (uint16_t)size;
+      uint32_t got = 0;
+      while (got < size) {
+        const uint32_t n = file.read(g_storeWriteBuf + got, size - got);
+        if (n == 0) break;
+        got += n;
+      }
+      if (got == size) crc = storeCrc32(g_storeWriteBuf, size);
+      else total = 0;
+    }
+    file.close();
+  }
+  ESP32_SERIAL.write(0xFF);
+  ESP32_SERIAL.write(0xC6);
+  ESP32_SERIAL.write((uint8_t)6);
+  ESP32_SERIAL.write((uint8_t)(total >> 8));
+  ESP32_SERIAL.write((uint8_t)(total & 0xFF));
+  ESP32_SERIAL.write((uint8_t)(crc >> 24));
+  ESP32_SERIAL.write((uint8_t)(crc >> 16));
+  ESP32_SERIAL.write((uint8_t)(crc >> 8));
+  ESP32_SERIAL.write((uint8_t)(crc));
+  ESP32_SERIAL.write(0xFE);
+}
+
+void handleStoreFileCommand(const uint8_t* payload, uint16_t dataLen) {
+  if (!payload || dataLen < 1 || !sdInitialized) {
+    storeReject();
+    return;
+  }
+  const uint8_t op = payload[0];
+  uint16_t pos = 1;
+  uint8_t kind = 0;
+  char name[32];
+  if (op == 1) {
+    if (!storeReadName(payload, dataLen, &pos, &kind, name) || (uint16_t)(pos + 3) > dataLen) {
+      storeReject();
+      return;
+    }
+    const uint16_t offset = (uint16_t)(((uint16_t)payload[pos] << 8) | payload[pos + 1]);
+    storeSendChunk(kind, name, offset, payload[pos + 2]);
+    return;
+  }
+  if (op == 9) {
+    if (!storeReadName(payload, dataLen, &pos, &kind, name)) {
+      storeReject();
+      return;
+    }
+    storeSendStat(kind, name);
+    return;
+  }
+  if (op == 2) {
+    if (!storeReadName(payload, dataLen, &pos, &kind, name) || (uint16_t)(pos + 2) > dataLen) {
+      storeReject();
+      return;
+    }
+    const uint16_t len = (uint16_t)(((uint16_t)payload[pos] << 8) | payload[pos + 1]);
+    g_storeWriteGot = 0;
+    if (len == 0 || len > kStoreFileMaxBytes) {
+      g_storeWriteLen = 0;
+      storeReject();
+      return;
+    }
+    g_storeWriteKind = kind;
+    strncpy(g_storeWriteName, name, sizeof(g_storeWriteName) - 1);
+    g_storeWriteName[sizeof(g_storeWriteName) - 1] = '\0';
+    g_storeWriteLen = len;
+    sendAck(0x25);
+    return;
+  }
+  if (op == 3) {
+    if (dataLen < 4 || g_storeWriteLen == 0) {
+      storeReject();
+      return;
+    }
+    const uint16_t offset = (uint16_t)(((uint16_t)payload[1] << 8) | payload[2]);
+    const uint8_t n = payload[3];
+    if (n == 0 || (uint16_t)(4 + n) > dataLen ||
+        (uint32_t)offset + n > g_storeWriteLen) {
+      storeReject();
+      return;
+    }
+    memcpy(g_storeWriteBuf + offset, payload + 4, n);
+    if ((uint16_t)(offset + n) > g_storeWriteGot) g_storeWriteGot = (uint16_t)(offset + n);
+    sendAck(0x25);
+    return;
+  }
+  if (op == 4) {
+    if (g_storeWriteLen == 0 || g_storeWriteGot != g_storeWriteLen) {
+      storeReject();
+      return;
+    }
+    char path[64];
+    char tmp[72];
+    if (!storePathFor(g_storeWriteKind, g_storeWriteName, path, sizeof(path))) {
+      storeReject();
+      return;
+    }
+    if (g_storeWriteKind == 5 && !SD.exists("/poi_sync")) SD.mkdir("/poi_sync");
+    if (g_storeWriteKind == 1 && !SD.exists(SD_IMAGE_DIR)) SD.mkdir(SD_IMAGE_DIR);
+    if (g_storeWriteKind == 2 && !SD.exists(SD_PATTERN_DIR)) SD.mkdir(SD_PATTERN_DIR);
+    if (g_storeWriteKind == 4 && !SD.exists(SD_SEQUENCE_DIR)) SD.mkdir(SD_SEQUENCE_DIR);
+    snprintf(tmp, sizeof(tmp), "%s.sync", path);
+    if (SD.exists(tmp)) SD.remove(tmp);
+    File file = SD.open(tmp, FILE_WRITE);
+    if (!file) {
+      storeReject();
+      return;
+    }
+    const size_t wrote = file.write(g_storeWriteBuf, g_storeWriteLen);
+    file.close();
+    if (wrote != g_storeWriteLen) {
+      SD.remove(tmp);
+      storeReject();
+      return;
+    }
+    if (SD.exists(path)) SD.remove(path);
+    if (!SD.rename(tmp, path)) {
+      storeReject();
+      return;
+    }
+    if (g_storeWriteKind == 1) refreshImageCatalog();
+    g_storeWriteLen = 0;
+    sendAck(0x25);
+    return;
+  }
+  if (op == 5) {
+    if (!storeReadName(payload, dataLen, &pos, &kind, name)) {
+      storeReject();
+      return;
+    }
+    char path[64];
+    if (!storePathFor(kind, name, path, sizeof(path)) || !SD.exists(path) || !SD.remove(path)) {
+      storeReject();
+      return;
+    }
+    if (kind == 1) refreshImageCatalog();
+    sendAck(0x25);
+    return;
+  }
+  if (op == 6) {
+    if (dataLen < 3) {
+      storeReject();
+      return;
+    }
+    const uint8_t fromLen = payload[1];
+    if (fromLen == 0 || fromLen > 31 || (uint16_t)(2 + fromLen + 1) > dataLen) {
+      storeReject();
+      return;
+    }
+    char from[32];
+    memcpy(from, payload + 2, fromLen);
+    from[fromLen] = '\0';
+    const uint8_t toLen = payload[2 + fromLen];
+    if (toLen == 0 || toLen > 31 || (uint16_t)(3 + fromLen + toLen) > dataLen) {
+      storeReject();
+      return;
+    }
+    char to[32];
+    memcpy(to, payload + 3 + fromLen, toLen);
+    to[toLen] = '\0';
+    if (!storeNameOk(1, from, fromLen) || !storeNameOk(1, to, toLen)) {
+      storeReject();
+      return;
+    }
+    char src[64];
+    char dst[64];
+    storePathFor(1, from, src, sizeof(src));
+    storePathFor(1, to, dst, sizeof(dst));
+    if (!SD.exists(src) || SD.exists(dst) || !SD.rename(src, dst)) {
+      storeReject();
+      return;
+    }
+    if (strcmp(g_sdPlayId, from) == 0) {
+      strncpy(g_sdPlayId, to, kImageIdMaxLen);
+      g_sdPlayId[kImageIdMaxLen] = '\0';
+    }
+    refreshImageCatalog();
+    sendAck(0x25);
+    return;
+  }
+  storeReject();
 }
 
 void initSDCard() {

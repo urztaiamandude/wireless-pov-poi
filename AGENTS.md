@@ -12,6 +12,16 @@ Draw images column by column at a fixed angular pitch (`degreesPerColumn`). Auto
 
 Do not stretch one image across 360 degrees. Do not polar-map or radially warp a bitmap as if LED 0 were a hub. Do not give inner and outer LEDs different radii or per-LED timing compensation. LED 0 (`g_displayLedStart`) is the bottom of the image along the strip, not the center of rotation. Change this only if the owner asks.
 
+## Paired storage: user files match on every paired poi
+
+Any new or changed user storage on a poi must be mirrored to paired poi. Images, banks, saved patterns, and sequences are user storage. An upload, deletion, or rename on one poi happens on the other under the same filename or stem. This holds whenever the poi are paired, in mirror mode and in independent mode, and whichever poi made the change.
+
+A follower stores and displays a mirrored image by stem, not by slot. Renaming an image keeps bank references to that image valid on both poi.
+
+A peer that is offline during a change is reconciled when it reconnects. A missing file is not a delete. Only a newer tombstone deletes. Equal revisions with different bytes are a conflict: keep the local file and report it. A blank card is filled from the peer and is never used to wipe the other card. Report a failed or offline copy to the UI. Do not claim both cards match.
+
+ESP-NOW storage transfers stay authenticated. A received change is not sent back. Battery limits, LED config, gyro calibration, and pairing keys stay local to each poi. Change this only if the owner asks.
+
 ## Source of truth
 
 - Read [README.md](README.md) before changing hardware, firmware, or docs. Agents have been reading it and leaving it stale. If your change makes a sentence in the README wrong, edit the README in the same PR.

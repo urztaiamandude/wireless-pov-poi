@@ -89,6 +89,7 @@ Current issue tracker aligned to the present repository structure.
 - 2026-12-29: FIX-027 — failed bank writes restore RAM, default show re-finds the current stem after a catalog refresh, and a silent or rejected upload leaves the default show running. The later one-bank-type change supersedes the standard-bank interval rule from that fix.
 - 2026-12-29: Banks are one type. Each bank has a default duration, optional per-entry overrides, in-order loop, and a saved random switch. ADR-029.
 - 2026-12-29: FIX-028 — a rejected bank-file write-begin no longer leaves a length that can overflow the 24000-byte write buffer.
+- 2026-12-29: FIX-029 — paired poi copy user SD storage by stem, reconcile after a peer returns, and duration fields commit only a finished valid value. ADR-030. BUG-029.
 
 ## Known Issues
 

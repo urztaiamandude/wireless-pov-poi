@@ -53,6 +53,10 @@ The show heartbeat carries:
 - frame rate
 - the leader clock, as above
 
+Paired poi keep the same user storage whether playback is mirror or independent. An image upload, deletion, or rename, and a bank, pattern, or sequence write, is copied to the other poi under the same filename or stem. The follower stores the image with UART `0x0C` then `0x02`, and in mirror mode loads it by stem with `0x24`. A rename rewrites bank references on both cards. `GET /api/storage/sync` reports `solo`, `synced`, `queued`, `offline`, `failed`, or `conflict`. A local save that the peer did not receive is not reported as a matched pair.
+
+Conflict policy: each object has a revision in `/poi_sync/manifest.bin`. The higher revision wins. A missing name is not a delete. Only a newer tombstone deletes. Equal revisions with different bytes keep the local file and report `conflict`. A blank or freshly formatted card is filled from the peer and is never used to wipe the other card. The lower MAC drives reconnect reconcile. A copy received from a peer is not sent back. Battery limits, LED config, gyro calibration, and pairing keys stay local.
+
 In mirror mode a `POST /api/image` or `POST /api/sequence` is also copied to every paired peer. The scaled RGB (row 0 is LED 0) does not fit one ESP-NOW frame, so the sender unicasts `MSG_CONTENT_BEGIN` (`0x50`), then `MSG_CONTENT_CHUNK` (`0x51`) packets of at most 230 data bytes, and the receiver answers each with `MSG_CONTENT_ACK` (`0x52`) and a bitmap of the chunks it holds. Chunks are accepted only from the peer that sent the begin. A missing chunk is sent again. The reassembled bytes must match the CRC-32 in the begin packet before the receiver writes UART `0x0B`/`0x02` or `0x04` through `g_teensyUart` and waits for the Teensy ack. A busy writer or a missing ack leaves the receive buffer held so the next `loop()` can retry. A stored slot stays in 0–127 and advances `nextImageSlot` so a later local upload does not reuse it. The receiver caches the copy and does not send it back. A begin that arrives while that buffer is held is retried for up to 16 seconds. A sequence body is applied only when the slot is 1–4, the item count is 1–10 and matches the length, and each pattern index is 0–18. When a peer comes back online, or mirror starts, only the leader sends the last cached image and sequence. After an ESP32 reboot that cache is empty until the next upload on a poi that still holds it. Mirror still does **not** send live frames, SD load/save, or the LED-count configuration. An SD load never gives the ESP32 the pixels, so that path cannot copy the image. A power-mode change is not a message of its own; the frame-rate write, and a brightness write if the cap lowered it, are the bytes that go out.
 
 **Independent** turns the show heartbeat, the clock, and image/sequence copy off. `POST /api/multipoi/peercmd` can still unicast `mode`, `pattern`, `brightness`, or `framerate` to one peer index. `MSG_PEER_CMD` (`0x40`) is defined and not sent. The unicast uses `MSG_SET_*`. A paired receiver applies a `MSG_SET_*` only when the packet is tagged for its own MAC and the poi is in independent mode. A broadcast `MSG_SET_*` is ignored, same as the show heartbeat and `MSG_SYNC_TIME`. Mirror mode ignores every `MSG_SET_*`. A local edit in independent mode does not replace the saved mirror show.
@@ -68,7 +72,7 @@ In mirror mode a `POST /api/image` or `POST /api/sequence` is also copied to eve
 7. Make the same change on the follower. The leader should adopt it and the follower should stay there. `stateSeq` on the leader increases. Brightness above 199 is stored and sent as 199.
 8. Reboot either board. The pair is still in `GET /api/multipoi/status` (offline until the heartbeat). Do not pair again. The follower catches up to the leader's saved show.
 9. `POST /api/multipoi/unpair` on one poi. The clock offset on a poi with no peers returns to 0.
-10. With `syncMode` `"mirror"`, upload an image or a sequence on one poi. The other poi should store the same slot. A live frame still does not copy.
+10. Upload, delete, or rename an image on one poi, in mirror or independent mode. The other poi should store the same stem. A bank save, pattern save, or sequence upload should land on both cards. A live frame still does not copy. If the peer is offline, `GET /api/storage/sync` reports `offline`, and the cards reconcile when it returns.
 
 `{"status":"ok","message":"Pairing window open","windowMs":30000}` means the window was opened and the request was queued. It does not mean the other poi answered.
 
@@ -100,6 +104,6 @@ These routes only list mDNS peers. They do not copy a show. `POST /api/sync/push
 
 ## Known gaps
 
-- Mirror does not copy live frames, SD loads, or LED-count configuration. After an ESP32 reboot the image cache is empty until the next upload.
+- Live frames and LED-count configuration stay local. User SD storage is copied whenever the poi are paired. After an ESP32 reboot the revision manifest is read back from the Teensy card.
 - `syncGroup` does not select who may pair.
 - None of this has been confirmed on two real poi.

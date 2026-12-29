@@ -4,6 +4,18 @@ Entries are reverse-chronological. Search this file before debugging any recurri
 
 ---
 
+### 2026-12-29 — BUG-029: Mirrored upload stored the follower image by slot
+
+**Issue**: A mirrored image upload sent the slot, not the stem. The follower wrote `slotN` and later showed a different catalog entry. Duration fields also committed every keystroke, stored 250 ms for an empty field, and could store NaN.
+
+**Root Cause**: Content begin had no stem, and the follower apply path skipped `0x0C` and `0x24`. Duration inputs wrote on every change.
+
+**Solution**: Content begin carries the stem. The follower stores with `0x0C` and `0x02` and, in mirror mode, loads by stem. Duration inputs commit on blur or Enter and restore the previous value when the field is empty or invalid.
+
+**Prevention**: Paired storage is keyed by stem. Host tests require an image begin to carry that stem.
+
+---
+
 ### 2026-12-29 — BUG-028: Rejected bank-file begin left an oversized write length
 
 **Issue**: UART `0x19` write-begin stored the requested length, then rejected values above 24000. A later chunk could `memcpy` past the 24000-byte bank write buffer.

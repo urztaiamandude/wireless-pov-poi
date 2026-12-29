@@ -391,15 +391,21 @@ void testMirrorContentChunkRoundTrip() {
   begin.totalBytes = 300;
   begin.chunkCount = syncChunkCount(300);
   begin.crc32 = syncCrc32(src, 300);
+  begin.idLen = 4;
+  memcpy(begin.id, "star", 4);
+  begin.id[4] = '\0';
   TEST_ASSERT_EQUAL_UINT16(2, begin.chunkCount);
   TEST_ASSERT_TRUE(syncContentBeginValid(begin));
 
-  uint8_t packed[kSyncContentBeginLen];
+  uint8_t packed[kSyncContentBeginLen + 31];
   syncContentPackBegin(packed, begin);
   SyncContentBegin unpacked;
-  TEST_ASSERT_TRUE(syncContentUnpackBegin(packed, kSyncContentBeginLen, &unpacked));
+  TEST_ASSERT_TRUE(syncContentUnpackBegin(packed, syncContentBeginPackedLen(begin), &unpacked));
   TEST_ASSERT_EQUAL_UINT16(7, unpacked.transferId);
   TEST_ASSERT_EQUAL_UINT32(begin.crc32, unpacked.crc32);
+  TEST_ASSERT_EQUAL_STRING("star", unpacked.id);
+  TEST_ASSERT_TRUE(syncAcceptStorageContent(true));
+  TEST_ASSERT_FALSE(syncAcceptMirrorContent(false));
 
   SyncContentRx rx;
   TEST_ASSERT_TRUE(syncContentRxStart(&rx, unpacked));

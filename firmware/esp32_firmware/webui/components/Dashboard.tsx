@@ -520,6 +520,34 @@ const Dashboard: React.FC<DashboardProps> = ({ previewUrl }) => {
     }
   };
 
+  const handleSdRename = async (file: string) => {
+    const stem = file.replace(/\.pov$/i, '');
+    const next = window.prompt(`Rename ${stem} to`, stem);
+    if (!next || next === stem) return;
+    const base = getDeviceBase();
+    try {
+      const res = await fetch(`${base}/api/sd/rename`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ from: stem, to: next }),
+      });
+      const body = await res.json().catch(() => ({} as { sync?: string; error?: string }));
+      if (!res.ok) {
+        addLog(`[SD] Rename failed: ${body.error || res.status}`, 'text-red-400');
+        return;
+      }
+      addLog(
+        body.sync === 'failed' || body.sync === 'offline' || body.sync === 'conflict'
+          ? `[SD] Renamed "${stem}" here; paired storage is ${body.sync}`
+          : `[SD] Renamed "${stem}" to "${next}"`,
+        body.sync === 'failed' || body.sync === 'conflict' ? 'text-red-400' : 'text-yellow-400',
+      );
+      refreshSdFiles();
+    } catch {
+      addLog(`[SD] Network error renaming "${file}"`, 'text-red-400');
+    }
+  };
+
   const handleSdDelete = async (file: string) => {
     const base = getDeviceBase();
     try {
@@ -528,8 +556,17 @@ const Dashboard: React.FC<DashboardProps> = ({ previewUrl }) => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ filename: file }),
       });
-      if (res.ok) {
-        addLog(`[SD] Deleted "${file}" from SD card`, 'text-yellow-400');
+      const body = await res.json().catch(() => ({} as { sync?: string }));
+      if (res.ok && body.sync !== 'failed' && body.sync !== 'conflict') {
+        addLog(
+          body.sync === 'offline' || body.sync === 'queued'
+            ? `[SD] Deleted "${file}" here; paired storage is ${body.sync}`
+            : `[SD] Deleted "${file}" from SD card`,
+          body.sync === 'offline' || body.sync === 'queued' ? 'text-amber-400' : 'text-yellow-400',
+        );
+        setSdFiles(prev => prev.filter(f => f !== file));
+      } else if (res.ok) {
+        addLog(`[SD] Deleted "${file}" here, but paired storage ${body.sync}`, 'text-red-400');
         setSdFiles(prev => prev.filter(f => f !== file));
       } else {
         addLog(`[SD] Failed to delete "${file}": ${res.status}`, 'text-red-400');
@@ -844,9 +881,22 @@ const Dashboard: React.FC<DashboardProps> = ({ previewUrl }) => {
       try {
         const base = getDeviceBase();
         const res = await fetch(`${base}/api/image`, { method: 'POST', body: formData });
-        if (res.ok) {
-          updateDevice(target.id, { status: `Synced: ${raw.filename}`, type: 'success' });
-          addLog(`[OK] ${target.name} received ${raw.filename}`, 'text-green-400');
+        const body = await res.json().catch(() => ({} as { sync?: string }));
+        if (res.ok && body.sync !== 'failed' && body.sync !== 'conflict') {
+          const paired = body.sync === 'offline' || body.sync === 'queued';
+          updateDevice(target.id, {
+            status: paired ? `Saved locally, pair ${body.sync}` : `Stored: ${raw.filename}`,
+            type: paired ? 'info' : 'success',
+          });
+          addLog(
+            paired
+              ? `[SD] ${raw.filename} saved here; paired storage is ${body.sync}`
+              : `[OK] ${target.name} stored ${raw.filename}`,
+            paired ? 'text-amber-400' : 'text-green-400',
+          );
+        } else if (res.ok) {
+          addLog(`[SD] ${raw.filename} saved here, but paired storage ${body.sync}`, 'text-red-400');
+          updateDevice(target.id, { status: `Pair sync ${body.sync}`, type: 'error' });
         } else {
           throw new Error(`HTTP ${res.status}`);
         }
@@ -1305,6 +1355,13 @@ const Dashboard: React.FC<DashboardProps> = ({ previewUrl }) => {
                         title="Load image into the next user PSRAM slot"
                       >
                         <Download size={11} />
+                      </button>
+                      <button
+                        onClick={() => handleSdRename(file)}
+                        className="p-1.5 bg-slate-600/80 hover:bg-slate-500 text-white rounded-lg transition-all opacity-70 group-hover:opacity-100"
+                        title="Rename image"
+                      >
+                        Aa
                       </button>
                       <button
                         onClick={() => handleSdDelete(file)}

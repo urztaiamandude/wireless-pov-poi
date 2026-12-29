@@ -30,3 +30,8 @@ jobs:
       - name: Native geometry test
         run: |
           "$RUNNER_TEMP/pio/bin/pio" test -e native
+
+      - name: Paired storage sync coverage
+        run: |
+          python3 check_storage_sync.py
+          "$RUNNER_TEMP/pio/bin/pio" test -e native -f test_storage_sync

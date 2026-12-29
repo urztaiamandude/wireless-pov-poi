@@ -514,6 +514,12 @@ inline bool syncAcceptMirrorContent(bool mirrorMode) {
   return mirrorMode;
 }
 
+// Storage copies run whenever the sender is paired. Mirror mode still
+// decides whether the follower also changes its show.
+inline bool syncAcceptStorageContent(bool senderPaired) {
+  return senderPaired;
+}
+
 // Cached image and sequence catch-up follows the show leader. A follower
 // that still holds an independent-mode upload must not push it when mirror
 // starts, or two caches overwrite each other.
@@ -594,12 +600,17 @@ static const uint16_t kSyncImageMaxWidth = 400;
 static const uint16_t kSyncImageMaxHeight = 32;
 static const uint32_t kSyncMaxImageBytes =
     (uint32_t)kSyncImageMaxWidth * (uint32_t)kSyncImageMaxHeight * 3u;
+// Native .pov adds a 4-byte header. Banks, patterns, and the manifest fit under this.
+static const uint32_t kSyncMaxStoreBytes = kSyncMaxImageBytes + 4u;
 static const uint8_t kSyncMaxSeqItems = 10;
 static const uint8_t kSyncMaxSeqBytes = 3 + (kSyncMaxSeqItems * 3);
 static const uint8_t kSyncContentBitmapBytes = 32;
 static const uint8_t kSyncContentKindImage = 1;
 static const uint8_t kSyncContentKindSequence = 2;
-static const uint8_t kSyncContentBeginLen = 18;
+static const uint8_t kSyncContentKindFile = 3;
+// Fixed prefix, then flags, id length, and the id. Images require a stem.
+static const uint8_t kSyncContentBeginLen = 20;
+static const uint8_t kSyncContentFlagShow = 1;
 static const uint8_t kSyncContentAckLen = 2 + kSyncContentBitmapBytes;
 static const uint32_t kSyncContentAckWaitMs = 250;
 // A held receive can last through a UART image write (about 3.3 s at
@@ -707,12 +718,29 @@ struct SyncContentBegin {
   uint32_t totalBytes;
   uint16_t chunkCount;
   uint32_t crc32;
+  uint8_t flags;
+  uint8_t idLen;
+  char id[32];
 };
+
+inline bool syncContentIdOk(const char* id, uint8_t idLen) {
+  if (idLen == 0) return true;
+  if (idLen > 31 || id == 0) return false;
+  for (uint8_t i = 0; i < idLen; i++) {
+    const char c = id[i];
+    const bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                    (c >= '0' && c <= '9') || c == '_' || c == '-';
+    if (!ok) return false;
+  }
+  return true;
+}
 
 inline bool syncContentBeginValid(const SyncContentBegin& begin) {
   if (begin.transferId == 0) return false;
+  if (!syncContentIdOk(begin.id, begin.idLen)) return false;
   if (begin.kind == kSyncContentKindImage) {
     if (begin.slot > 127) return false;
+    if (begin.idLen == 0) return false;
     if (begin.width < 1 || begin.height < 1) return false;
     if (begin.width > kSyncImageMaxWidth || begin.height > kSyncImageMaxHeight) return false;
     uint32_t expect = (uint32_t)begin.width * (uint32_t)begin.height * 3u;
@@ -721,6 +749,9 @@ inline bool syncContentBeginValid(const SyncContentBegin& begin) {
     if (begin.slot == 0 || begin.slot >= 5) return false;
     if (begin.totalBytes < 3 || begin.totalBytes > kSyncMaxSeqBytes) return false;
     if (((begin.totalBytes - 3u) % 3u) != 0) return false;
+  } else if (begin.kind == kSyncContentKindFile) {
+    if (begin.idLen == 0) return false;
+    if (begin.totalBytes == 0 || begin.totalBytes > kSyncMaxStoreBytes) return false;
   } else {
     return false;
   }
@@ -729,6 +760,10 @@ inline bool syncContentBeginValid(const SyncContentBegin& begin) {
     return false;
   }
   return true;
+}
+
+inline uint8_t syncContentBeginPackedLen(const SyncContentBegin& begin) {
+  return (uint8_t)(kSyncContentBeginLen + begin.idLen);
 }
 
 inline void syncContentPackBegin(uint8_t* out, const SyncContentBegin& begin) {
@@ -741,10 +776,14 @@ inline void syncContentPackBegin(uint8_t* out, const SyncContentBegin& begin) {
   syncPersistWriteU32(out + 8, begin.totalBytes);
   syncPersistWriteU16(out + 12, begin.chunkCount);
   syncPersistWriteU32(out + 14, begin.crc32);
+  out[18] = begin.flags;
+  out[19] = begin.idLen;
+  if (begin.idLen > 0) memcpy(out + 20, begin.id, begin.idLen);
 }
 
 inline bool syncContentUnpackBegin(const uint8_t* in, int len, SyncContentBegin* begin) {
   if (!in || !begin || len < (int)kSyncContentBeginLen) return false;
+  memset(begin, 0, sizeof(*begin));
   begin->transferId = syncPersistReadU16(in + 0);
   begin->kind = in[2];
   begin->slot = in[3];
@@ -753,6 +792,12 @@ inline bool syncContentUnpackBegin(const uint8_t* in, int len, SyncContentBegin*
   begin->totalBytes = syncPersistReadU32(in + 8);
   begin->chunkCount = syncPersistReadU16(in + 12);
   begin->crc32 = syncPersistReadU32(in + 14);
+  begin->flags = in[18];
+  begin->idLen = in[19];
+  if (begin->idLen > 31) return false;
+  if (len != (int)(kSyncContentBeginLen + begin->idLen)) return false;
+  if (begin->idLen > 0) memcpy(begin->id, in + 20, begin->idLen);
+  begin->id[begin->idLen] = '\0';
   return syncContentBeginValid(*begin);
 }
 

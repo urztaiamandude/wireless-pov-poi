@@ -114,6 +114,8 @@ Image slots the ESP32 will assign, load, or put in a sequence are **0–127**. T
 | GET | `/api/sd/list` |
 | GET | `/api/sd/info` |
 | POST | `/api/sd/delete` |
+| POST | `/api/sd/rename` |
+| GET | `/api/storage/sync` |
 | POST | `/api/sd/starters` |
 | POST | `/api/sd/load` |
 | GET | `/api/sd/pattern/list` |
@@ -565,7 +567,9 @@ The ESP32 does not mount the card. These routes send UART commands. `sdCardPrese
 |---|---|---|---|
 | GET `/api/sd/list` | yes | `{"files":["name", ...]}` | **200** `{"error":"SD card not present","files":[]}` or `{"error":"Failed to read response","files":[]}` |
 | GET `/api/sd/info` | no UART call | `present`, `totalSpace` 0, `freeSpace` 0, `spaceAvailable` false, `note` | always **200**. Space is not read. Teensy `0x23` is not sent. |
-| POST `/api/sd/delete` | none | `{"status":"ok"}` | **400** if `filename` is missing. **504** if the Teensy does not ack |
+| POST `/api/sd/delete` | none | `{"status":"ok","sync":"queued"}` | **400** if `filename` is missing. **504** if the Teensy does not ack. `sync` is `solo`, `queued`, `offline`, `failed`, or `conflict`. |
+| POST `/api/sd/rename` | none | `{"status":"ok","sync":"queued"}` | **400** if `from` or `to` is missing or not a valid stem. **500** if the rename fails. Bank entries that named the old stem are rewritten. |
+| GET `/api/storage/sync` | none | `{"sync":"solo"}` | always **200**. Also `synced`, `queued`, `offline`, `failed`, `conflict`. |
 | POST `/api/sd/load` | none | `{"status":"ok","slot":N}` | **400** if `filename` is missing, or if `slot` is present and not an integer 0–127. **504** if the Teensy does not ack |
 | POST `/api/sd/starters` | none | `{"status":"ok"}` | **504** if the Teensy does not ack. Boot does not install these files. |
 | GET `/api/sd/pattern/list` | yes | `{"presets":["name", ...]}` | **200** with `error` and `"presets":[]` |

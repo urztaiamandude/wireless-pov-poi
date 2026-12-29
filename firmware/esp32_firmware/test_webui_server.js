@@ -291,7 +291,9 @@ const routes = {
     totalSpace: 4 * 1024 * 1024 * 1024,
     freeSpace: 2 * 1024 * 1024 * 1024
   }),
-  'POST /api/sd/delete': (req, res) => jsonResponse(res, 200, { status: 'ok' }),
+  'POST /api/sd/delete': (req, res) => jsonResponse(res, 200, { status: 'ok', sync: 'solo' }),
+  'POST /api/sd/rename': (req, res) => jsonResponse(res, 200, { status: 'ok', sync: 'solo' }),
+  'GET /api/storage/sync': (req, res) => jsonResponse(res, 200, { sync: 'solo' }),
   'POST /api/sd/load': (req, res) => jsonResponse(res, 200, { status: 'ok' }),
   'GET /manifest.json': (req, res) => {
     res.writeHead(200, { 'Content-Type': 'application/json' });

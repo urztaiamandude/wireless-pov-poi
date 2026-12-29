@@ -1,0 +1,16 @@
+---
+description: Paired poi must keep identical user storage on the SD card.
+alwaysApply: true
+---
+
+# Paired storage: user files match on every paired poi
+
+Any new or changed user storage on a poi must be mirrored to paired poi. That includes images, banks, saved patterns, and sequences. An upload, deletion, or rename on one poi happens on the other under the same filename or stem. This holds whenever the poi are paired, in mirror mode and in independent mode, and whichever poi made the change.
+
+A follower stores and displays a mirrored image by stem, not by slot. Bank entries that name a renamed image stay valid on both poi.
+
+A peer that is offline during a change is reconciled when it reconnects. A missing file is not a delete. Only a newer tombstone deletes. Equal revisions with different bytes are a conflict: keep the local file and report it. A blank card is filled from the peer and is never used to wipe the other card. Do not claim the cards match when the copy failed or the peer is offline.
+
+ESP-NOW storage transfers stay authenticated. A change received from a peer is not sent back. Per-device hardware settings stay local: battery limits, LED config, gyro calibration, and pairing keys.
+
+The same rule is at the top of AGENTS.md (ADR-030).

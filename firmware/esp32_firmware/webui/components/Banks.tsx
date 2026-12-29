@@ -111,6 +111,55 @@ function entryHoldMs(entry: BankEntry, intervalMs: number): number {
   return entry.durationMs ?? intervalMs;
 }
 
+function DurationField({
+  id,
+  label,
+  seconds,
+  onCommit,
+}: {
+  id?: string;
+  label: string;
+  seconds: number;
+  onCommit: (seconds: number) => void;
+}) {
+  const [draft, setDraft] = useState(String(seconds));
+  useEffect(() => {
+    setDraft(String(seconds));
+  }, [seconds]);
+
+  const commit = () => {
+    const trimmed = draft.trim();
+    const value = Number(trimmed);
+    if (trimmed === '' || !Number.isFinite(value) || value <= 0) {
+      setDraft(String(seconds));
+      return;
+    }
+    const ms = Math.max(250, Math.round(value * 1000));
+    onCommit(ms / 1000);
+    setDraft(String(ms / 1000));
+  };
+
+  return (
+    <input
+      id={id}
+      type="number"
+      min={0.25}
+      step={0.5}
+      value={draft}
+      aria-label={label}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          commit();
+        }
+      }}
+      className="w-24 rounded bg-slate-950 border border-slate-700 px-2 py-1 text-white"
+    />
+  );
+}
+
 const Banks: React.FC = () => {
   const [banks, setBanks] = useState<Bank[]>([]);
   const [playback, setPlayback] = useState<Playback | null>(null);
@@ -573,6 +622,10 @@ const BankEditor: React.FC<BankEditorProps> = ({
     const json = await api('/api/banks/save', { bank: next });
     onSaved(json.bank);
     setSaveState('saved');
+    const sync = await fetch(`${getDeviceBase()}/api/storage/sync`).then((r) => r.json()).catch(() => null);
+    if (sync && (sync.sync === 'failed' || sync.sync === 'offline' || sync.sync === 'conflict')) {
+      setError(`Saved on this poi, but the paired card is ${sync.sync}.`);
+    }
   }, [onSaved]);
 
   useEffect(() => {
@@ -669,19 +722,15 @@ const BankEditor: React.FC<BankEditorProps> = ({
             <label htmlFor="bank-interval" className="block text-sm text-slate-300 mb-1">
               Default duration: <span className="font-semibold text-white">{bank.intervalMs / 1000}s</span>
             </label>
-            <input
+            <DurationField
               id="bank-interval"
-              type="number"
-              min={0.25}
-              step={0.5}
-              value={bank.intervalMs / 1000}
-              aria-label="Default duration in seconds"
-              onChange={(e) =>
+              label="Default duration in seconds"
+              seconds={bank.intervalMs / 1000}
+              onCommit={(seconds) =>
                 update({
                   ...bank,
-                  intervalMs: Math.max(250, Math.round(Number(e.target.value) * 1000)),
+                  intervalMs: Math.max(250, Math.round(seconds * 1000)),
                 })}
-              className="w-24 rounded bg-slate-950 border border-slate-700 px-2 py-1 text-white"
             />
             <span className="text-sm text-slate-400 ml-2">seconds</span>
             <p className="text-xs text-slate-500 mt-1">
@@ -763,21 +812,17 @@ const BankEditor: React.FC<BankEditorProps> = ({
               </button>
             )}
             <label className="text-sm text-slate-300">
-              <input
-                type="number"
-                min={0.25}
-                step={0.5}
-                value={entryHoldMs(entry, bank.intervalMs) / 1000}
-                aria-label={`Duration for ${entry.name} in seconds`}
-                onChange={(e) => {
+              <DurationField
+                label={`Duration for ${entry.name} in seconds`}
+                seconds={entryHoldMs(entry, bank.intervalMs) / 1000}
+                onCommit={(seconds) => {
                   const entries = [...bank.entries];
                   entries[index] = {
                     ...entry,
-                    durationMs: Math.max(250, Math.round(Number(e.target.value) * 1000)),
+                    durationMs: Math.max(250, Math.round(seconds * 1000)),
                   };
                   update({ ...bank, entries });
                 }}
-                className="w-20 rounded bg-slate-950 border border-slate-700 px-2 py-1 text-white"
               />{' '}
               s
             </label>
