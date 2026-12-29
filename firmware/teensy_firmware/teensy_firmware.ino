@@ -3272,8 +3272,10 @@ static bool storeRemoveStoredFile(const char* path) {
   char tmp[72];
   storeBakPath(path, bak, sizeof(bak));
   snprintf(tmp, sizeof(tmp), "%s.sync", path);
-  if (SD.exists(path) && !SD.remove(path)) return false;
+  // Backup first. A missing live file with a leftover backup is restored as
+  // an interrupted commit, which would undo the delete.
   if (SD.exists(bak) && !SD.remove(bak)) return false;
+  if (SD.exists(path) && !SD.remove(path)) return false;
   if (SD.exists(tmp)) SD.remove(tmp);
   return storeDeleteFinished(SD.exists(path), SD.exists(bak));
 }

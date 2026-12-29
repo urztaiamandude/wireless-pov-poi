@@ -93,10 +93,19 @@ inline bool storeListedName(uint8_t kind, const char* listed, uint8_t listedLen,
 
 // A tombstone keeps the deleted file's CRC. The same bytes still on the card
 // are an unfinished delete, not a new file. Different bytes are a new file.
+// CRC 0 means the deleted bytes were not read, so it does not match a later
+// file that reused the name.
 inline bool storeTombstoneStillHolds(bool deleted, uint32_t tombCrc, bool filePresent,
                                      uint32_t fileCrc) {
-  if (!deleted || !filePresent) return false;
-  return tombCrc == 0 || tombCrc == fileCrc;
+  if (!deleted || !filePresent || tombCrc == 0) return false;
+  return tombCrc == fileCrc;
+}
+
+// Prefer the CRC read from the file being deleted. A missing record leaves
+// previousCrc at 0, and that value must not be stored as the tombstone CRC.
+inline uint32_t storeTombstoneCrc(bool fileStatted, uint32_t fileCrc, uint32_t previousCrc) {
+  if (fileStatted) return fileCrc;
+  return previousCrc;
 }
 
 inline bool storeRecordDeleted(const StoreRecord& rec) {
@@ -315,6 +324,38 @@ inline int storeFind(const StoreRecord* recs, uint8_t count, uint8_t kind, const
   return -1;
 }
 
+// Put one name back to the record it had before a rename. A name the rename
+// added is dropped. The restored original must be live, or the next scan
+// deletes the file that was renamed back.
+inline bool storeRestoreNamedRecord(StoreRecord* recs, uint8_t* count, uint8_t cap,
+                                    uint8_t kind, const char* name,
+                                    const StoreRecord* before, bool hadBefore) {
+  if (!recs || !count || !name) return false;
+  const int idx = storeFind(recs, *count, kind, name);
+  if (!hadBefore) {
+    if (idx < 0) return true;
+    for (uint8_t i = (uint8_t)idx; (uint8_t)(i + 1) < *count; i++) {
+      recs[i] = recs[(uint8_t)(i + 1)];
+    }
+    (*count)--;
+    return true;
+  }
+  if (!before) return false;
+  if (idx >= 0) {
+    recs[idx] = *before;
+    return true;
+  }
+  if (*count >= cap) return false;
+  recs[(*count)++] = *before;
+  return true;
+}
+
+// A failed rename puts the file back under the original name. That name stays
+// live only when its manifest record is not a tombstone.
+inline bool storeRenameRollbackKeepsFile(bool fileRestored, bool recordDeleted) {
+  return fileRestored && !recordDeleted;
+}
+
 // The lower MAC drives reconcile so both poi do not push the same file
 // at once. Either poi still sends a live change it just made.
 enum StoreManifestLoad {
@@ -339,6 +380,14 @@ inline bool storeScanMayCommit(bool imageListOk, bool patternListOk, bool statsO
 // A live remote record is not synced until the local file matches its CRC.
 inline bool storeAnnounceMayMarkSynced(bool remoteDeleted, bool localFileMatches) {
   return remoteDeleted || localFileMatches;
+}
+
+// A failed copy stays failed. A loaded manifest and an online peer do not
+// prove the cards match, and an idle queue is reported as synced.
+inline bool storeClearStepMayPromoteFailed(bool manifestLoaded, bool peerOnline) {
+  (void)manifestLoaded;
+  (void)peerOnline;
+  return false;
 }
 
 inline bool storeRecordFits(uint8_t count, bool replacing) {

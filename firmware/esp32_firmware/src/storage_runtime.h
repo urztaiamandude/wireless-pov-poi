@@ -260,6 +260,45 @@ inline int storageFindLocal(uint8_t kind, const char* name) {
   return storeFind(g_storeRecs, g_storeCount, kind, name);
 }
 
+inline void storageCaptureRecord(uint8_t kind, const char* name, StoreRecord* out, bool* had) {
+  storeRecordClear(out);
+  const int idx = storageFindLocal(kind, name);
+  if (had) *had = idx >= 0;
+  if (idx >= 0 && out) *out = g_storeRecs[idx];
+}
+
+inline bool storageApplyRenameRollback(const char* from, const StoreRecord& fromBefore, bool hadFrom,
+                                       const char* to, const StoreRecord& toBefore, bool hadTo,
+                                       const StoreRecord& banksBefore, bool hadBanks) {
+  return storeRestoreNamedRecord(g_storeRecs, &g_storeCount, kStoreRecordMax, kStoreKindImage,
+                                 from, &fromBefore, hadFrom) &&
+         storeRestoreNamedRecord(g_storeRecs, &g_storeCount, kStoreRecordMax, kStoreKindImage,
+                                 to, &toBefore, hadTo) &&
+         storeRestoreNamedRecord(g_storeRecs, &g_storeCount, kStoreRecordMax, kStoreKindBanks,
+                                 "banks", &banksBefore, hadBanks);
+}
+
+// After a failed rename the file is back under `from`. Restore the records
+// from before the rename so the saved tombstone cannot delete that file.
+inline bool storageRestoreRenameManifest(const char* from, const StoreRecord& fromBefore,
+                                         bool hadFrom, const char* to,
+                                         const StoreRecord& toBefore, bool hadTo,
+                                         const StoreRecord& banksBefore, bool hadBanks) {
+  if (!g_storageLoaded && !storageLoadManifest()) return false;
+  if (!storageApplyRenameRollback(from, fromBefore, hadFrom, to, toBefore, hadTo,
+                                  banksBefore, hadBanks)) {
+    return false;
+  }
+  if (storageSaveManifest()) return true;
+  // A failed save reloads the tombstone. Put the live records back and save again.
+  if (!g_storageLoaded && !storageLoadManifest()) return false;
+  if (!storageApplyRenameRollback(from, fromBefore, hadFrom, to, toBefore, hadTo,
+                                  banksBefore, hadBanks)) {
+    return false;
+  }
+  return storageSaveManifest();
+}
+
 inline bool storageUpsert(const StoreRecord& rec) {
   const int idx = storageFindLocal(rec.kind, rec.name);
   if (idx >= 0) {
@@ -474,8 +513,11 @@ inline bool storageAfterLocalChange(uint8_t kind, const char* name, bool deleted
   rec.rev = storeNextRev(&g_storeClock, rec.rev);
   storageFillOrigin(&rec);
   if (deleted) {
+    uint16_t size = 0;
+    uint32_t crc = 0;
+    const bool fileStatted = storageStat(kind, name, &size, &crc) && size > 0;
     rec.flags = kStoreFlagDeleted;
-    rec.crc = previousCrc;
+    rec.crc = storeTombstoneCrc(fileStatted, crc, previousCrc);
   } else {
     uint16_t size = 0;
     uint32_t crc = 0;
@@ -779,6 +821,15 @@ inline void storageHandleQueuedOp(const uint8_t* payload, uint8_t len) {
       return;
     }
     // Record the rename locally. Do not send it back.
+    StoreRecord fromBefore;
+    StoreRecord toBefore;
+    StoreRecord banksBefore;
+    bool hadFrom = false;
+    bool hadTo = false;
+    bool hadBanks = false;
+    storageCaptureRecord(kStoreKindImage, from, &fromBefore, &hadFrom);
+    storageCaptureRecord(kStoreKindImage, to, &toBefore, &hadTo);
+    storageCaptureRecord(kStoreKindBanks, "banks", &banksBefore, &hadBanks);
     const bool recorded = storageAfterLocalChange(kStoreKindImage, from, true, false) &&
                           (toPresent || fromPresent
                                ? storageAfterLocalChange(kStoreKindImage, to, false, false)
@@ -789,8 +840,8 @@ inline void storageHandleQueuedOp(const uint8_t* payload, uint8_t len) {
         storageRenameImage(to, from);
         storageBanksRewriteImage(to, from);
       }
-      g_storageLoaded = false;
-      storageLoadManifest();
+      storageRestoreRenameManifest(from, fromBefore, hadFrom, to, toBefore, hadTo,
+                                   banksBefore, hadBanks);
       g_storageApplying = false;
       g_storageState = kStorageFailed;
       return;
@@ -1045,9 +1096,8 @@ inline void storageClearStep() {
   }
   if (!g_storageLoaded && !storageLoadManifest()) return;
   if (g_storageNeedScan && !storageScanCard()) return;
-  if (g_storageState == kStorageFailed && g_storageLoaded) {
-    g_storageState = kStorageQueued;
-  }
+  // A failed copy stays failed. Tombstone clearing can continue, and an idle
+  // queue is not treated as a match.
   if (!storageHasTombstone()) {
     g_clearNeedFreshManifest = false;
     g_clearAwaitManifest = false;
@@ -1130,16 +1180,22 @@ inline bool storageRenameLocal(const char* from, const char* to) {
     return false;
   }
   StoreRecord oldRec;
+  StoreRecord toBefore;
+  StoreRecord banksBefore;
+  bool hadFrom = false;
+  bool hadTo = false;
+  bool hadBanks = false;
   storeRecordClear(&oldRec);
-  const int idx = storageFindLocal(kStoreKindImage, from);
-  if (idx >= 0) oldRec = g_storeRecs[idx];
+  storageCaptureRecord(kStoreKindImage, from, &oldRec, &hadFrom);
+  storageCaptureRecord(kStoreKindImage, to, &toBefore, &hadTo);
+  storageCaptureRecord(kStoreKindBanks, "banks", &banksBefore, &hadBanks);
   if (!storageAfterLocalChange(kStoreKindImage, from, true, false) ||
       !storageAfterLocalChange(kStoreKindImage, to, false, false) ||
       !storageAfterLocalChange(kStoreKindBanks, "banks", false, false)) {
     storageRenameImage(to, from);
     storageBanksRewriteImage(to, from);
-    g_storageLoaded = false;
-    storageLoadManifest();
+    storageRestoreRenameManifest(from, oldRec, hadFrom, to, toBefore, hadTo,
+                                 banksBefore, hadBanks);
     g_storageState = kStorageFailed;
     return false;
   }

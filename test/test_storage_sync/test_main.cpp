@@ -370,6 +370,79 @@ void testTombstoneKeepsTheSameBytesDeleted() {
   TEST_ASSERT_FALSE(storeTombstoneStillHolds(true, 44, false, 0));
 }
 
+void testRenameRollbackKeepsTheRestoredImage() {
+  StoreRecord recs[3];
+  uint8_t count = 1;
+  storeRecordClear(&recs[0]);
+  recs[0].kind = kStoreKindImage;
+  recs[0].rev = 2;
+  recs[0].crc = 44;
+  strcpy(recs[0].name, "star");
+  const StoreRecord original = recs[0];
+
+  // Rename records the old stem as a tombstone, then the new stem fails.
+  recs[0].flags = kStoreFlagDeleted;
+  recs[0].rev = 3;
+  TEST_ASSERT_TRUE(storeTombstoneStillHolds(true, recs[0].crc, true, 44));
+
+  // Rollback puts the file back. The live record has to come back with it.
+  TEST_ASSERT_TRUE(storeRestoreNamedRecord(recs, &count, 3, kStoreKindImage, "star",
+                                           &original, true));
+  TEST_ASSERT_EQUAL_UINT8(1, count);
+  TEST_ASSERT_FALSE(storeRecordDeleted(recs[0]));
+  TEST_ASSERT_TRUE(storeRenameRollbackKeepsFile(true, storeRecordDeleted(recs[0])));
+  TEST_ASSERT_FALSE(storeTombstoneStillHolds(storeRecordDeleted(recs[0]), recs[0].crc, true, 44));
+
+  // A name the failed rename added is dropped, so it cannot stay live alone.
+  recs[1] = original;
+  strcpy(recs[1].name, "moon");
+  recs[1].flags = 0;
+  count = 2;
+  TEST_ASSERT_TRUE(storeRestoreNamedRecord(recs, &count, 3, kStoreKindImage, "moon", 0, false));
+  TEST_ASSERT_EQUAL_UINT8(1, count);
+  TEST_ASSERT_EQUAL_STRING("star", recs[0].name);
+}
+
+void testFailedSyncIsNotReportedSynced() {
+  // Peer online, manifest loaded, copy failed, no tombstone left to clear.
+  const bool manifestLoaded = true;
+  const bool peerOnline = true;
+  uint8_t state = 4;  // failed
+  if (storeClearStepMayPromoteFailed(manifestLoaded, peerOnline)) state = 2;  // queued
+  const bool copyIdle = true;
+  if (state == 2 && copyIdle) state = 1;  // idle loop reports synced
+  TEST_ASSERT_FALSE(storeClearStepMayPromoteFailed(manifestLoaded, peerOnline));
+  TEST_ASSERT_EQUAL_UINT8(4, state);
+}
+
+void testZeroCrcTombstoneDoesNotDeleteAReplacement() {
+  // No manifest record: the old delete path stored CRC 0.
+  const uint32_t tombCrc = storeTombstoneCrc(false, 0, 0);
+  TEST_ASSERT_EQUAL_UINT32(0, tombCrc);
+  TEST_ASSERT_FALSE(storeTombstoneStillHolds(true, tombCrc, true, 91));
+
+  // A recorded delete keeps the file CRC, so the same bytes stay deleted
+  // and a later file with different bytes is kept.
+  const uint32_t recorded = storeTombstoneCrc(true, 44, 0);
+  TEST_ASSERT_EQUAL_UINT32(44, recorded);
+  TEST_ASSERT_TRUE(storeTombstoneStillHolds(true, recorded, true, 44));
+  TEST_ASSERT_FALSE(storeTombstoneStillHolds(true, recorded, true, 91));
+}
+
+void testInterruptedDeleteDoesNotRestoreBackup() {
+  TEST_ASSERT_TRUE(storeDeleteRemovesBackupFirst());
+  // Backup already removed, live file still present: recovery leaves it.
+  TEST_ASSERT_FALSE(storeInterruptedDeleteRestoresFile(true, false));
+  TEST_ASSERT_FALSE(storeCommitShouldRestore(true, false));
+  // Both gone: the delete finished, and recovery has nothing to restore.
+  TEST_ASSERT_FALSE(storeInterruptedDeleteRestoresFile(true, true));
+  TEST_ASSERT_TRUE(storeDeleteFinished(false, false));
+  // Live file removed while the backup remains is the interrupted-commit
+  // state. Delete must not leave that state behind.
+  TEST_ASSERT_TRUE(storeCommitShouldRestore(false, true));
+  TEST_ASSERT_FALSE(storeDeleteFinished(false, true));
+}
+
 void testPairedCardsStayIdenticalThroughFailure() {
   // Two cards, one file. A delete is recorded before the file is removed.
   // A leftover backup is dropped once the file is gone, and a failed local
@@ -468,5 +541,9 @@ int main() {
   RUN_TEST(testListedNamesAndBadFilesDoNotBlockAScan);
   RUN_TEST(testTombstoneKeepsTheSameBytesDeleted);
   RUN_TEST(testPairedCardsStayIdenticalThroughFailure);
+  RUN_TEST(testRenameRollbackKeepsTheRestoredImage);
+  RUN_TEST(testFailedSyncIsNotReportedSynced);
+  RUN_TEST(testZeroCrcTombstoneDoesNotDeleteAReplacement);
+  RUN_TEST(testInterruptedDeleteDoesNotRestoreBackup);
   return UNITY_END();
 }
