@@ -54,6 +54,7 @@ RGB is row-major. Row 0 is the bottom of the picture and is copied to LED 0. The
 | `0x15` | Spin settings | none. Reply is `0xFF 0xB2` then 8 bytes then `0xFE` |
 | `0x16` | Set spin settings | 7 bytes: sync enabled (0 or 1), auto pitch (0 or 1), radius cm, column pitch uint16 centidegrees big-endian, minimum rate in deg/s uint16 big-endian. Ack `0xAA` on success, `0xFF 0xAB 0x16 0xFE` on reject |
 | `0x17` | Bring-up self-test | One token byte. The token may be `0xFE`, so the frame is sized by `LEN`, same as `0x16`. No `0xAA` ack. The Teensy answers with `0xB4` reports while the run is going and one more when it finishes. |
+| `0x18` | Bank playlist entry / transport | Entry: subcommand `0`, kind, ref, entry index, entry count, duration ms as uint32 big-endian (9 bytes). Kind `0` blackout (ref 0), `1` image slot (ref 0–127), `2` generated pattern type (ref 0–18; 4 Fire, 11 VU meter, 13 audio rainbow, 15 audio sparkle). Pause `1`, resume `2`, stop `3` are one-byte payloads. Invalid kind/ref/index/count/duration or pause/resume with no bank active is rejected `0xFF 0xAB 0x18 0xFE`. |
 | `0x20` | Save image to SD | filename length, filename, image slot |
 | `0x21` | List SD images | none |
 | `0x22` | Delete SD image | filename |
@@ -62,6 +63,8 @@ RGB is row-major. Row 0 is the bottom of the picture and is copied to LED 0. The
 | `0x30` | Pattern preset | subcommand, then a name for save, load, and delete |
 
 `0x20`–`0x30` are compiled in because `SD_SUPPORT` is defined. SD paths are `/poi_images/*.pov`, `/poi_patterns/*.pat`, and `/poi_sequences/default.seq`.
+
+Bank playlists: saved banks and the entry clock live on the ESP32 (SPIFFS `/banks.json`, next to the web UI that edits them). Loading a bank starts playback; the ESP32 cues one entry at a time with `0x18` and mirrors that entry to a paired poi through the ESP-NOW show state, so followers switch on the leader's cue instead of running their own timers. The Teensy switches its display to the cued entry immediately: blackout is mode 0, an image entry is mode 1 with that slot, and a generated entry renders by type from an ephemeral pattern (no user pattern slot is overwritten; status then reports mode 2 with the type as index). A solo quick-access pattern is an entry with index 0 and count 1. Pause freezes the ESP32 entry timer and marks the Teensy entry paused; stop ends playback on blackout. A plain `0x01` mode command clears the Teensy bank entry. Bounds (16 banks, 32 entries, 250 ms–1 h per entry) and payload validation live in `firmware/teensy_firmware/BankPlaylist.h`, shared by both sketches and the host test.
 
 `0x17` does not send `0xAA`. The reply is `0xFF 0xB4 24` then 24 bytes then `0xFE`. The length byte is required because the token and the signed readings can be `0xFE`.
 

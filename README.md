@@ -59,6 +59,8 @@ The Teensy is the only chip wired to the LEDs. `POST /api/brightness` clamps to 
 
 The Teensy↔ESP32 link is a **binary** frame: `0xFF`, command, length, payload, `0xFE`. It is not newline-terminated text. Command bytes and the HTTP API are in [docs/PROTOCOLS.md](docs/PROTOCOLS.md) and [docs/API.md](docs/API.md).
 
+Banks are saved, editable playlists of pattern references, edited in the React app's Banks page and persisted on the ESP32 in SPIFFS (`/banks.json`; `uploadfs` resets them). Loading a bank starts playback: a standard bank holds every entry for one user-set interval, in order and looping by default or random from the same bank, and a show bank gives each entry its own duration. The ESP32 owns the entry clock, cues the Teensy per entry over UART `0x18`, and mirrors entries to a paired poi over ESP-NOW. Quick-access tiles play Fire and the music-reactive patterns solo; Fire and those patterns are also ordinary bank entries from the editor's Generated / Reactive picker, while Roaring Fire is a starter image entry. Starter Bank A is seeded as a standard bank of the 13 starter images. Routes are in [docs/API.md](docs/API.md); the UART payload is in [docs/PROTOCOLS.md](docs/PROTOCOLS.md). Bank playback has not been validated on hardware yet.
+
 `POST /api/selftest` runs the bring-up checks. `GET /api/selftest` returns the last result. A USB serial line `selftest` on either board starts the same run. The firmware defines no button pin, so the test does not start from a held button. The run never drives Teensy pin 2 and the LED walk stays at brightness 16, under the cap of 199.
 
 ## Two control UIs, one API

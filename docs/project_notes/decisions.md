@@ -414,3 +414,16 @@ The axis, bus, filter, minimum rate, and fixed-timing fallback below still stand
 **Consequences**: `POST /api/pattern` speed still sets Fire. Gyro and mic modulate on the Teensy. APA102 and SK9822 builds share the same heat step. Host tests cover the bounds, the step gate, handle-to-tip drift, and the quiet-mic fallback. See [CREDITS.md](../../CREDITS.md) for Mark Kriegsman / Fire2012.
 
 ---
+
+### ADR-028: Banks are saved playlists; the ESP32 owns the entry clock
+
+**Date**: 2026-12-28
+**Status**: Active
+
+**Context**: The Pattern Library showed one fixed starter Bank A grid. Jordan's model: a bank is filled from storage ahead of time, saved, editable, and loading it starts playback entry by entry. Standard banks have one interval for every entry, play in order and loop by default, or pick a random entry from the same bank each interval. Show banks set each entry's duration individually. Fire and the music-reactive patterns need explicit access, both solo and as bank entries. The Teensy sequence player caps at 10 items and pattern slots conflate slot and type.
+
+**Decision**: Saved banks persist as JSON in ESP32 SPIFFS (`/banks.json`, seeded Starter Bank A; `uploadfs` resets them). The ESP32 owns the playback clock and cues one entry at a time to the Teensy with UART `0x18` (entry/pause/resume/stop; kind blackout/image slot/generated type, `BankPlaylist.h`). Generated entries render by type on the Teensy from an ephemeral pattern, overwriting no user slot. Entries mirror to a paired poi through the existing ESP-NOW show state (generated via pattern slot 18 on followers). Playback runs from a snapshot; edits save without disturbing it. Limits: 16 banks, 32 entries, 250 ms–1 h per entry. Starter images upload to slots 5–17 before playback (`POST /api/image` form fields `slot`, `show=0`).
+
+**Alternatives**: Run the clock on the Teensy as a bigger sequence. Rejected: banks are edited in the ESP32 web UI, ESP-NOW show mirroring already lives on the ESP32, and a Teensy clock would need the whole bank plus edit sync over UART. Store banks on Teensy microSD. Rejected for this change: the ESP32 would have to read them over UART and MTP-mount conflicts apply; SPIFFS keeps banks next to the editor. Configure a dedicated pattern slot for generated entries on the leader too. Rejected: it would clobber a user pattern slot.
+
+**Consequences**: Bank definitions do not sync between poi yet; only the playing entry mirrors, and image data must already exist on the follower (starter preload mirrors through the existing image copy). BLE display commands bypass the ESP32 bank clock, so a BLE mode change is overridden at the next bank entry. Idle Embers does not exist in firmware yet and is not offered. Hardware validation is still pending.

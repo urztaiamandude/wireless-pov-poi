@@ -35,6 +35,7 @@
 #include "FrameRate.h"
 #include "ImageSlots.h"
 #include "SequenceStore.h"
+#include "BankPlaylist.h"
 #include "SyncClock.h"
 #include "UartFrame.h"
 #include "src/teensy_uart.h"
@@ -64,6 +65,13 @@ void handlePowerMode();
 void handleUploadPattern();
 void handleUploadImage();
 void handleUploadSequence();
+void handleGetBanks();
+void handleCreateBank();
+void handleSaveBank();
+void handleDeleteBank();
+void handlePlayBank();
+void handleBankControl();
+void handleBankSolo();
 void handleLiveFrame();
 void handleSDList();
 void handleSDDelete();
@@ -268,6 +276,518 @@ struct SystemState {
   uint8_t nextImageSlot;
 } state;
 
+
+// ============================================================================
+// BANK PLAYLISTS
+// Saved banks are editable playlists of pattern references (Jordan's
+// model, 2026-12-28). They persist as JSON in SPIFFS (/banks.json)
+// next to the web UI that edits them. This ESP32 owns the playback
+// clock: loading a bank starts playback, each entry is cued to the
+// Teensy with UART 0x18 (BankPlaylist.h) and mirrored to a paired poi
+// through the existing ESP-NOW show state, so followers switch on the
+// leader's cue instead of running their own timers. Editing a bank
+// that is playing saves the edit but does not disturb the running
+// snapshot; reload to play the edited version.
+// ============================================================================
+
+static const char* kBanksPath = "/banks.json";
+static const char* kBanksTmpPath = "/banks.tmp";
+JsonDocument g_banksDoc;       // {"banks":[...]}
+JsonDocument g_playbackDoc;    // snapshot of the bank being played
+struct BankPlayback {
+  bool active = false;
+  bool paused = false;
+  bool solo = false;
+  String bankId;
+  String bankName;
+  uint8_t index = 0;
+  uint32_t deadlineMs = 0;
+  uint32_t remainingMs = 0;
+  uint32_t entryDurationMs = 0;
+  // Live overrides, seeded from the bank at load; session-only.
+  bool randomMode = false;
+  bool loop = true;
+  uint32_t intervalMs = kBankDefaultIntervalMs;
+} g_bankPlayback;
+
+static const char* kStarterNames[13] = {
+  "Nebula Spiral", "Aurora Curtain", "Checker Orbit", "Fire Ring",
+  "Split Spin", "Starfield", "Waveform", "Rainbow Strobe", "Mandala",
+  "Ocean Swell", "Sunset Bands", "NEBULA Text", "Roaring Fire",
+};
+// Starter images live in image slots 5-17. The web UI uploads them to
+// those slots before playing a bank that references them, because the
+// pictures are rendered procedurally in the UI (starterBank.ts).
+static const uint8_t kStarterFirstSlot = 5;
+
+static void seedStarterBank() {
+  g_banksDoc.clear();
+  JsonArray banks = g_banksDoc["banks"].to<JsonArray>();
+  JsonObject bank = banks.add<JsonObject>();
+  bank["id"] = "starter-bank-a";
+  bank["name"] = "Starter Bank A";
+  bank["kind"] = "standard";
+  bank["intervalMs"] = (int)kBankDefaultIntervalMs;
+  bank["mode"] = "in-order";
+  bank["loop"] = true;
+  bank["version"] = 1;
+  JsonArray entries = bank["entries"].to<JsonArray>();
+  for (uint8_t i = 0; i < 13; i++) {
+    JsonObject entry = entries.add<JsonObject>();
+    entry["kind"] = "image";
+    entry["ref"] = (int)(kStarterFirstSlot + i);
+    entry["name"] = kStarterNames[i];
+    entry["starter"] = kStarterNames[i];
+  }
+}
+
+static bool saveBanks() {
+  File tmp = SPIFFS.open(kBanksTmpPath, "w");
+  if (!tmp) return false;
+  if (serializeJson(g_banksDoc, tmp) == 0) {
+    tmp.close();
+    return false;
+  }
+  tmp.close();
+  SPIFFS.remove(kBanksPath);
+  return SPIFFS.rename(kBanksTmpPath, kBanksPath);
+}
+
+static void loadBanks() {
+  File file = SPIFFS.open(kBanksPath, "r");
+  if (file) {
+    DeserializationError err = deserializeJson(g_banksDoc, file);
+    file.close();
+    if (!err && g_banksDoc["banks"].is<JsonArray>()) {
+      Serial.printf("[BANKS] Loaded %u saved banks\n",
+                    (unsigned)g_banksDoc["banks"].as<JsonArray>().size());
+      return;
+    }
+    Serial.println("[BANKS] Saved banks unreadable; reseeding Starter Bank A");
+  }
+  seedStarterBank();
+  saveBanks();
+}
+
+static JsonObject findBank(const String& id) {
+  for (JsonObject bank : g_banksDoc["banks"].as<JsonArray>()) {
+    if (id == (bank["id"] | "")) return bank;
+  }
+  return JsonObject();
+}
+
+static uint8_t bankEntryKindCode(const char* kind) {
+  if (kind && strcmp(kind, "image") == 0) return kBankEntryImage;
+  if (kind && strcmp(kind, "generated") == 0) return kBankEntryGenerated;
+  return kBankEntryBlackout;
+}
+
+// Validate and normalize a bank object in place. Returns "" or an error.
+static String normalizeBank(JsonObject bank) {
+  String name = bank["name"] | "";
+  name.trim();
+  if (name.length() == 0) name = "Untitled bank";
+  if (name.length() > 48) name = name.substring(0, 48);
+  bank["name"] = name;
+  String kind = bank["kind"] | "standard";
+  if (kind != "standard" && kind != "show") return "kind must be standard or show";
+  bank["kind"] = kind;
+  if (kind == "standard") {
+    uint32_t interval = bank["intervalMs"] | (int)kBankDefaultIntervalMs;
+    bank["intervalMs"] = (int)bankClampDurationMs(interval);
+    String mode = bank["mode"] | "in-order";
+    if (mode != "in-order" && mode != "random") return "mode must be in-order or random";
+    bank["mode"] = mode;
+  }
+  if (!bank["loop"].is<bool>()) bank["loop"] = true;
+  JsonArray entries = bank["entries"].as<JsonArray>();
+  if (entries.isNull()) {
+    entries = bank["entries"].to<JsonArray>();
+  }
+  if (entries.size() > kBankMaxEntries) return "too many entries (max 32)";
+  for (JsonObject entry : entries) {
+    String entryKind = entry["kind"] | "";
+    if (entryKind != "image" && entryKind != "generated" && entryKind != "blackout") {
+      return "entry kind must be image, generated, or blackout";
+    }
+    int ref = entry["ref"] | -1;
+    if (!bankEntryRefValid(bankEntryKindCode(entryKind.c_str()), ref)) {
+      return "entry ref out of range";
+    }
+    if (kind == "show") {
+      uint32_t duration = entry["durationMs"] | (int)kBankDefaultIntervalMs;
+      entry["durationMs"] = (int)bankClampDurationMs(duration);
+    }
+  }
+  return "";
+}
+
+static uint32_t bankEntryDurationMs(JsonObject bank, JsonObject entry) {
+  if (String(bank["kind"] | "standard") == "show") {
+    return bankClampDurationMs(entry["durationMs"] | (int)kBankDefaultIntervalMs);
+  }
+  return bankClampDurationMs(g_bankPlayback.intervalMs);
+}
+
+// Cue one entry to the Teensy (UART 0x18) and mirror it to a paired
+// poi through the existing ESP-NOW show state.
+static bool sendBankEntry(JsonObject entry, uint8_t index, uint8_t count,
+                          uint32_t durationMs) {
+  const uint8_t kind = bankEntryKindCode(entry["kind"] | "blackout");
+  const uint8_t ref = (uint8_t)(entry["ref"] | 0);
+  uint8_t payload[kBankEntryPayloadBytes];
+  bankBuildEntryPayload(payload, kind, ref, index, count, durationMs);
+  if (g_teensyUart.commandAck(0x18, payload, sizeof(payload), 400) != kTeensyAckOk) {
+    noteCutoffFromUart();
+    return false;
+  }
+  noteCutoffFromUart();
+  if (kind == kBankEntryBlackout) {
+    state.currentMode = 0;
+    state.currentIndex = 0;
+    if (!_syncCommandInProgress) espNowSync.broadcastModeChange(0, 0);
+  } else if (kind == kBankEntryImage) {
+    state.currentMode = 1;
+    state.currentIndex = ref;
+    if (!_syncCommandInProgress) espNowSync.broadcastModeChange(1, ref);
+  } else {
+    state.currentMode = 2;
+    state.currentIndex = ref;
+    if (!_syncCommandInProgress) {
+      // Followers render generated entries from pattern slot 18; the
+      // leader's own Teensy renders by type and keeps its slots.
+      uint8_t r1 = 255, g1 = 0, b1 = 0, r2 = 0, g2 = 0, b2 = 255, speed = 50;
+      if (ref == 4) { r1 = 255; g1 = 69; b1 = 0; r2 = 255; g2 = 255; b2 = 0; speed = 120; }
+      if (ref == 11) { r1 = 0; g1 = 255; b1 = 0; r2 = 255; g2 = 0; b2 = 0; }
+      if (ref == 15) { r1 = 255; g1 = 255; b1 = 255; r2 = 0; g2 = 0; b2 = 255; }
+      espNowSync.broadcastPattern(18, ref, r1, g1, b1, r2, g2, b2, speed);
+    }
+  }
+  return true;
+}
+
+static bool startBankEntry(uint8_t index) {
+  JsonObject bank = g_playbackDoc.as<JsonObject>();
+  JsonArray entries = bank["entries"].as<JsonArray>();
+  if (index >= entries.size()) return false;
+  JsonObject entry = entries[index].as<JsonObject>();
+  const uint32_t durationMs = bankEntryDurationMs(bank, entry);
+  if (!sendBankEntry(entry, index, (uint8_t)entries.size(), durationMs)) {
+    return false;
+  }
+  g_bankPlayback.index = index;
+  g_bankPlayback.entryDurationMs = durationMs;
+  g_bankPlayback.deadlineMs = millis() + durationMs;
+  g_bankPlayback.remainingMs = durationMs;
+  return true;
+}
+
+// Stop the local playback clock. sendStop also tells the Teensy to go
+// black; callers that are about to send their own mode command pass
+// false so the display switches straight to the new thing.
+static void cancelBankPlayback(bool sendStop) {
+  if (!g_bankPlayback.active) return;
+  g_bankPlayback.active = false;
+  g_bankPlayback.paused = false;
+  g_bankPlayback.solo = false;
+  if (sendStop) {
+    uint8_t payload[1] = {kBankCmdStop};
+    g_teensyUart.commandAck(0x18, payload, 1, 400);
+    noteCutoffFromUart();
+    state.currentMode = 0;
+    state.currentIndex = 0;
+    if (!_syncCommandInProgress) espNowSync.broadcastModeChange(0, 0);
+  }
+}
+
+static void serviceBankPlayback() {
+  if (!g_bankPlayback.active || g_bankPlayback.paused || g_bankPlayback.solo) return;
+  if ((int32_t)(millis() - g_bankPlayback.deadlineMs) < 0) return;
+  JsonObject bank = g_playbackDoc.as<JsonObject>();
+  const uint8_t count = (uint8_t)bank["entries"].as<JsonArray>().size();
+  int next = g_bankPlayback.randomMode
+      ? bankRandomIndex(g_bankPlayback.index, count, esp_random())
+      : bankNextIndexInOrder(g_bankPlayback.index, count, g_bankPlayback.loop);
+  if (next < 0) {
+    // Non-looping bank finished: stop on blackout.
+    cancelBankPlayback(true);
+    return;
+  }
+  if (!startBankEntry((uint8_t)next)) {
+    // Teensy did not ack; retry shortly instead of spinning on UART.
+    g_bankPlayback.deadlineMs = millis() + 1000;
+  }
+}
+
+static void writePlaybackJson(JsonObject out) {
+  out["active"] = g_bankPlayback.active;
+  out["paused"] = g_bankPlayback.paused;
+  out["solo"] = g_bankPlayback.solo;
+  out["bankId"] = g_bankPlayback.bankId;
+  out["bankName"] = g_bankPlayback.bankName;
+  out["index"] = (int)g_bankPlayback.index;
+  JsonObject bank = g_playbackDoc.as<JsonObject>();
+  out["count"] = g_bankPlayback.active
+      ? (int)bank["entries"].as<JsonArray>().size() : 0;
+  out["entryDurationMs"] = (int)g_bankPlayback.entryDurationMs;
+  uint32_t remaining = 0;
+  if (g_bankPlayback.active && !g_bankPlayback.solo) {
+    remaining = g_bankPlayback.paused
+        ? g_bankPlayback.remainingMs
+        : (uint32_t)max((int32_t)0, (int32_t)(g_bankPlayback.deadlineMs - millis()));
+  }
+  out["remainingMs"] = (int)remaining;
+  out["mode"] = g_bankPlayback.randomMode ? "random" : "in-order";
+  out["loop"] = g_bankPlayback.loop;
+  out["intervalMs"] = (int)g_bankPlayback.intervalMs;
+  if (g_bankPlayback.active) {
+    JsonObject entry = bank["entries"].as<JsonArray>()[g_bankPlayback.index];
+    out["entryName"] = entry["name"] | "";
+  }
+}
+
+static void sendBanksJson() {
+  JsonDocument doc;
+  doc["banks"] = g_banksDoc["banks"];
+  writePlaybackJson(doc["playback"].to<JsonObject>());
+  String response;
+  serializeJson(doc, response);
+  server.send(200, "application/json", response);
+}
+
+void handleGetBanks() { sendBanksJson(); }
+
+static bool parseJsonBody(JsonDocument& doc) {
+  if (!server.hasArg("plain") || deserializeJson(doc, server.arg("plain"))) {
+    server.send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
+    return false;
+  }
+  return true;
+}
+
+void handleCreateBank() {
+  JsonDocument body;
+  if (!parseJsonBody(body)) return;
+  JsonArray banks = g_banksDoc["banks"].as<JsonArray>();
+  if (banks.size() >= kBankMaxBanks) {
+    server.send(400, "application/json", "{\"error\":\"too many banks (max 16)\"}");
+    return;
+  }
+  String kind = body["kind"] | "standard";
+  if (kind != "standard" && kind != "show") {
+    server.send(400, "application/json", "{\"error\":\"kind must be standard or show\"}");
+    return;
+  }
+  JsonObject bank = banks.add<JsonObject>();
+  bank["id"] = "bank-" + String(millis(), HEX) + "-" + String(esp_random() & 0xFFFF, HEX);
+  bank["name"] = body["name"] | (kind == "show" ? "New show bank" : "New standard bank");
+  bank["kind"] = kind;
+  bank["intervalMs"] = (int)kBankDefaultIntervalMs;
+  bank["mode"] = "in-order";
+  bank["loop"] = true;
+  bank["version"] = 1;
+  bank["entries"].to<JsonArray>();
+  String error = normalizeBank(bank);
+  if (error.length() > 0 || !saveBanks()) {
+    banks.remove(banks.size() - 1);
+    server.send(500, "application/json", "{\"error\":\"could not save bank\"}");
+    return;
+  }
+  JsonDocument doc;
+  doc["status"] = "ok";
+  doc["bank"] = bank;
+  String response;
+  serializeJson(doc, response);
+  server.send(200, "application/json", response);
+}
+
+void handleSaveBank() {
+  JsonDocument body;
+  if (!parseJsonBody(body)) return;
+  JsonObject incoming = body["bank"].as<JsonObject>();
+  if (incoming.isNull()) {
+    server.send(400, "application/json", "{\"error\":\"bank object required\"}");
+    return;
+  }
+  String id = incoming["id"] | "";
+  JsonObject existing = findBank(id);
+  if (existing.isNull()) {
+    server.send(404, "application/json", "{\"error\":\"bank not found\"}");
+    return;
+  }
+  // Validate on a copy so a bad edit cannot corrupt the saved bank.
+  JsonDocument copy;
+  copy.set(incoming);
+  String error = normalizeBank(copy.as<JsonObject>());
+  if (error.length() > 0) {
+    server.send(400, "application/json", "{\"error\":\"" + error + "\"}");
+    return;
+  }
+  const int version = (existing["version"] | 1) + 1;
+  existing.set(copy.as<JsonObject>());
+  existing["id"] = id;
+  existing["version"] = version;
+  if (!saveBanks()) {
+    server.send(500, "application/json", "{\"error\":\"could not save bank\"}");
+    return;
+  }
+  JsonDocument doc;
+  doc["status"] = "ok";
+  doc["bank"] = existing;
+  writePlaybackJson(doc["playback"].to<JsonObject>());
+  String response;
+  serializeJson(doc, response);
+  server.send(200, "application/json", response);
+}
+
+void handleDeleteBank() {
+  JsonDocument body;
+  if (!parseJsonBody(body)) return;
+  String id = body["id"] | "";
+  JsonArray banks = g_banksDoc["banks"].as<JsonArray>();
+  for (size_t i = 0; i < banks.size(); i++) {
+    if (id == (banks[i]["id"] | "")) {
+      if (g_bankPlayback.active && g_bankPlayback.bankId == id) {
+        cancelBankPlayback(true);
+      }
+      banks.remove(i);
+      if (!saveBanks()) {
+        server.send(500, "application/json", "{\"error\":\"could not save banks\"}");
+        return;
+      }
+      sendBanksJson();
+      return;
+    }
+  }
+  server.send(404, "application/json", "{\"error\":\"bank not found\"}");
+}
+
+void handlePlayBank() {
+  JsonDocument body;
+  if (!parseJsonBody(body)) return;
+  JsonObject bank = findBank(body["id"] | "");
+  if (bank.isNull()) {
+    server.send(404, "application/json", "{\"error\":\"bank not found\"}");
+    return;
+  }
+  if (bank["entries"].as<JsonArray>().size() == 0) {
+    server.send(400, "application/json", "{\"error\":\"bank is empty\"}");
+    return;
+  }
+  // Snapshot: edits while playing save to the bank, not this playback.
+  g_playbackDoc.clear();
+  g_playbackDoc.set(bank);
+  g_bankPlayback.active = true;
+  g_bankPlayback.paused = false;
+  g_bankPlayback.solo = false;
+  g_bankPlayback.bankId = bank["id"] | "";
+  g_bankPlayback.bankName = bank["name"] | "";
+  g_bankPlayback.randomMode = String(bank["mode"] | "in-order") == "random";
+  g_bankPlayback.loop = bank["loop"] | true;
+  g_bankPlayback.intervalMs =
+      bankClampDurationMs(bank["intervalMs"] | (int)kBankDefaultIntervalMs);
+  const uint8_t count = (uint8_t)bank["entries"].as<JsonArray>().size();
+  const uint8_t first = g_bankPlayback.randomMode
+      ? (uint8_t)(esp_random() % count) : 0;
+  if (!startBankEntry(first)) {
+    g_bankPlayback.active = false;
+    server.send(504, "application/json",
+                "{\"error\":\"Teensy did not acknowledge the command\"}");
+    return;
+  }
+  sendBanksJson();
+}
+
+void handleBankControl() {
+  JsonDocument body;
+  if (!parseJsonBody(body)) return;
+  String action = body["action"] | "";
+  if (action == "stop") {
+    cancelBankPlayback(true);
+    sendBanksJson();
+    return;
+  }
+  if (!g_bankPlayback.active) {
+    server.send(400, "application/json", "{\"error\":\"no bank is playing\"}");
+    return;
+  }
+  // Live overrides apply from the next entry boundary.
+  if (body["mode"].is<const char*>()) {
+    g_bankPlayback.randomMode = String(body["mode"] | "in-order") == "random";
+  }
+  if (body["loop"].is<bool>()) g_bankPlayback.loop = body["loop"];
+  if (body["intervalMs"].is<int>()) {
+    g_bankPlayback.intervalMs = bankClampDurationMs(body["intervalMs"].as<int>());
+  }
+  JsonObject bank = g_playbackDoc.as<JsonObject>();
+  const uint8_t count = (uint8_t)bank["entries"].as<JsonArray>().size();
+  if (action == "pause" && !g_bankPlayback.paused) {
+    g_bankPlayback.remainingMs =
+        (uint32_t)max((int32_t)0, (int32_t)(g_bankPlayback.deadlineMs - millis()));
+    g_bankPlayback.paused = true;
+    uint8_t payload[1] = {kBankCmdPause};
+    g_teensyUart.commandAck(0x18, payload, 1, 400);
+    noteCutoffFromUart();
+  } else if (action == "resume" && g_bankPlayback.paused) {
+    g_bankPlayback.paused = false;
+    g_bankPlayback.deadlineMs = millis() + g_bankPlayback.remainingMs;
+    uint8_t payload[1] = {kBankCmdResume};
+    g_teensyUart.commandAck(0x18, payload, 1, 400);
+    noteCutoffFromUart();
+  } else if (action == "next" || action == "prev") {
+    int next = -1;
+    if (action == "next") {
+      next = g_bankPlayback.randomMode
+          ? bankRandomIndex(g_bankPlayback.index, count, esp_random())
+          : bankNextIndexInOrder(g_bankPlayback.index, count, true);
+    } else {
+      next = bankPrevIndexInOrder(g_bankPlayback.index, count, true);
+    }
+    g_bankPlayback.paused = false;
+    if (next < 0 || !startBankEntry((uint8_t)next)) {
+      server.send(504, "application/json",
+                  "{\"error\":\"Teensy did not acknowledge the command\"}");
+      return;
+    }
+  } else if (action != "pause" && action != "resume" && action != "settings") {
+    server.send(400, "application/json", "{\"error\":\"unknown action\"}");
+    return;
+  }
+  sendBanksJson();
+}
+
+// Quick access: play one generated/blackout pattern solo, outside a bank.
+void handleBankSolo() {
+  JsonDocument body;
+  if (!parseJsonBody(body)) return;
+  JsonObject entry = body["entry"].as<JsonObject>();
+  if (entry.isNull() ||
+      !bankEntryRefValid(bankEntryKindCode(entry["kind"] | ""), entry["ref"] | -1)) {
+    server.send(400, "application/json", "{\"error\":\"valid entry required\"}");
+    return;
+  }
+  g_playbackDoc.clear();
+  JsonObject bank = g_playbackDoc.to<JsonObject>();
+  bank["kind"] = "standard";
+  JsonArray entries = bank["entries"].to<JsonArray>();
+  entries.add(entry);
+  g_bankPlayback.active = true;
+  g_bankPlayback.paused = false;
+  g_bankPlayback.solo = true;
+  g_bankPlayback.bankId = "";
+  g_bankPlayback.bankName = entry["name"] | "Quick access";
+  g_bankPlayback.randomMode = false;
+  g_bankPlayback.loop = true;
+  g_bankPlayback.intervalMs = kBankDefaultIntervalMs;
+  if (!startBankEntry(0)) {
+    g_bankPlayback.active = false;
+    server.send(504, "application/json",
+                "{\"error\":\"Teensy did not acknowledge the command\"}");
+    return;
+  }
+  sendBanksJson();
+}
+
 void setup() {
   // Initialize Serial for debugging
   Serial.begin(115200);
@@ -288,6 +808,7 @@ void setup() {
     return;
   }
   Serial.println("SPIFFS Mounted");
+  loadBanks();
   
   // Load device configuration
   loadDeviceConfig();
@@ -357,6 +878,7 @@ void loop() {
   #endif
   
   server.handleClient();
+  serviceBankPlayback();
   pollSelfTestUsb();
 
   // ESP-NOW sync loop (heartbeats, time sync, peer timeouts)
@@ -446,6 +968,13 @@ void setupWebServer() {
   server.on("/api/power/mode", HTTP_POST, handlePowerMode);
   server.on("/api/pattern", HTTP_POST, handleUploadPattern);
   server.on("/api/sequence", HTTP_POST, handleUploadSequence);
+  server.on("/api/banks", HTTP_GET, handleGetBanks);
+  server.on("/api/banks/create", HTTP_POST, handleCreateBank);
+  server.on("/api/banks/save", HTTP_POST, handleSaveBank);
+  server.on("/api/banks/delete", HTTP_POST, handleDeleteBank);
+  server.on("/api/banks/play", HTTP_POST, handlePlayBank);
+  server.on("/api/banks/control", HTTP_POST, handleBankControl);
+  server.on("/api/banks/solo", HTTP_POST, handleBankSolo);
   server.on("/api/image", HTTP_POST, 
     []() { 
       // Final response sent in handleUploadImage after upload completes
@@ -2618,6 +3147,7 @@ void handleSetSpinConfig() {
 }
 
 void handleSetMode() {
+  cancelBankPlayback(false);  // direct display command takes over
   if (server.hasArg("plain")) {
     String body = server.arg("plain");
 
@@ -2764,6 +3294,7 @@ void handlePowerMode() {
 }
 
 void handleUploadPattern() {
+  cancelBankPlayback(false);  // direct display command takes over
   if (server.hasArg("plain")) {
     String body = server.arg("plain");
 
@@ -2820,6 +3351,7 @@ void handleUploadPattern() {
 }
 
 void handleUploadSequence() {
+  cancelBankPlayback(false);  // direct display command takes over
   // POST /api/sequence
   // Sends a user-defined sequence to the Teensy for hardware playback.
   //
@@ -3051,9 +3583,23 @@ void handleUploadImage() {
     // Slots 0-4 are reserved for preloaded demo images; user uploads start at 5.
     // Image indices are limited to 127 because the Teensy sequence protocol packs
     // the kind flag into bit 7 of the item byte, leaving only 7 bits (0-127) for the index.
+    // Optional form fields: slot=<0-127> stores into that exact slot
+    // (bank starter preload uses slots 5-17), show=0 stores without
+    // switching the display or auto-saving to SD.
+    const bool showImage = server.arg("show") != "0";
     uint8_t assignedSlot = defaultSdLoadSlot(state.nextImageSlot);
-    // Advance to next slot; wrap back to 5 (preserving demo images 0-4)
-    state.nextImageSlot = nextUserImageSlot(assignedSlot);
+    if (server.hasArg("slot")) {
+      const int requestedSlot = server.arg("slot").toInt();
+      if (!imageSlotIsValid(requestedSlot)) {
+        server.send(400, "application/json", "{\"error\":\"slot out of range (0-127)\"}");
+        return;
+      }
+      assignedSlot = (uint8_t)requestedSlot;
+    } else {
+      // Advance to next slot; wrap back to 5 (preserving demo images 0-4)
+      state.nextImageSlot = nextUserImageSlot(assignedSlot);
+    }
+    if (showImage) cancelBankPlayback(false);
     
     if (!g_teensyUart.beginSession(2000)) {
       server.send(503, "application/json", "{\"error\":\"Teensy UART is busy\"}");
@@ -3098,7 +3644,8 @@ void handleUploadImage() {
     // Track uploaded images
     if (state.imageCount < 255) state.imageCount++;
     
-    // Set mode to image display
+    // Set mode to image display (unless this was a silent preload)
+    if (showImage) {
     state.currentMode = 1;
     state.currentIndex = assignedSlot;
     uint8_t modePayload[2] = {state.currentMode, state.currentIndex};
@@ -3110,10 +3657,11 @@ void handleUploadImage() {
     if (!_syncCommandInProgress) {
       espNowSync.broadcastModeChange(state.currentMode, state.currentIndex);
     }
+    }
     
     // Auto-save to SD card if present
     // Check SD status first (from last status check)
-    if (state.sdCardPresent) {
+    if (showImage && state.sdCardPresent) {
       // Generate FAT-friendly base filename (8.3-compatible stem).
       // Teensy adds ".pov" itself when writing to SD.
       uint32_t timestamp = millis() % 100000;
@@ -3158,6 +3706,7 @@ void handleUploadImage() {
 }
 
 void handleLiveFrame() {
+  cancelBankPlayback(false);  // direct display command takes over
   if (server.hasArg("plain")) {
     String body = server.arg("plain");
 
@@ -3829,6 +4378,7 @@ void setupESPNowSync() {
 // from echoing the command back to the peer that sent it.
 
 void applyModeToTeensy(uint8_t mode, uint8_t index) {
+  cancelBankPlayback(false);  // peer show takes over
   _syncCommandInProgress = true;
   state.currentMode = mode;
   state.currentIndex = index;
@@ -3843,6 +4393,7 @@ void applyPatternToTeensy(uint8_t idx, uint8_t type,
                           uint8_t r1, uint8_t g1, uint8_t b1,
                           uint8_t r2, uint8_t g2, uint8_t b2,
                           uint8_t speed) {
+  cancelBankPlayback(false);  // peer show takes over
   _syncCommandInProgress = true;
   uint8_t patternPayload[9] = {idx, type, r1, g1, b1, r2, g2, b2, speed};
   g_teensyUart.commandAck(0x03, patternPayload, 9);

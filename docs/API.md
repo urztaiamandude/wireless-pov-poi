@@ -85,6 +85,13 @@ Image slots the ESP32 will assign, load, or put in a sequence are **0–127**. T
 | POST | `/api/power/mode` |
 | POST | `/api/pattern` |
 | POST | `/api/sequence` |
+| GET | `/api/banks` |
+| POST | `/api/banks/create` |
+| POST | `/api/banks/save` |
+| POST | `/api/banks/delete` |
+| POST | `/api/banks/play` |
+| POST | `/api/banks/control` |
+| POST | `/api/banks/solo` |
 | POST | `/api/image` |
 | POST | `/api/live` |
 | GET | `/api/sync/status` |
@@ -402,7 +409,7 @@ Multipart upload, not JSON. The filename is parsed as `image_<width>x<height>.rg
 
 The pixel bytes are raw RGB888, `width * height * 3`, top row first. If fewer complete rows arrive, height is reduced to the rows that did. Before the UART frame, the handler scales the picture to the 32-pixel strip: height becomes 32 and width scales by the same factor, capped at 400. When the width cap binds, height shrinks so the aspect ratio holds. The scaler also reverses rows, so UART row 0 is the bottom of the picture (LED 0) and the last row is the top (LED 31). The JSON reports the scaled size.
 
-Slot assignment: `nextImageSlot` starts at **5** each boot (0–4 are the demo slots). It increments through **127**, then wraps to 5. The response includes the slot that was used:
+Slot assignment: `nextImageSlot` starts at **5** each boot (0–4 are the demo slots). It increments through **127**, then wraps to 5. Optional form fields: `slot=<0-127>` stores into that exact slot instead (the Banks UI preloads starter images into slots 5–17 this way; an out-of-range slot is **400**), and `show=0` stores silently — no mode switch, no SD auto-save — for preloads. The response includes the slot that was used:
 
 ```json
 {"status":"ok","slot":5,"width":64,"height":32}
@@ -413,6 +420,42 @@ Slot assignment: `nextImageSlot` starts at **5** each boot (0–4 are the demo s
 The handler then tells the Teensy to show that image (UART `0x01`, mode 1). If `sdCardPresent` is true it also sends a save (`0x20`) under a generated `up#####` stem. The Teensy adds `.pov`. In mirror mode the scaled RGB is also copied to each paired peer over ESP-NOW, and the show heartbeat carries the new mode and slot.
 
 The Teensy pixel array is 400 columns by **32** rows (`IMAGE_HEIGHT`). `receiveImage()` drops a frame whose width or height is outside that array, so a bad UART frame cannot write past row 31.
+
+## Bank playlists
+
+A bank is a saved, editable playlist of pattern references. Banks persist as JSON in ESP32 SPIFFS (`/banks.json`); note that `uploadfs` rewrites SPIFFS and therefore resets saved banks to the seeded Starter Bank A. At most 16 banks, 32 entries per bank, entry durations 250 ms–1 h (clamped). An entry is `{"kind":"image","ref":<slot 0-127>,"name":...}`, `{"kind":"generated","ref":<type 0-18>,"name":...}` (4 Fire, 11 VU meter, 13 audio rainbow, 15 audio sparkle), or `{"kind":"blackout","ref":0,"name":...}`. Starter-image entries also carry `"starter":"<name>"`; the web UI uploads those pictures to slots 5–17 before playback because they are rendered procedurally in the UI.
+
+The ESP32 owns the playback clock. Loading a bank starts playback immediately from a snapshot: editing the playing bank saves the edit but does not disturb playback until reload. Each entry is cued to the Teensy with UART `0x18` and mirrored to a paired poi through the ESP-NOW show state. Direct display routes (`/api/mode`, `/api/pattern`, `/api/sequence`, `/api/image` with show, `/api/live`) and peer-applied show changes stop the local bank clock.
+
+### GET `/api/banks`
+
+Returns `{"banks":[...],"playback":{...}}`. Each bank has `id`, `name`, `kind` (`standard` or `show`), `intervalMs`, `mode` (`in-order` or `random`), `loop`, `entries`, and `version`. Show entries carry `durationMs`. Playback reports `active`, `paused`, `solo`, `bankId`, `bankName`, `index`, `count`, `entryName`, `entryDurationMs`, `remainingMs`, and the live `mode`/`loop`/`intervalMs` overrides.
+
+On first boot (no `/banks.json`) the ESP32 seeds **Starter Bank A**: a standard bank, 10 s interval, in order, looping, with the 13 starter images (Nebula Spiral through Roaring Fire) as entries referencing image slots 5–17.
+
+### POST `/api/banks/create`
+
+`{"kind":"standard"}` or `{"kind":"show"}` creates an empty bank and returns `{"status":"ok","bank":{...}}`. The web UI opens its editor page immediately with the rename field focused. A 17th bank is **400**.
+
+### POST `/api/banks/save`
+
+`{"bank":{...}}` validates and saves the whole bank (rename, interval/mode/loop, entry order, per-entry show durations), bumps `version`, and returns the saved bank plus playback state. Unknown id is **404**; invalid kind/mode/entry refs or more than 32 entries is **400** and leaves the saved bank untouched.
+
+### POST `/api/banks/delete`
+
+`{"id":"..."}` deletes the bank, stopping playback first if it is the playing bank, and returns the bank list plus playback state. Unknown id is **404**.
+
+### POST `/api/banks/play`
+
+`{"id":"..."}` loads the bank and starts playback: first entry in order, or a random entry in random mode. Standard banks hold every entry for `intervalMs`, then advance — in order with loop back to the beginning (default), or a random entry from the same bank each interval in random mode (no immediate repeat when the bank has more than one entry). Show banks hold each entry for its own `durationMs`. A non-looping bank stops on blackout at the end. Empty bank is **400**; unknown id is **404**; a missing Teensy ack is **504**.
+
+### POST `/api/banks/control`
+
+`{"action":"pause"|"resume"|"stop"|"next"|"prev"|"settings"}`. Pause freezes the entry timer; resume continues the same entry for its remaining time. Next/prev jump immediately and restart the full interval (next draws a new random entry in random mode; prev is in-order index−1). Stop ends playback on blackout. Optional live overrides `mode`, `loop`, and `intervalMs` are session-only and apply from the next entry boundary. Control with nothing playing (except stop) is **400**.
+
+### POST `/api/banks/solo`
+
+`{"entry":{"kind":"generated","ref":4,"name":"Fire"}}` plays one pattern immediately, solo, outside any bank — the quick-access Fire / VU Meter / Audio Rainbow / Audio Sparkle / Blackout tiles. It runs until a bank is loaded, stop is sent, or a direct display command takes over.
 
 ## POST `/api/live`
 

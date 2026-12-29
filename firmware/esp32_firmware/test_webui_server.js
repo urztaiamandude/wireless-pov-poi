@@ -94,6 +94,16 @@ function jsonResponse(res, code, obj) {
   res.end(JSON.stringify(obj));
 }
 
+
+// In-memory bank playlists for the mock API (mirrors /api/banks*).
+const mockBanks = [{
+  id: 'starter-bank-a', name: 'Starter Bank A', kind: 'standard',
+  intervalMs: 10000, mode: 'in-order', loop: true, version: 1,
+  entries: ['Nebula Spiral','Aurora Curtain','Checker Orbit','Fire Ring','Split Spin','Starfield','Waveform','Rainbow Strobe','Mandala','Ocean Swell','Sunset Bands','NEBULA Text','Roaring Fire']
+    .map((name, i) => ({ kind: 'image', ref: 5 + i, name, starter: name })),
+}];
+let mockPlayback = { active: false, paused: false, solo: false, bankId: '', bankName: '', index: 0, count: 0, entryDurationMs: 0, remainingMs: 0, mode: 'in-order', loop: true, intervalMs: 10000 };
+
 const routes = {
   'GET /api/battery': (req, res) => {
     jsonResponse(res, 200, {
@@ -232,6 +242,48 @@ const routes = {
     const d = parseJsonBody(body);
     if (d.framerate !== undefined) state.framerate = Math.min(120, Math.max(10, d.framerate));
     jsonResponse(res, 200, { status: 'ok' });
+  },
+  'GET /api/banks': (req, res) => jsonResponse(res, 200, { banks: mockBanks, playback: mockPlayback }),
+  'POST /api/banks/create': (req, res, body) => {
+    const d = parseJsonBody(body);
+    const bank = { id: 'bank-' + Date.now().toString(16), name: d.kind === 'show' ? 'New show bank' : 'New standard bank', kind: d.kind === 'show' ? 'show' : 'standard', intervalMs: 10000, mode: 'in-order', loop: true, version: 1, entries: [] };
+    mockBanks.push(bank);
+    jsonResponse(res, 200, { status: 'ok', bank });
+  },
+  'POST /api/banks/save': (req, res, body) => {
+    const d = parseJsonBody(body);
+    const i = mockBanks.findIndex((b) => b.id === (d.bank && d.bank.id));
+    if (i < 0) return jsonResponse(res, 404, { error: 'bank not found' });
+    mockBanks[i] = { ...d.bank, version: (mockBanks[i].version || 1) + 1 };
+    jsonResponse(res, 200, { status: 'ok', bank: mockBanks[i], playback: mockPlayback });
+  },
+  'POST /api/banks/delete': (req, res, body) => {
+    const d = parseJsonBody(body);
+    const i = mockBanks.findIndex((b) => b.id === d.id);
+    if (i >= 0) mockBanks.splice(i, 1);
+    jsonResponse(res, 200, { banks: mockBanks, playback: mockPlayback });
+  },
+  'POST /api/banks/play': (req, res, body) => {
+    const d = parseJsonBody(body);
+    const bank = mockBanks.find((b) => b.id === d.id);
+    if (!bank) return jsonResponse(res, 404, { error: 'bank not found' });
+    if (!bank.entries.length) return jsonResponse(res, 400, { error: 'bank is empty' });
+    mockPlayback = { active: true, paused: false, solo: false, bankId: bank.id, bankName: bank.name, index: 0, count: bank.entries.length, entryName: bank.entries[0].name, entryDurationMs: bank.intervalMs, remainingMs: bank.intervalMs, mode: bank.mode, loop: bank.loop, intervalMs: bank.intervalMs };
+    jsonResponse(res, 200, { banks: mockBanks, playback: mockPlayback });
+  },
+  'POST /api/banks/control': (req, res, body) => {
+    const d = parseJsonBody(body);
+    if (d.action === 'stop') mockPlayback.active = false;
+    if (d.action === 'pause') mockPlayback.paused = true;
+    if (d.action === 'resume') mockPlayback.paused = false;
+    if (d.mode) mockPlayback.mode = d.mode;
+    if (typeof d.loop === 'boolean') mockPlayback.loop = d.loop;
+    jsonResponse(res, 200, { banks: mockBanks, playback: mockPlayback });
+  },
+  'POST /api/banks/solo': (req, res, body) => {
+    const d = parseJsonBody(body);
+    mockPlayback = { ...mockPlayback, active: true, paused: false, solo: true, bankId: '', bankName: (d.entry && d.entry.name) || 'Quick access', index: 0, count: 1, entryName: d.entry && d.entry.name };
+    jsonResponse(res, 200, { banks: mockBanks, playback: mockPlayback });
   },
   'POST /api/pattern': (req, res) => jsonResponse(res, 200, { status: 'ok' }),
   'POST /api/image': (req, res) => jsonResponse(res, 200, { status: 'ok' }),

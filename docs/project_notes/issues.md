@@ -84,6 +84,8 @@ Current issue tracker aligned to the present repository structure.
 
 ---
 
+- 2026-12-28: Bank playlists — saved standard/show banks on the ESP32, UART 0x18 entry cues to the Teensy, quick-access Fire/music-reactive, Banks UI replacing the fixed Pattern Library grid. ADR-028.
+
 ## Known Issues
 
 - 🐛 mDNS hostname reliability can vary by client OS/network setup (fallback: direct IP)
