@@ -5,6 +5,9 @@
  * sequences) must match on every paired poi. A missing name is not a
  * delete. Only a newer tombstone deletes. Equal revisions with different
  * bytes are a conflict: the local file stays, and nothing is wiped.
+ * A tombstone is dropped only after both poi have durably applied that
+ * deletion. The manifest clock keeps a later re-create newer than any
+ * tombstone either side has issued.
  *
  * No Arduino types. Host tests include this header.
  */
@@ -24,7 +27,12 @@ static const uint8_t kStoreKindSequence = 4;
 static const uint8_t kStoreKindManifest = 5;
 
 static const uint8_t kStoreFlagDeleted = 1;
+// Set only after this poi has seen the peer's matching tombstone and saved
+// that observation. Clearing waits until both sides have this bit.
+static const uint8_t kStoreFlagPeerSeen = 2;
 static const uint8_t kStoreNameMax = 31;
+static const uint8_t kStoreManifestVersion1 = 1;
+static const uint8_t kStoreManifestVersion = 2;
 // Manifest count is one byte. 100 images, 100 patterns, banks, sequence,
 // and tombstones must fit without dropping a stored record.
 static const uint8_t kStoreRecordMax = 255;
@@ -69,6 +77,10 @@ inline bool storeRecordDeleted(const StoreRecord& rec) {
   return (rec.flags & kStoreFlagDeleted) != 0;
 }
 
+inline bool storeRecordPeerSeen(const StoreRecord& rec) {
+  return (rec.flags & kStoreFlagPeerSeen) != 0;
+}
+
 inline void storeRecordClear(StoreRecord* rec) {
   if (rec) memset(rec, 0, sizeof(*rec));
 }
@@ -99,17 +111,66 @@ inline uint32_t storeBumpRev(uint32_t rev) {
   return rev == 0xFFFFFFFFu ? rev : rev + 1u;
 }
 
+inline uint32_t storeMaxRecordRev(const StoreRecord* recs, uint8_t count) {
+  uint32_t maxRev = 0;
+  if (!recs) return 0;
+  for (uint8_t i = 0; i < count; i++) {
+    if (recs[i].rev > maxRev) maxRev = recs[i].rev;
+  }
+  return maxRev;
+}
+
+inline void storeAdvanceClock(uint32_t* clock, uint32_t seen) {
+  if (clock && seen > *clock) *clock = seen;
+}
+
+// Every local edit takes the next clock value so a re-create beats a
+// tombstone the peer has not dropped yet.
+inline uint32_t storeNextRev(uint32_t* clock, uint32_t seen) {
+  if (!clock) return 1;
+  storeAdvanceClock(clock, seen);
+  *clock = storeBumpRev(*clock);
+  if (*clock == 0) *clock = 1;
+  return *clock;
+}
+
+// Observe the peer's matching tombstone only when both files are gone.
+inline bool storeTombstoneMayObserve(bool localDeleted, bool localFilePresent,
+                                     bool peerKnown, bool peerHasRecord,
+                                     const StoreRecord& peer, uint32_t localRev) {
+  if (!localDeleted || localFilePresent || !peerKnown || !peerHasRecord) return false;
+  return storeRecordDeleted(peer) && peer.rev == localRev;
+}
+
+// Drop only after this poi saved peer-seen, the peer manifest is known,
+// neither card still has the file, and the peer either still holds the
+// same observed deletion or has already cleared it.
+inline bool storeTombstoneMayDrop(bool localDeleted, bool localFilePresent,
+                                  bool localPeerSeen, bool peerKnown,
+                                  bool peerHasRecord, const StoreRecord& peer,
+                                  uint32_t localRev) {
+  if (!localDeleted || localFilePresent || !localPeerSeen || !peerKnown) return false;
+  if (!peerHasRecord) return true;
+  if (!storeRecordDeleted(peer) || peer.rev != localRev) return false;
+  return storeRecordPeerSeen(peer);
+}
+
 inline uint16_t storeRecordPackedLen(const StoreRecord& rec) {
   const uint8_t n = (uint8_t)strlen(rec.name);
   return (uint16_t)(1u + 1u + 4u + 4u + 6u + 1u + n);
 }
 
 inline uint16_t storeManifestPack(uint8_t* out, uint16_t cap,
-                                  const StoreRecord* recs, uint8_t count) {
-  if (!out || !recs || count > kStoreRecordMax || cap < 2) return 0;
-  out[0] = 1;  // version
+                                  const StoreRecord* recs, uint8_t count,
+                                  uint32_t clock) {
+  if (!out || !recs || count > kStoreRecordMax || cap < 6) return 0;
+  out[0] = kStoreManifestVersion;
   out[1] = count;
-  uint16_t pos = 2;
+  out[2] = (uint8_t)clock;
+  out[3] = (uint8_t)(clock >> 8);
+  out[4] = (uint8_t)(clock >> 16);
+  out[5] = (uint8_t)(clock >> 24);
+  uint16_t pos = 6;
   for (uint8_t i = 0; i < count; i++) {
     const uint8_t n = (uint8_t)strlen(recs[i].name);
     const uint16_t need = storeRecordPackedLen(recs[i]);
@@ -134,11 +195,21 @@ inline uint16_t storeManifestPack(uint8_t* out, uint16_t cap,
 }
 
 inline bool storeManifestUnpack(const uint8_t* in, uint16_t len,
-                                StoreRecord* recs, uint8_t cap, uint8_t* countOut) {
-  if (!in || !recs || !countOut || len < 2 || in[0] != 1) return false;
+                                StoreRecord* recs, uint8_t cap, uint8_t* countOut,
+                                uint32_t* clockOut) {
+  if (!in || !recs || !countOut || len < 2) return false;
+  const uint8_t version = in[0];
+  if (version != kStoreManifestVersion1 && version != kStoreManifestVersion) return false;
+  if (version == kStoreManifestVersion && len < 6) return false;
   const uint8_t count = in[1];
   if (count > cap || count > kStoreRecordMax) return false;
+  uint32_t clock = 0;
   uint16_t pos = 2;
+  if (version == kStoreManifestVersion) {
+    clock = (uint32_t)in[2] | ((uint32_t)in[3] << 8) |
+            ((uint32_t)in[4] << 16) | ((uint32_t)in[5] << 24);
+    pos = 6;
+  }
   for (uint8_t i = 0; i < count; i++) {
     if ((uint16_t)(pos + 17) > len) return false;
     storeRecordClear(&recs[i]);
@@ -161,8 +232,11 @@ inline bool storeManifestUnpack(const uint8_t* in, uint16_t len,
       return false;
     }
   }
+  if (pos != len) return false;
+  storeAdvanceClock(&clock, storeMaxRecordRev(recs, count));
   *countOut = count;
-  return pos == len;
+  if (clockOut) *clockOut = clock;
+  return true;
 }
 
 inline int storeFind(const StoreRecord* recs, uint8_t count, uint8_t kind, const char* name) {

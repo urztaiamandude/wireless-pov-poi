@@ -75,12 +75,15 @@ void testManifestRoundTripAndLowerMacDrivesReconcile() {
   recs[1].rev = 2;
   strcpy(recs[1].name, "fire");
   uint8_t packed[256];
-  const uint16_t n = storeManifestPack(packed, sizeof(packed), recs, 2);
-  TEST_ASSERT_TRUE(n > 2);
+  const uint16_t n = storeManifestPack(packed, sizeof(packed), recs, 2, 5);
+  TEST_ASSERT_TRUE(n > 6);
+  TEST_ASSERT_EQUAL_UINT8(2, packed[0]);
   StoreRecord out[2];
   uint8_t count = 0;
-  TEST_ASSERT_TRUE(storeManifestUnpack(packed, n, out, 2, &count));
+  uint32_t clock = 0;
+  TEST_ASSERT_TRUE(storeManifestUnpack(packed, n, out, 2, &count, &clock));
   TEST_ASSERT_EQUAL_UINT8(2, count);
+  TEST_ASSERT_EQUAL_UINT32(5, clock);
   TEST_ASSERT_EQUAL_STRING("moon", out[0].name);
   TEST_ASSERT_TRUE(storeRecordDeleted(out[1]));
 
@@ -145,9 +148,179 @@ void testManifestHoldsCatalogAndTombstones() {
   recs[1].flags = kStoreFlagDeleted;
   strcpy(recs[1].name, "fire");
   uint8_t packed[128];
-  const uint16_t n = storeManifestPack(packed, sizeof(packed), recs, 2);
-  TEST_ASSERT_TRUE(n > 2);
+  const uint16_t n = storeManifestPack(packed, sizeof(packed), recs, 2, 2);
+  TEST_ASSERT_TRUE(n > 6);
   TEST_ASSERT_TRUE(n <= kStoreManifestMaxBytes);
+}
+
+void testVersion1ManifestStillLoads() {
+  StoreRecord rec;
+  storeRecordClear(&rec);
+  rec.kind = kStoreKindImage;
+  rec.rev = 7;
+  rec.crc = 3;
+  strcpy(rec.name, "moon");
+  uint8_t packed[64];
+  packed[0] = 1;
+  packed[1] = 1;
+  packed[2] = rec.kind;
+  packed[3] = rec.flags;
+  packed[4] = 7;
+  packed[5] = 0;
+  packed[6] = 0;
+  packed[7] = 0;
+  packed[8] = 3;
+  packed[9] = 0;
+  packed[10] = 0;
+  packed[11] = 0;
+  memset(packed + 12, 0, 6);
+  packed[18] = 4;
+  memcpy(packed + 19, "moon", 4);
+  StoreRecord out[1];
+  uint8_t count = 0;
+  uint32_t clock = 0;
+  TEST_ASSERT_TRUE(storeManifestUnpack(packed, 23, out, 1, &count, &clock));
+  TEST_ASSERT_EQUAL_UINT8(1, count);
+  TEST_ASSERT_EQUAL_UINT32(7, clock);
+  TEST_ASSERT_EQUAL_STRING("moon", out[0].name);
+}
+
+void testTombstoneClearsOnlyAfterBothApplied() {
+  StoreRecord peer;
+  storeRecordClear(&peer);
+  peer.kind = kStoreKindImage;
+  peer.flags = kStoreFlagDeleted;
+  peer.rev = 4;
+  strcpy(peer.name, "moon");
+
+  TEST_ASSERT_FALSE(storeTombstoneMayObserve(true, false, false, true, peer, 4));
+  TEST_ASSERT_FALSE(storeTombstoneMayDrop(true, false, true, false, true, peer, 4));
+  TEST_ASSERT_FALSE(storeTombstoneMayObserve(true, true, true, true, peer, 4));
+  TEST_ASSERT_FALSE(storeTombstoneMayDrop(true, true, true, true, true, peer, 4));
+  TEST_ASSERT_FALSE(storeTombstoneMayObserve(true, false, true, false, peer, 4));
+  TEST_ASSERT_FALSE(storeTombstoneMayDrop(true, false, false, true, true, peer, 4));
+
+  TEST_ASSERT_TRUE(storeTombstoneMayObserve(true, false, true, true, peer, 4));
+  TEST_ASSERT_FALSE(storeTombstoneMayDrop(true, false, true, true, true, peer, 4));
+  peer.flags = (uint8_t)(kStoreFlagDeleted | kStoreFlagPeerSeen);
+  TEST_ASSERT_TRUE(storeTombstoneMayDrop(true, false, true, true, true, peer, 4));
+  TEST_ASSERT_TRUE(storeTombstoneMayDrop(true, false, true, true, false, peer, 4));
+
+  peer.flags = 0;
+  peer.crc = 9;
+  TEST_ASSERT_FALSE(storeTombstoneMayDrop(true, false, true, true, true, peer, 4));
+}
+
+void testClearedTombstoneDoesNotResurrectAndRecreateWins() {
+  StoreRecord gone;
+  StoreRecord live;
+  storeRecordClear(&gone);
+  storeRecordClear(&live);
+  gone.kind = live.kind = kStoreKindImage;
+  strcpy(gone.name, "moon");
+  strcpy(live.name, "moon");
+  gone.flags = kStoreFlagDeleted;
+  gone.rev = 4;
+  live.rev = 1;
+  live.crc = 8;
+  // One side cleared, the other still holds the tombstone. Absence is not a file.
+  TEST_ASSERT_EQUAL_INT(kStoreNone, storeDecide(false, gone, true, gone));
+  TEST_ASSERT_EQUAL_INT(kStoreNone, storeDecide(true, gone, false, gone));
+
+  uint32_t clock = 4;
+  live.rev = storeNextRev(&clock, 0);
+  TEST_ASSERT_TRUE(live.rev > gone.rev);
+  TEST_ASSERT_EQUAL_INT(kStoreTakeRemote, storeDecide(true, gone, true, live));
+  TEST_ASSERT_EQUAL_INT(kStorePushLocal, storeDecide(true, live, true, gone));
+}
+
+static void simApplyClear(StoreRecord* local, uint8_t* localCount, uint32_t* localClock,
+                          const StoreRecord* peer, uint8_t peerCount, uint32_t peerClock,
+                          bool localFile, bool peerKnown) {
+  storeAdvanceClock(localClock, peerClock);
+  for (uint8_t i = 0; i < peerCount; i++) storeAdvanceClock(localClock, peer[i].rev);
+  for (uint8_t i = 0; i < *localCount; i++) {
+    if (!storeRecordDeleted(local[i]) || storeRecordPeerSeen(local[i])) continue;
+    const int p = storeFind(peer, peerCount, local[i].kind, local[i].name);
+    StoreRecord remote;
+    storeRecordClear(&remote);
+    if (p >= 0) remote = peer[p];
+    if (storeTombstoneMayObserve(true, localFile, peerKnown, p >= 0, remote, local[i].rev)) {
+      local[i].flags = (uint8_t)(local[i].flags | kStoreFlagPeerSeen);
+    }
+  }
+  uint8_t write = 0;
+  for (uint8_t i = 0; i < *localCount; i++) {
+    bool drop = false;
+    if (storeRecordDeleted(local[i])) {
+      const int p = storeFind(peer, peerCount, local[i].kind, local[i].name);
+      StoreRecord remote;
+      storeRecordClear(&remote);
+      if (p >= 0) remote = peer[p];
+      drop = storeTombstoneMayDrop(true, localFile, storeRecordPeerSeen(local[i]), peerKnown,
+                                   p >= 0, remote, local[i].rev);
+    }
+    if (!drop) local[write++] = local[i];
+  }
+  *localCount = write;
+}
+
+void testRepeatedUploadDeleteBeyondTableLimit() {
+  StoreRecord a[4];
+  StoreRecord b[4];
+  uint8_t aCount = 0;
+  uint8_t bCount = 0;
+  uint32_t aClock = 0;
+  uint32_t bClock = 0;
+  bool aFile = false;
+  bool bFile = false;
+
+  for (int cycle = 0; cycle < 300; cycle++) {
+    storeRecordClear(&a[0]);
+    a[0].kind = kStoreKindImage;
+    strcpy(a[0].name, "moon");
+    a[0].rev = storeNextRev(&aClock, 0);
+    a[0].crc = (uint32_t)(cycle + 1);
+    aCount = 1;
+    aFile = true;
+    b[0] = a[0];
+    bCount = 1;
+    bFile = true;
+    storeAdvanceClock(&bClock, a[0].rev);
+
+    a[0].flags = kStoreFlagDeleted;
+    a[0].crc = 0;
+    a[0].rev = storeNextRev(&aClock, a[0].rev);
+    aFile = false;
+    b[0] = a[0];
+    bFile = false;
+    storeAdvanceClock(&bClock, a[0].rev);
+
+    // Peer offline: keep the tombstone.
+    simApplyClear(a, &aCount, &aClock, b, bCount, bClock, aFile, false);
+    TEST_ASSERT_EQUAL_UINT8(1, aCount);
+    TEST_ASSERT_TRUE(storeRecordDeleted(a[0]));
+
+    simApplyClear(a, &aCount, &aClock, b, bCount, bClock, aFile, true);
+    simApplyClear(b, &bCount, &bClock, a, aCount, aClock, bFile, true);
+    TEST_ASSERT_TRUE(storeRecordPeerSeen(a[0]));
+    TEST_ASSERT_TRUE(storeRecordPeerSeen(b[0]));
+    simApplyClear(a, &aCount, &aClock, b, bCount, bClock, aFile, true);
+    simApplyClear(b, &bCount, &bClock, a, aCount, aClock, bFile, true);
+    TEST_ASSERT_EQUAL_UINT8(0, aCount);
+    TEST_ASSERT_EQUAL_UINT8(0, bCount);
+    TEST_ASSERT_FALSE(aFile);
+    TEST_ASSERT_FALSE(bFile);
+  }
+
+  // A re-create after the clears still beats any leftover clock.
+  storeRecordClear(&a[0]);
+  a[0].kind = kStoreKindImage;
+  strcpy(a[0].name, "moon");
+  a[0].rev = storeNextRev(&aClock, 0);
+  a[0].crc = 77;
+  TEST_ASSERT_TRUE(a[0].rev > 300);
+  TEST_ASSERT_EQUAL_INT(kStorePushLocal, storeDecide(true, a[0], false, a[0]));
 }
 
 void testShowCopyTimeoutIsNotStorageFailure() {
@@ -187,5 +360,9 @@ int main() {
   RUN_TEST(testShowCopyTimeoutIsNotStorageFailure);
   RUN_TEST(testBankSyncWriteStaysReloadable);
   RUN_TEST(testPatternNameMustFitPairedStorage);
+  RUN_TEST(testVersion1ManifestStillLoads);
+  RUN_TEST(testTombstoneClearsOnlyAfterBothApplied);
+  RUN_TEST(testClearedTombstoneDoesNotResurrectAndRecreateWins);
+  RUN_TEST(testRepeatedUploadDeleteBeyondTableLimit);
   return UNITY_END();
 }

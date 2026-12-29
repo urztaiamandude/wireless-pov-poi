@@ -20,6 +20,8 @@ A follower stores and displays a mirrored image by stem, not by slot. Renaming a
 
 A peer that is offline during a change is reconciled when it reconnects. A missing file is not a delete. Only a newer tombstone deletes. Equal revisions with different bytes are a conflict: keep the local file and report it. A blank card is filled from the peer and is never used to wipe the other card. Report a failed or offline copy to the UI. Do not claim both cards match.
 
+Drop a tombstone only after both poi have durably applied that deletion and both files are gone. If the peer is offline, the transfer failed, or a save failed, keep the tombstone. Clearing must not let the deleted file return, including when one poi clears before the other. A later file with the same name gets a revision from the saved manifest clock, so it stays newer than any tombstone still on either card.
+
 ESP-NOW storage transfers stay authenticated. A received change is not sent back. Battery limits, LED config, gyro calibration, and pairing keys stay local to each poi. Change this only if the owner asks.
 
 ## Source of truth

@@ -7,6 +7,9 @@
  * the local file and report a conflict. A blank card is filled from the
  * peer; it is never used to wipe the other card. The lower MAC drives
  * reconnect reconcile. A change received from a peer is not sent back.
+ * A tombstone is dropped only after both poi have saved that deletion and
+ * both files are gone. The manifest clock makes a later re-create newer
+ * than any tombstone still on either card.
  */
 
 #ifndef STORAGE_RUNTIME_H
@@ -44,6 +47,8 @@ enum StorageSyncState {
 
 static StoreRecord* g_storeRecs = nullptr;
 static uint8_t g_storeCount = 0;
+static uint32_t g_storeClock = 0;
+static uint32_t g_peerClock = 0;
 static uint8_t* g_storeFileBuf = nullptr;
 static StorageSyncState g_storageState = kStorageSolo;
 static bool g_storageApplying = false;
@@ -63,6 +68,9 @@ static char g_waitName[32];
 static unsigned long g_waitSince = 0;
 static bool g_awaitRemoteFile = false;
 static StoreRecord g_awaitRemote;
+static bool g_clearAwaitManifest = false;
+static unsigned long g_clearWaitSince = 0;
+static bool g_clearNeedFreshManifest = false;
 
 struct StoreOpMsg {
   uint8_t len;
@@ -210,7 +218,8 @@ inline bool storageRenameImage(const char* from, const char* to) {
 
 inline bool storageSaveManifest() {
   if (!storageEnsureBufs()) return false;
-  const uint16_t n = storeManifestPack(g_storeFileBuf, kStoreManifestMaxBytes, g_storeRecs, g_storeCount);
+  const uint16_t n = storeManifestPack(g_storeFileBuf, kStoreManifestMaxBytes, g_storeRecs,
+                                       g_storeCount, g_storeClock);
   if (n == 0) return false;
   return storageWriteFile(kStoreKindManifest, "manifest", g_storeFileBuf, n);
 }
@@ -221,14 +230,17 @@ inline bool storageLoadManifest() {
   const bool readOk = storageReadFile(kStoreKindManifest, "manifest", g_storeFileBuf,
                                       kStoreManifestMaxBytes, &len);
   uint8_t count = 0;
+  uint32_t clock = 0;
   const bool unpackOk = readOk && len > 0 &&
-      storeManifestUnpack(g_storeFileBuf, (uint16_t)len, g_storeRecs, kStoreRecordMax, &count);
+      storeManifestUnpack(g_storeFileBuf, (uint16_t)len, g_storeRecs, kStoreRecordMax, &count,
+                          &clock);
   const StoreManifestLoad result = storeManifestLoadResult(readOk, len, unpackOk);
   if (result == kStoreManifestKeep) {
     g_storageState = kStorageFailed;
     return false;
   }
   g_storeCount = (result == kStoreManifestEmpty) ? 0 : count;
+  g_storeClock = (result == kStoreManifestEmpty) ? 0 : clock;
   g_storageLoaded = true;
   return true;
 }
@@ -285,21 +297,21 @@ inline bool storageListNames(uint8_t cmd, uint8_t marker, const uint8_t* payload
       StoreRecord rec;
       storeRecordClear(&rec);
       rec.kind = kind;
-      rec.rev = 1;
+      rec.rev = storeNextRev(&g_storeClock, 0);
       rec.crc = crc;
       strncpy(rec.name, name, kStoreNameMax);
       storageFillOrigin(&rec);
       if (!storageUpsert(rec)) return false;
     } else if (!storeRecordDeleted(g_storeRecs[idx]) && g_storeRecs[idx].crc != crc) {
       g_storeRecs[idx].crc = crc;
-      g_storeRecs[idx].rev = storeBumpRev(g_storeRecs[idx].rev);
+      g_storeRecs[idx].rev = storeNextRev(&g_storeClock, g_storeRecs[idx].rev);
       storageFillOrigin(&g_storeRecs[idx]);
     } else if (storeRecordDeleted(g_storeRecs[idx])) {
       // A file that reappeared without a newer write stays deleted only if
       // the tombstone is newer than this scan. A USB copy is a new file.
       g_storeRecs[idx].flags = 0;
       g_storeRecs[idx].crc = crc;
-      g_storeRecs[idx].rev = storeBumpRev(g_storeRecs[idx].rev);
+      g_storeRecs[idx].rev = storeNextRev(&g_storeClock, g_storeRecs[idx].rev);
       storageFillOrigin(&g_storeRecs[idx]);
     }
     seen++;
@@ -331,7 +343,7 @@ inline bool storageScanCard() {
       StoreRecord rec;
       storeRecordClear(&rec);
       rec.kind = singles[i];
-      rec.rev = 1;
+      rec.rev = storeNextRev(&g_storeClock, 0);
       rec.crc = crc;
       strncpy(rec.name, names[i], kStoreNameMax);
       storageFillOrigin(&rec);
@@ -341,7 +353,7 @@ inline bool storageScanCard() {
       }
     } else if (!storeRecordDeleted(g_storeRecs[idx]) && g_storeRecs[idx].crc != crc) {
       g_storeRecs[idx].crc = crc;
-      g_storeRecs[idx].rev = storeBumpRev(g_storeRecs[idx].rev);
+      g_storeRecs[idx].rev = storeNextRev(&g_storeClock, g_storeRecs[idx].rev);
     }
   }
   if (!storeScanMayCommit(imagesOk, patternsOk, statsOk) || !storageSaveManifest()) {
@@ -412,8 +424,7 @@ inline void storageAfterLocalChange(uint8_t kind, const char* name, bool deleted
   rec.kind = kind;
   strncpy(rec.name, name, kStoreNameMax);
   rec.name[kStoreNameMax] = '\0';
-  rec.rev = storeBumpRev(rec.rev == 0 ? 0 : rec.rev);
-  if (rec.rev == 0) rec.rev = 1;
+  rec.rev = storeNextRev(&g_storeClock, rec.rev);
   storageFillOrigin(&rec);
   if (deleted) {
     rec.flags = kStoreFlagDeleted;
@@ -432,6 +443,7 @@ inline void storageAfterLocalChange(uint8_t kind, const char* name, bool deleted
     g_storageState = kStorageFailed;
     return;
   }
+  if (deleted) g_clearNeedFreshManifest = true;
   if (g_storageApplying) return;
 
   uint8_t mac[6];
@@ -461,9 +473,21 @@ inline bool storageApplyRemoteFile(uint8_t kind, const char* name, const uint8_t
   if (!storageEnsureBufs()) return false;
   if (kind == kStoreKindManifest) {
     uint8_t count = 0;
-    if (!storeManifestUnpack(bytes, (uint16_t)len, g_peerRecs, kStoreRecordMax, &count)) return true;
+    uint32_t clock = 0;
+    if (!storeManifestUnpack(bytes, (uint16_t)len, g_peerRecs, kStoreRecordMax, &count, &clock)) {
+      return true;
+    }
     g_peerCount = count;
+    g_peerClock = clock;
     g_peerManifestReady = true;
+    g_clearAwaitManifest = false;
+    const uint32_t before = g_storeClock;
+    storeAdvanceClock(&g_storeClock, clock);
+    for (uint8_t i = 0; i < count; i++) storeAdvanceClock(&g_storeClock, g_peerRecs[i].rev);
+    if (g_storageLoaded && g_storeClock != before && !storageSaveManifest()) {
+      g_storageState = kStorageFailed;
+      return false;
+    }
     return true;
   }
   g_storageApplying = true;
@@ -482,6 +506,7 @@ inline bool storageApplyRemoteFile(uint8_t kind, const char* name, const uint8_t
     if (peer >= 0) {
       uint16_t size = 0;
       uint32_t crc = 0;
+      storeAdvanceClock(&g_storeClock, g_peerRecs[peer].rev);
       if (!storageStat(kind, name, &size, &crc) || crc != g_peerRecs[peer].crc ||
           !storageUpsert(g_peerRecs[peer]) || !storageSaveManifest()) {
         g_storageState = kStorageFailed;
@@ -492,6 +517,7 @@ inline bool storageApplyRemoteFile(uint8_t kind, const char* name, const uint8_t
   if (g_awaitRemoteFile && kind == g_awaitRemote.kind && strcmp(name, g_awaitRemote.name) == 0) {
     uint16_t size = 0;
     uint32_t crc = 0;
+    storeAdvanceClock(&g_storeClock, g_awaitRemote.rev);
     if (!storageStat(kind, name, &size, &crc) || crc != g_awaitRemote.crc ||
         !storageUpsert(g_awaitRemote) || !storageSaveManifest()) {
       g_storageState = kStorageFailed;
@@ -524,6 +550,7 @@ inline void storageApplyAnnounce(const uint8_t* payload, uint8_t len) {
     g_storageState = kStorageFailed;
     return;
   }
+  storeAdvanceClock(&g_storeClock, remote.rev);
   const int idx = storageFindLocal(kind, name);
   const bool localHas = idx >= 0;
   StoreRecord local;
@@ -570,6 +597,10 @@ inline void storageApplyAnnounce(const uint8_t* payload, uint8_t len) {
       return;
     }
   }
+  if (storeRecordDeleted(remote) && localHas && storeRecordDeleted(local) &&
+      local.rev == remote.rev && storeRecordPeerSeen(local)) {
+    remote.flags = (uint8_t)(remote.flags | kStoreFlagPeerSeen);
+  }
   if (!storageUpsert(remote) || !storageSaveManifest()) {
     g_storageState = kStorageFailed;
     return;
@@ -578,6 +609,7 @@ inline void storageApplyAnnounce(const uint8_t* payload, uint8_t len) {
     g_storageState = kStorageFailed;
     return;
   }
+  if (storeRecordDeleted(remote)) g_clearNeedFreshManifest = true;
   if (g_storageState != kStorageConflict) g_storageState = kStorageSynced;
 }
 
@@ -608,7 +640,8 @@ inline void storageHandleQueuedOp(const uint8_t* payload, uint8_t len) {
       return;
     }
     if (g_storageNeedScan && !storageScanCard()) return;
-    const uint16_t n = storeManifestPack(g_storeFileBuf, kStoreManifestMaxBytes, g_storeRecs, g_storeCount);
+    const uint16_t n = storeManifestPack(g_storeFileBuf, kStoreManifestMaxBytes, g_storeRecs,
+                                         g_storeCount, g_storeClock);
     if (n > 0) espNowSync.publishFile(kStoreKindManifest, "manifest", g_storeFileBuf, n);
     return;
   }
@@ -674,7 +707,9 @@ inline void storageReconcileStep() {
     return;
   }
   if (!storeDrivesReconcile(localMac, peerMac)) {
+    // The follower still needs the peer manifest so it can clear tombstones.
     g_storageReconcile = false;
+    g_clearNeedFreshManifest = true;
     return;
   }
   if (!espNowSync.contentIdle()) return;
@@ -760,6 +795,11 @@ inline void storageReconcileStep() {
         if (ok && size > 0) ok = storageDeleteFile(kind, name);
         if (ok && kind == kStoreKindBanks && !storageBanksReload()) ok = false;
         g_storageApplying = false;
+        storeAdvanceClock(&g_storeClock, remote.rev);
+        if (localHas && storeRecordDeleted(local) && local.rev == remote.rev &&
+            storeRecordPeerSeen(local)) {
+          remote.flags = (uint8_t)(remote.flags | kStoreFlagPeerSeen);
+        }
         if (!ok || !storageUpsert(remote) || !storageSaveManifest()) {
           g_storageState = kStorageFailed;
           g_storageReconcile = false;
@@ -777,10 +817,137 @@ inline void storageReconcileStep() {
     return;
   }
   g_storageReconcile = false;
-  g_peerManifestReady = false;
+  g_clearNeedFreshManifest = true;
   if (g_storageState != kStorageConflict && g_storageState != kStorageFailed) {
     g_storageState = kStorageSynced;
   }
+}
+
+inline bool storageHasTombstone() {
+  for (uint8_t i = 0; i < g_storeCount; i++) {
+    if (storeRecordDeleted(g_storeRecs[i])) return true;
+  }
+  return false;
+}
+
+inline bool storageLocalFilePresent(uint8_t kind, const char* name, bool* presentOut) {
+  uint16_t size = 0;
+  uint32_t crc = 0;
+  if (!storageStat(kind, name, &size, &crc)) return false;
+  if (presentOut) *presentOut = size > 0;
+  return true;
+}
+
+// Drop a tombstone only after both poi have saved the deletion and both
+// files are gone. A failed save leaves the previous table in place.
+inline void storageClearAppliedTombstones() {
+  if (!g_storageLoaded || !g_peerManifestReady) return;
+  if (g_storageState == kStorageFailed || g_storageState == kStorageConflict) return;
+
+  bool observed = false;
+  for (uint8_t i = 0; i < g_storeCount; i++) {
+    StoreRecord& local = g_storeRecs[i];
+    if (!storeRecordDeleted(local) || storeRecordPeerSeen(local)) continue;
+    bool present = true;
+    if (!storageLocalFilePresent(local.kind, local.name, &present)) {
+      g_storageLoaded = false;
+      storageLoadManifest();
+      g_storageState = kStorageFailed;
+      return;
+    }
+    const int peerIdx = storeFind(g_peerRecs, g_peerCount, local.kind, local.name);
+    StoreRecord peer;
+    storeRecordClear(&peer);
+    if (peerIdx >= 0) peer = g_peerRecs[peerIdx];
+    if (!storeTombstoneMayObserve(true, present, true, peerIdx >= 0, peer, local.rev)) {
+      // Peer has no record yet. Send the tombstone once, then wait for a
+      // fresh manifest. Do not treat that absence as a finished clear.
+      if (peerIdx < 0) {
+        storageSendAnnounce(local);
+        g_clearNeedFreshManifest = true;
+      }
+      continue;
+    }
+    local.flags = (uint8_t)(local.flags | kStoreFlagPeerSeen);
+    observed = true;
+  }
+  if (observed) {
+    if (!storageSaveManifest()) {
+      g_storageLoaded = false;
+      storageLoadManifest();
+      g_storageState = kStorageFailed;
+      return;
+    }
+    g_peerManifestReady = false;
+    g_clearNeedFreshManifest = true;
+    return;
+  }
+  if (g_clearNeedFreshManifest) return;
+
+  uint8_t write = 0;
+  bool dropped = false;
+  for (uint8_t i = 0; i < g_storeCount; i++) {
+    const StoreRecord local = g_storeRecs[i];
+    bool drop = false;
+    if (storeRecordDeleted(local)) {
+      bool present = true;
+      if (!storageLocalFilePresent(local.kind, local.name, &present)) {
+        g_storageLoaded = false;
+        storageLoadManifest();
+        g_storageState = kStorageFailed;
+        return;
+      }
+      const int peerIdx = storeFind(g_peerRecs, g_peerCount, local.kind, local.name);
+      StoreRecord peer;
+      storeRecordClear(&peer);
+      if (peerIdx >= 0) peer = g_peerRecs[peerIdx];
+      drop = storeTombstoneMayDrop(true, present, storeRecordPeerSeen(local), true,
+                                   peerIdx >= 0, peer, local.rev);
+    }
+    if (drop) {
+      dropped = true;
+      continue;
+    }
+    g_storeRecs[write++] = local;
+  }
+  if (!dropped) return;
+  g_storeCount = write;
+  if (!storageSaveManifest()) {
+    g_storageLoaded = false;
+    storageLoadManifest();
+    g_storageState = kStorageFailed;
+  }
+}
+
+inline void storageClearStep() {
+  uint8_t mac[6];
+  if (!espNowSync.pairedPeerMac(mac, true)) {
+    g_clearAwaitManifest = false;
+    return;
+  }
+  if (!g_storageLoaded && !storageLoadManifest()) return;
+  if (g_storageNeedScan && !storageScanCard()) return;
+  if (!storageHasTombstone()) {
+    g_clearNeedFreshManifest = false;
+    g_clearAwaitManifest = false;
+    return;
+  }
+  if (g_storageReconcile || g_waitingObject || g_awaitRemoteFile || !espNowSync.contentIdle()) {
+    return;
+  }
+  if (!g_peerManifestReady || g_clearNeedFreshManifest) {
+    if (g_clearAwaitManifest && millis() - g_clearWaitSince < 20000) return;
+    g_peerManifestReady = false;
+    g_clearNeedFreshManifest = false;
+    if (!storageRequest(kStoreOpRequestManifest, 0, nullptr)) {
+      g_storageState = kStorageFailed;
+      return;
+    }
+    g_clearAwaitManifest = true;
+    g_clearWaitSince = millis();
+    return;
+  }
+  storageClearAppliedTombstones();
 }
 
 inline void storageLoop() {
@@ -826,6 +993,7 @@ inline void storageLoop() {
   if (!espNowSync.pairedPeerMac(mac, false)) g_storageState = kStorageSolo;
   wasOnline = online;
   storageReconcileStep();
+  storageClearStep();
 }
 
 inline bool storageRenameLocal(const char* from, const char* to) {

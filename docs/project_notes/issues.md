@@ -91,6 +91,7 @@ Current issue tracker aligned to the present repository structure.
 - 2026-12-29: FIX-028 — a rejected bank-file write-begin no longer leaves a length that can overflow the 24000-byte write buffer.
 - 2026-12-29: FIX-029 — paired poi copy user SD storage by stem, reconcile after a peer returns, and duration fields commit only a finished valid value. ADR-030. BUG-029.
 - 2026-12-29: FIX-030 — paired storage keeps the previous file and manifest across a failed read or write, and does not report synced until the file is present. BUG-030.
+- 2026-12-29: Paired storage drops a deletion tombstone only after both poi have applied it, and a later file of the same name uses the manifest clock. ADR-030.
 
 ## Known Issues
 
