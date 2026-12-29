@@ -3112,22 +3112,24 @@ void handleBankFileCommand(const uint8_t* payload, uint16_t dataLen) {
     return;
   }
   if (op == kBankFileOpWriteBegin && dataLen >= 3) {
-    g_bankWriteLen = (uint16_t)(((uint16_t)payload[1] << 8) | payload[2]);
+    const uint16_t len = (uint16_t)(((uint16_t)payload[1] << 8) | payload[2]);
     g_bankWriteGot = 0;
-    if (g_bankWriteLen == 0 || g_bankWriteLen > kBankFileMaxBytes) {
+    if (!bankFileWriteLenValid(len)) {
+      g_bankWriteLen = 0;
       ESP32_SERIAL.write(0xFF);
       ESP32_SERIAL.write(0xAB);
       ESP32_SERIAL.write(0x19);
       ESP32_SERIAL.write(0xFE);
       return;
     }
+    g_bankWriteLen = len;
     sendAck(0x19);
     return;
   }
   if (op == kBankFileOpWriteChunk && dataLen >= 3) {
     const uint16_t offset = (uint16_t)(((uint16_t)payload[1] << 8) | payload[2]);
     const uint8_t n = (uint8_t)(dataLen - 3);
-    if ((uint32_t)offset + n > g_bankWriteLen) {
+    if (!bankFileChunkFits(offset, n, g_bankWriteLen)) {
       ESP32_SERIAL.write(0xFF);
       ESP32_SERIAL.write(0xAB);
       ESP32_SERIAL.write(0x19);

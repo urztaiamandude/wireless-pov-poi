@@ -4,6 +4,18 @@ Entries are reverse-chronological. Search this file before debugging any recurri
 
 ---
 
+### 2026-12-29 — BUG-028: Rejected bank-file begin left an oversized write length
+
+**Issue**: UART `0x19` write-begin stored the requested length, then rejected values above 24000. A later chunk could `memcpy` past the 24000-byte bank write buffer.
+
+**Root Cause**: The size check ran after `g_bankWriteLen` was assigned, and write-chunk trusted that stored length.
+
+**Solution**: Reject the length before storing it, clear the write length on reject, and require every chunk to fit both the accepted length and `kBankFileMaxBytes`.
+
+**Prevention**: Bound a buffer write from the buffer size, not from a length that a rejected command left behind.
+
+---
+
 ### 2026-12-29 — BUG-027: Bank save, default-show catalog, and silent upload
 
 **Issue**: A failed bank save or delete left the ESP32 RAM copy changed. After a catalog refresh the default show could pick the picture already on the strip. Standard banks honored a per-entry `durationMs`. UART `0x02` stopped the default show before the frame was accepted, and a `show=0` upload replaced the picture on the strip.

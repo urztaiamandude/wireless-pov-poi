@@ -2,6 +2,7 @@
 #include <string.h>
 
 #include "BankPlaylist.h"
+#include "BankFile.h"
 #include "DefaultShow.h"
 #include "ColorFade.h"
 #include "ImageStoreLogic.h"
@@ -126,6 +127,18 @@ void testDefaultShowFindsCurrentAfterCatalogShift() {
   TEST_ASSERT_TRUE(defaultShowNextIndex(-1, count, 3) >= 0);
 }
 
+void testBankFileWriteBounds() {
+  TEST_ASSERT_FALSE(bankFileWriteLenValid(0));
+  TEST_ASSERT_TRUE(bankFileWriteLenValid(1));
+  TEST_ASSERT_TRUE(bankFileWriteLenValid(kBankFileMaxBytes));
+  TEST_ASSERT_FALSE(bankFileWriteLenValid((uint16_t)(kBankFileMaxBytes + 1)));
+  TEST_ASSERT_FALSE(bankFileWriteLenValid(65535));
+  TEST_ASSERT_TRUE(bankFileChunkFits(0, 200, 400));
+  TEST_ASSERT_FALSE(bankFileChunkFits(23900, 200, 65535));
+  TEST_ASSERT_FALSE(bankFileChunkFits(23900, 200, kBankFileMaxBytes));
+  TEST_ASSERT_TRUE(bankFileChunkFits(23800, 200, kBankFileMaxBytes));
+}
+
 void testCatalogInsertKeepsSortedUniqueIds() {
   char catalog[4][kImageIdMaxLen + 1];
   uint8_t count = 0;
@@ -152,6 +165,7 @@ int main(int, char**) {
   RUN_TEST(testDefaultShowRandomAndHold);
   RUN_TEST(testColorFadeMovesTowardTarget);
   RUN_TEST(testDefaultShowFindsCurrentAfterCatalogShift);
+  RUN_TEST(testBankFileWriteBounds);
   RUN_TEST(testCatalogInsertKeepsSortedUniqueIds);
   return UNITY_END();
 }

@@ -44,4 +44,14 @@ inline uint8_t bankFileReadMax(const uint8_t* payload) {
   return maxLen;
 }
 
+inline bool bankFileWriteLenValid(uint16_t len) {
+  return len > 0 && len <= kBankFileMaxBytes;
+}
+
+inline bool bankFileChunkFits(uint16_t offset, uint8_t n, uint16_t writeLen) {
+  if (!bankFileWriteLenValid(writeLen)) return false;
+  const uint32_t end = (uint32_t)offset + (uint32_t)n;
+  return end <= writeLen && end <= kBankFileMaxBytes;
+}
+
 #endif

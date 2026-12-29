@@ -56,7 +56,7 @@ RGB is row-major. Row 0 is the bottom of the picture and is copied to LED 0. The
 | `0x16` | Set spin settings | 7 bytes: sync enabled (0 or 1), auto pitch (0 or 1), radius cm, column pitch uint16 centidegrees big-endian, minimum rate in deg/s uint16 big-endian. Ack `0xAA` on success, `0xFF 0xAB 0x16 0xFE` on reject |
 | `0x17` | Bring-up self-test | One token byte. The token may be `0xFE`, so the frame is sized by `LEN`, same as `0x16`. No `0xAA` ack. The Teensy answers with `0xB4` reports while the run is going and one more when it finishes. |
 | `0x18` | Bank playlist entry / transport | Entry: `[0][kind][index][count][durationMs BE32][ref][idLen][id...]`. Kind `0` blackout, `1` SD image (id is the file stem), `2` generated pattern type (ref 0–19). Pause `1`, resume `2`, stop `3` are one-byte payloads. Preload is `[4][idLen][id...]`. Stop resumes the Teensy default show. Invalid payloads are rejected `0xFF 0xAB 0x18 0xFE`. |
-| `0x19` | Bank file on SD | Read `[0][offset BE16][max]` replies `0xFF 0xC5 LEN` then total, offset, chunk. Write begin/chunk/commit and install-starters (`4`) ack `0xAA`. |
+| `0x19` | Bank file on SD | Read `[0][offset BE16][max]` replies `0xFF 0xC5 LEN` then total, offset, chunk. Write begin `[1][len BE16]` accepts 1–24000 bytes only; a rejected begin clears the write length. Chunks must fit that length and the 24000-byte buffer. Write begin/chunk/commit and install-starters (`4`) ack `0xAA`. |
 | `0x20` | Save image to SD | filename length, filename, image slot |
 | `0x21` | List SD images | none |
 | `0x22` | Delete SD image | filename |
