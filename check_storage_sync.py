@@ -10,7 +10,7 @@ SKETCH = ROOT / "firmware" / "esp32_firmware" / "esp32_firmware.ino"
 # Each mutating route and a hook that must appear in the sketch.
 REQUIRED = {
     'server.on("/api/image"': "storageAfterLocalChange(kStoreKindImage",
-    'server.on("/api/sd/delete"': "storageAfterLocalChange(kStoreKindImage",
+    'server.on("/api/sd/delete"': "storageDeleteLocal(kStoreKindImage",
     'server.on("/api/sd/rename"': "storageRenameLocal",
     'server.on("/api/sd/pattern/save"': "storageAfterLocalChange(kStoreKindPattern",
     'server.on("/api/sequence"': "storageAfterLocalChange(kStoreKindSequence",

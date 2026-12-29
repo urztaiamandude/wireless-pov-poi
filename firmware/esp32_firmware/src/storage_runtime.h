@@ -203,7 +203,10 @@ inline bool storageDeleteFile(uint8_t kind, const char* name) {
   req[1] = kind;
   req[2] = n;
   memcpy(req + 3, name, n);
-  return g_teensyUart.commandAck(0x25, req, (uint8_t)(3 + n), 1500) == kTeensyAckOk;
+  if (g_teensyUart.commandAck(0x25, req, (uint8_t)(3 + n), 1500) != kTeensyAckOk) return false;
+  uint16_t size = 0;
+  uint32_t crc = 0;
+  return storageStat(kind, name, &size, &crc) && size == 0;
 }
 
 inline bool storageRenameImage(const char* from, const char* to) {
@@ -218,12 +221,18 @@ inline bool storageRenameImage(const char* from, const char* to) {
   return g_teensyUart.commandAck(0x25, req, (uint8_t)(3 + a + b), 1500) == kTeensyAckOk;
 }
 
+inline bool storageLoadManifest();
+
 inline bool storageSaveManifest() {
   if (!storageEnsureBufs()) return false;
   const uint16_t n = storeManifestPack(g_storeFileBuf, kStoreManifestMaxBytes, g_storeRecs,
                                        g_storeCount, g_storeClock);
   if (n == 0) return false;
-  return storageWriteFile(kStoreKindManifest, "manifest", g_storeFileBuf, n);
+  if (storageWriteFile(kStoreKindManifest, "manifest", g_storeFileBuf, n)) return true;
+  // The in-memory table may already hold a record the card did not save.
+  g_storageLoaded = false;
+  storageLoadManifest();
+  return false;
 }
 
 inline bool storageLoadManifest() {
@@ -281,20 +290,25 @@ inline bool storageListNames(uint8_t cmd, uint8_t marker, const uint8_t* payload
   uint8_t seen = 0;
   for (uint8_t i = 0; i < count && pos < bytesRead; i++) {
     const uint8_t nameLen = buffer[pos++];
-    if (nameLen == 0 || nameLen > kStoreNameMax || pos + nameLen > bytesRead) return false;
-    char name[32];
-    memcpy(name, buffer + pos, nameLen);
-    name[nameLen] = '\0';
+    if (nameLen == 0 || pos + nameLen > bytesRead) return false;
+    char listed[36];
+    if (nameLen > 35) return false;
+    memcpy(listed, buffer + pos, nameLen);
+    listed[nameLen] = '\0';
     pos += nameLen;
-    if (kind == kStoreKindImage) {
-      char* dot = strstr(name, ".pov");
-      if (dot) *dot = '\0';
-    }
-    if (!storeNameValid(kind, name)) return false;
+    seen++;
+    char name[32];
+    if (!storeListedName(kind, listed, nameLen, name)) continue;
     uint16_t size = 0;
     uint32_t crc = 0;
-    if (!storageStat(kind, name, &size, &crc) || size == 0) return false;
+    if (!storageStat(kind, name, &size, &crc)) return false;
+    if (size == 0) continue;
     const int idx = storageFindLocal(kind, name);
+    if (idx >= 0 && storeTombstoneStillHolds(storeRecordDeleted(g_storeRecs[idx]),
+                                             g_storeRecs[idx].crc, true, crc)) {
+      if (!storageDeleteFile(kind, name)) return false;
+      continue;
+    }
     if (idx < 0) {
       StoreRecord rec;
       storeRecordClear(&rec);
@@ -309,14 +323,12 @@ inline bool storageListNames(uint8_t cmd, uint8_t marker, const uint8_t* payload
       g_storeRecs[idx].rev = storeNextRev(&g_storeClock, g_storeRecs[idx].rev);
       storageFillOrigin(&g_storeRecs[idx]);
     } else if (storeRecordDeleted(g_storeRecs[idx])) {
-      // A file that reappeared without a newer write stays deleted only if
-      // the tombstone is newer than this scan. A USB copy is a new file.
+      // Different bytes under a tombstone are a new file, such as a USB copy.
       g_storeRecs[idx].flags = 0;
       g_storeRecs[idx].crc = crc;
       g_storeRecs[idx].rev = storeNextRev(&g_storeClock, g_storeRecs[idx].rev);
       storageFillOrigin(&g_storeRecs[idx]);
     }
-    seen++;
   }
   return seen == count;
 }
@@ -363,6 +375,11 @@ inline bool storageScanCard() {
     return false;
   }
   g_storageNeedScan = false;
+  if (g_storageState == kStorageFailed) {
+    uint8_t mac[6];
+    g_storageState = espNowSync.pairedPeerMac(mac, true) ? kStorageQueued : kStorageSolo;
+    if (g_storageState == kStorageQueued) g_storageReconcile = true;
+  }
   return true;
 }
 
@@ -443,12 +460,14 @@ inline bool storagePrepareRename(const char* from, const char* to) {
 
 // Call after a local SD mutation. deleted writes a tombstone.
 // Returns false when the change could not be recorded.
-inline bool storageAfterLocalChange(uint8_t kind, const char* name, bool deleted) {
+inline bool storageAfterLocalChange(uint8_t kind, const char* name, bool deleted,
+                                    bool notifyPeer = true) {
   if (!storagePrepareLocalChange(kind, name)) return false;
   StoreRecord rec;
   storeRecordClear(&rec);
   const int idx = storageFindLocal(kind, name);
   if (idx >= 0) rec = g_storeRecs[idx];
+  const uint32_t previousCrc = rec.crc;
   rec.kind = kind;
   strncpy(rec.name, name, kStoreNameMax);
   rec.name[kStoreNameMax] = '\0';
@@ -456,7 +475,7 @@ inline bool storageAfterLocalChange(uint8_t kind, const char* name, bool deleted
   storageFillOrigin(&rec);
   if (deleted) {
     rec.flags = kStoreFlagDeleted;
-    rec.crc = 0;
+    rec.crc = previousCrc;
   } else {
     uint16_t size = 0;
     uint32_t crc = 0;
@@ -467,12 +486,15 @@ inline bool storageAfterLocalChange(uint8_t kind, const char* name, bool deleted
     rec.flags = 0;
     rec.crc = crc;
   }
-  if (!storageUpsert(rec) || !storageSaveManifest()) {
+  bool saved = storageUpsert(rec) && storageSaveManifest();
+  if (!saved) saved = storageUpsert(rec) && storageSaveManifest();
+  if (!saved) {
     g_storageState = kStorageFailed;
+    g_storageNeedScan = true;
     return false;
   }
   if (deleted) g_clearNeedFreshManifest = true;
-  if (g_storageApplying) return true;
+  if (g_storageApplying || !notifyPeer) return true;
 
   uint8_t mac[6];
   if (!espNowSync.pairedPeerMac(mac, true)) {
@@ -602,6 +624,7 @@ inline void storageApplyAnnounce(const uint8_t* payload, uint8_t len) {
     g_storageState = kStorageFailed;
     return;
   }
+  const uint32_t clockBefore = g_storeClock;
   storeAdvanceClock(&g_storeClock, remote.rev);
   const int idx = storageFindLocal(kind, name);
   const bool localHas = idx >= 0;
@@ -613,7 +636,12 @@ inline void storageApplyAnnounce(const uint8_t* payload, uint8_t len) {
     g_storageState = kStorageConflict;
     return;
   }
-  if (action != kStoreTakeRemote) return;
+  if (action != kStoreTakeRemote) {
+    if (g_storeClock != clockBefore && !storageSaveManifest()) {
+      g_storageState = kStorageFailed;
+    }
+    return;
+  }
   if (!storeRecordDeleted(remote)) {
     uint16_t size = 0;
     uint32_t crc = 0;
@@ -724,24 +752,45 @@ inline void storageHandleQueuedOp(const uint8_t* payload, uint8_t len) {
       g_storageState = kStorageFailed;
       return;
     }
+    uint16_t fromSize = 0;
+    uint32_t fromCrc = 0;
+    const bool fromPresent = storageStat(kStoreKindImage, from, &fromSize, &fromCrc) && fromSize > 0;
+    uint16_t toSize = 0;
+    uint32_t toCrc = 0;
+    const bool toPresent = storageStat(kStoreKindImage, to, &toSize, &toCrc) && toSize > 0;
     g_storageApplying = true;
     _syncCommandInProgress = true;
-    const bool ok = storageRenameImage(from, to) && storageBanksRewriteImage(from, to);
+    bool ok = true;
+    if (fromPresent) {
+      ok = storageRenameImage(from, to) && storageBanksRewriteImage(from, to);
+    } else if (!toPresent) {
+      // The old-name tombstone can arrive first and remove the source.
+      // Ask for the new name instead of undoing a rename that already landed.
+      ok = storageRequest(kStoreOpRequestObject, kStoreKindImage, to);
+    }
     _syncCommandInProgress = false;
     if (!ok) {
-      storageRenameImage(to, from);
-      storageBanksRewriteImage(to, from);
+      if (fromPresent) {
+        storageRenameImage(to, from);
+        storageBanksRewriteImage(to, from);
+      }
       g_storageApplying = false;
       g_storageState = kStorageFailed;
       return;
     }
     // Record the rename locally. Do not send it back.
-    const bool recorded = storageAfterLocalChange(kStoreKindImage, from, true) &&
-                          storageAfterLocalChange(kStoreKindImage, to, false) &&
-                          storageAfterLocalChange(kStoreKindBanks, "banks", false);
+    const bool recorded = storageAfterLocalChange(kStoreKindImage, from, true, false) &&
+                          (toPresent || fromPresent
+                               ? storageAfterLocalChange(kStoreKindImage, to, false, false)
+                               : true) &&
+                          storageAfterLocalChange(kStoreKindBanks, "banks", false, false);
     if (!recorded) {
-      storageRenameImage(to, from);
-      storageBanksRewriteImage(to, from);
+      if (fromPresent) {
+        storageRenameImage(to, from);
+        storageBanksRewriteImage(to, from);
+      }
+      g_storageLoaded = false;
+      storageLoadManifest();
       g_storageApplying = false;
       g_storageState = kStorageFailed;
       return;
@@ -913,7 +962,7 @@ inline bool storageLocalFilePresent(uint8_t kind, const char* name, bool* presen
 // files are gone. A failed save leaves the previous table in place.
 inline void storageClearAppliedTombstones() {
   if (!g_storageLoaded || !g_peerManifestReady) return;
-  if (g_storageState == kStorageFailed || g_storageState == kStorageConflict) return;
+  if (g_storageState == kStorageConflict) return;
 
   bool observed = false;
   for (uint8_t i = 0; i < g_storeCount; i++) {
@@ -931,12 +980,10 @@ inline void storageClearAppliedTombstones() {
     storeRecordClear(&peer);
     if (peerIdx >= 0) peer = g_peerRecs[peerIdx];
     if (!storeTombstoneMayObserve(true, present, true, peerIdx >= 0, peer, local.rev)) {
-      // Peer has no record yet. Send the tombstone once, then wait for a
-      // fresh manifest. Do not treat that absence as a finished clear.
-      if (peerIdx < 0) {
-        storageSendAnnounce(local);
-        g_clearNeedFreshManifest = true;
-      }
+      // Peer has not saved the matching tombstone yet. Ask again. The
+      // cached manifest is stale until that reply arrives.
+      if (peerIdx < 0) storageSendAnnounce(local);
+      g_clearNeedFreshManifest = true;
       continue;
     }
     local.flags = (uint8_t)(local.flags | kStoreFlagPeerSeen);
@@ -998,6 +1045,9 @@ inline void storageClearStep() {
   }
   if (!g_storageLoaded && !storageLoadManifest()) return;
   if (g_storageNeedScan && !storageScanCard()) return;
+  if (g_storageState == kStorageFailed && g_storageLoaded) {
+    g_storageState = kStorageQueued;
+  }
   if (!storageHasTombstone()) {
     g_clearNeedFreshManifest = false;
     g_clearAwaitManifest = false;
@@ -1083,11 +1133,13 @@ inline bool storageRenameLocal(const char* from, const char* to) {
   storeRecordClear(&oldRec);
   const int idx = storageFindLocal(kStoreKindImage, from);
   if (idx >= 0) oldRec = g_storeRecs[idx];
-  if (!storageAfterLocalChange(kStoreKindImage, from, true) ||
-      !storageAfterLocalChange(kStoreKindImage, to, false) ||
-      !storageAfterLocalChange(kStoreKindBanks, "banks", false)) {
+  if (!storageAfterLocalChange(kStoreKindImage, from, true, false) ||
+      !storageAfterLocalChange(kStoreKindImage, to, false, false) ||
+      !storageAfterLocalChange(kStoreKindBanks, "banks", false, false)) {
     storageRenameImage(to, from);
     storageBanksRewriteImage(to, from);
+    g_storageLoaded = false;
+    storageLoadManifest();
     g_storageState = kStorageFailed;
     return false;
   }
@@ -1106,9 +1158,25 @@ inline bool storageRenameLocal(const char* from, const char* to) {
     payload[4 + a + b] = (uint8_t)(rev >> 8);
     payload[5 + a + b] = (uint8_t)(rev >> 16);
     payload[6 + a + b] = (uint8_t)(rev >> 24);
-    if (!espNowSync.sendStoreOp(payload, (uint8_t)(7 + a + b))) storageMarkPeerResult(false);
+    bool started = espNowSync.sendStoreOp(payload, (uint8_t)(7 + a + b));
+    const int fromIdx = storageFindLocal(kStoreKindImage, from);
+    const int toIdx = storageFindLocal(kStoreKindImage, to);
+    if (started && fromIdx >= 0) started = storageSendAnnounce(g_storeRecs[fromIdx]);
+    if (started && toIdx >= 0) started = storageSendAnnounce(g_storeRecs[toIdx]);
+    storageMarkPeerResult(started);
   }
   return true;
+}
+
+// Record the tombstone, then remove the file. A failed removal is retried.
+// The tombstone stays, so a later scan finishes the delete on both cards.
+inline bool storageDeleteLocal(uint8_t kind, const char* name) {
+  if (!storageAfterLocalChange(kind, name, true)) return false;
+  if (storageDeleteFile(kind, name)) return true;
+  if (storageDeleteFile(kind, name)) return true;
+  g_storageNeedScan = true;
+  g_storageState = kStorageFailed;
+  return false;
 }
 
 #endif

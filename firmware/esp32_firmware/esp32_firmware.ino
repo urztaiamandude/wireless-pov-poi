@@ -665,6 +665,8 @@ void handleCreateBank() {
   if (!_syncCommandInProgress && !storageAfterLocalChange(kStoreKindBanks, "banks", false)) {
     banks.remove(banks.size() - 1);
     saveBanks();
+    g_storageLoaded = false;
+    storageLoadManifest();
     server.send(500, "application/json", "{\"error\":\"could not record bank sync\"}");
     return;
   }
@@ -720,6 +722,8 @@ void handleSaveBank() {
   if (!_syncCommandInProgress && !storageAfterLocalChange(kStoreKindBanks, "banks", false)) {
     g_banksDoc.set(previous);
     saveBanks();
+    g_storageLoaded = false;
+    storageLoadManifest();
     server.send(500, "application/json", "{\"error\":\"could not record bank sync\"}");
     return;
   }
@@ -759,6 +763,8 @@ void handleDeleteBank() {
       if (!_syncCommandInProgress && !storageAfterLocalChange(kStoreKindBanks, "banks", false)) {
         g_banksDoc.set(previous);
         saveBanks();
+        g_storageLoaded = false;
+        storageLoadManifest();
         server.send(500, "application/json", "{\"error\":\"could not record bank sync\"}");
         return;
       }
@@ -3568,12 +3574,15 @@ void handleUploadSequence() {
     payload[4 + i * 3] = durHi[i];
     payload[5 + i * 3] = durLo[i];
   }
-  if (!_syncCommandInProgress && !storagePrepareLocalChange(kStoreKindSequence, "default")) {
+  if (!_syncCommandInProgress && state.sdCardPresent &&
+      !storagePrepareLocalChange(kStoreKindSequence, "default")) {
     server.send(500, "application/json", "{\"error\":\"could not record sequence sync\"}");
     return;
   }
   if (!teensyAckOrFail(0x04, payload, dataLen)) return;
-  if (!_syncCommandInProgress && !storageAfterLocalChange(kStoreKindSequence, "default", false)) {
+  if (!_syncCommandInProgress && state.sdCardPresent &&
+      !storageAfterLocalChange(kStoreKindSequence, "default", false)) {
+    g_storageNeedScan = true;
     server.send(500, "application/json", "{\"error\":\"could not record sequence sync\"}");
     return;
   }
@@ -3790,9 +3799,12 @@ void handleUploadImage() {
         g_storageState = kStorageFailed;
       }
       if (state.sdCardPresent && !storageAfterLocalChange(kStoreKindImage, imageId, false)) {
-        g_teensyUart.endSession();
-        server.send(500, "application/json", "{\"error\":\"could not record image sync\"}");
-        return;
+        if (!storageAfterLocalChange(kStoreKindImage, imageId, false)) {
+          g_storageNeedScan = true;
+          g_teensyUart.endSession();
+          server.send(500, "application/json", "{\"error\":\"could not record image sync\"}");
+          return;
+        }
       }
     }
     
@@ -4111,11 +4123,11 @@ void handleSDDelete() {
       server.send(500, "application/json", "{\"error\":\"could not record image delete\"}");
       return;
     }
-    if (!teensyAckOrFail(0x22, payload, (uint8_t)(filenameLen + 1), 2000)) return;
-    if (!_syncCommandInProgress && !storageAfterLocalChange(kStoreKindImage, filename.c_str(), true)) {
-      server.send(500, "application/json", "{\"error\":\"could not record image delete\"}");
+    if (!_syncCommandInProgress && !storageDeleteLocal(kStoreKindImage, filename.c_str())) {
+      server.send(500, "application/json", "{\"error\":\"image delete did not finish\"}");
       return;
     }
+    if (_syncCommandInProgress && !teensyAckOrFail(0x22, payload, (uint8_t)(filenameLen + 1), 2000)) return;
 
     JsonDocument resp;
     resp["status"] = "ok";
@@ -4344,6 +4356,7 @@ void handleSDPatternSave() {
   }
   if (!teensyAckOrFail(0x30, payload, (uint8_t)(2 + nameLen), 2000)) return;
   if (!_syncCommandInProgress && !storageAfterLocalChange(kStoreKindPattern, presetName.c_str(), false)) {
+    g_storageNeedScan = true;
     server.send(500, "application/json", "{\"error\":\"could not record pattern sync\"}");
     return;
   }

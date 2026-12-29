@@ -4,6 +4,18 @@ Entries are reverse-chronological. Search this file before debugging any recurri
 
 ---
 
+### 2026-12-29 — BUG-032: Paired storage could undo a delete or stall on one bad file
+
+**Issue**: Backup recovery restored a leftover `.bak` after a delete. One invalid or zero-byte file, or an image name that still included `.pov`, failed the whole card scan. Tombstone clearing reused a stale peer manifest, an ignored tombstone revision was not saved, and a failed storage state blocked clearing. `POST /api/sd/delete` reported success when the Teensy acked a failed removal. A delete or upload could change the card and then lose the manifest save.
+
+**Root Cause**: Recovery treated every missing file as an interrupted commit. Scan treated one bad listing as a card failure. Delete acked even when `SD.remove` failed. The tombstone was written after the card change.
+
+**Solution**: Delete removes the file and its backup, and acks only when both are gone. Scan skips a bad name or empty file and strips `.pov` before the 31-character check. A tombstone is saved before the file is removed and keeps the deleted CRC, so the same bytes stay deleted across a failed save or power loss. Tombstone clearing asks for a fresh peer manifest, saves an ignored revision, and resumes after a successful scan.
+
+**Prevention**: Do not restore a backup after a finished delete. Do not report a delete that did not remove the file.
+
+---
+
 ### 2026-12-29 — BUG-031: Rename could change one card without a sync record
 
 **Issue**: `storageRenameLocal` renamed the image and rewrote bank references before it loaded the manifest. If that load failed, the card had already changed, the rename was not recorded, and the peer was not told. Upload, delete, bank, pattern, and sequence writes had the same order: the card changed, then sync tried to record it.

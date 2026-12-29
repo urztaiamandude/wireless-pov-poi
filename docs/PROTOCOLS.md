@@ -59,7 +59,7 @@ RGB is row-major. Row 0 is the bottom of the picture and is copied to LED 0. The
 | `0x19` | Bank file on SD | Read `[0][offset BE16][max]` replies `0xFF 0xC5 LEN` then total, offset, chunk. Write begin `[1][len BE16]` accepts 1–24000 bytes only; a rejected begin clears the write length. Chunks must fit that length and the 24000-byte buffer. Write begin/chunk/commit and install-starters (`4`) ack `0xAA`. |
 | `0x20` | Save image to SD | filename length, filename, image slot |
 | `0x21` | List SD images | none |
-| `0x22` | Delete SD image | filename |
+| `0x22` | Delete SD image | filename. Ack `0xAA` only when the file and its `.bak` are gone. A failed removal rejects `0xFF 0xAB 0x22 0xFE`. |
 | `0x23` | SD card info | none |
 | `0x24` | Load SD image into a slot | filename, slot |
 | `0x25` | Paired storage file | Read `[1][kind][nameLen][name][offset BE16][max]` and stat `[9][kind][nameLen][name]` reply `0xFF 0xC6 LEN` plus the counted body. Write begin `[2]…[len BE16]`, chunk `[3][offset BE16][n][bytes]`, commit `[4]`, delete `[5]…`, and image rename `[6][fromLen][from][toLen][to]` ack `0xAA` or reject `0xAB`. Kind 1 image, 2 pattern, 3 banks, 4 sequence, 5 manifest. A bank write is 1–24000 bytes. Commit writes a temporary file, moves the current file to `.bak`, then installs the temporary file. A failed install restores the backup. |

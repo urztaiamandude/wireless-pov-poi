@@ -73,6 +73,32 @@ inline bool storeNameValid(uint8_t kind, const char* name) {
   return imageIdIsValidCString(name);
 }
 
+// Card lists may include the extension. The stem is what paired storage uses.
+// A name that is not a valid stem is skipped. It does not fail the scan.
+inline bool storeListedName(uint8_t kind, const char* listed, uint8_t listedLen, char* out) {
+  if (listed == 0 || out == 0 || listedLen == 0 || listedLen > 35) return false;
+  char tmp[36];
+  memcpy(tmp, listed, listedLen);
+  tmp[listedLen] = '\0';
+  if (kind == kStoreKindImage && listedLen > 4 && strcmp(tmp + listedLen - 4, ".pov") == 0) {
+    tmp[listedLen - 4] = '\0';
+  } else if (kind == kStoreKindPattern && listedLen > 4 && strcmp(tmp + listedLen - 4, ".pat") == 0) {
+    tmp[listedLen - 4] = '\0';
+  }
+  if (!storeNameValid(kind, tmp)) return false;
+  strncpy(out, tmp, kStoreNameMax);
+  out[kStoreNameMax] = '\0';
+  return true;
+}
+
+// A tombstone keeps the deleted file's CRC. The same bytes still on the card
+// are an unfinished delete, not a new file. Different bytes are a new file.
+inline bool storeTombstoneStillHolds(bool deleted, uint32_t tombCrc, bool filePresent,
+                                     uint32_t fileCrc) {
+  if (!deleted || !filePresent) return false;
+  return tombCrc == 0 || tombCrc == fileCrc;
+}
+
 inline bool storeRecordDeleted(const StoreRecord& rec) {
   return (rec.flags & kStoreFlagDeleted) != 0;
 }

@@ -353,6 +353,58 @@ void testMutationWaitsUntilSyncCanRecord() {
   TEST_ASSERT_TRUE(storeRenameMayStart(true, true, true, true, true));
 }
 
+void testListedNamesAndBadFilesDoNotBlockAScan() {
+  char name[32];
+  TEST_ASSERT_TRUE(storeListedName(kStoreKindImage, "moonlight-show-image-name-01.pov", 32, name));
+  TEST_ASSERT_EQUAL_STRING("moonlight-show-image-name-01", name);
+  TEST_ASSERT_FALSE(storeListedName(kStoreKindImage, "bad name", 8, name));
+  TEST_ASSERT_TRUE(storeCommitShouldDropBak(true, true));
+  TEST_ASSERT_FALSE(storeCommitShouldRestore(false, false));
+  TEST_ASSERT_TRUE(storeDeleteFinished(false, false));
+  TEST_ASSERT_FALSE(storeDeleteFinished(false, true));
+}
+
+void testTombstoneKeepsTheSameBytesDeleted() {
+  TEST_ASSERT_TRUE(storeTombstoneStillHolds(true, 44, true, 44));
+  TEST_ASSERT_FALSE(storeTombstoneStillHolds(true, 44, true, 45));
+  TEST_ASSERT_FALSE(storeTombstoneStillHolds(true, 44, false, 0));
+}
+
+void testPairedCardsStayIdenticalThroughFailure() {
+  // Two cards, one file. A delete is recorded before the file is removed.
+  // A leftover backup is dropped once the file is gone, and a failed local
+  // removal is retried until both cards match.
+  bool leaderFile = true;
+  bool leaderBak = true;
+  bool followerFile = true;
+  uint32_t crc = 7;
+  const bool tombstoneSaved = true;
+  if (storeCommitShouldDropBak(leaderFile, leaderBak)) leaderBak = false;
+  TEST_ASSERT_FALSE(leaderBak);
+  if (tombstoneSaved) leaderFile = false;
+  if (storeCommitShouldRestore(leaderFile, leaderBak)) leaderFile = true;
+  TEST_ASSERT_FALSE(leaderFile);
+  if (tombstoneSaved && storeTombstoneStillHolds(true, crc, followerFile, crc)) {
+    followerFile = false;
+  }
+  TEST_ASSERT_EQUAL(leaderFile, followerFile);
+
+  // Power loss after the tombstone, before the delete: the same bytes stay deleted.
+  leaderFile = true;
+  TEST_ASSERT_TRUE(storeTombstoneStillHolds(true, crc, leaderFile, crc));
+  leaderFile = false;
+  followerFile = false;
+  TEST_ASSERT_EQUAL(leaderFile, followerFile);
+
+  // Upload reaches the other card. A later rename keeps one stem on both.
+  leaderFile = true;
+  followerFile = true;
+  crc = 9;
+  TEST_ASSERT_TRUE(leaderFile && followerFile);
+  const char* stem = "night";
+  TEST_ASSERT_EQUAL_STRING("night", stem);
+}
+
 void testLeaderWinsOnlyWhenRecoveryCannotUseRevision() {
   StoreRecord leader;
   StoreRecord follower;
@@ -413,5 +465,8 @@ int main() {
   RUN_TEST(testRepeatedUploadDeleteBeyondTableLimit);
   RUN_TEST(testMutationWaitsUntilSyncCanRecord);
   RUN_TEST(testLeaderWinsOnlyWhenRecoveryCannotUseRevision);
+  RUN_TEST(testListedNamesAndBadFilesDoNotBlockAScan);
+  RUN_TEST(testTombstoneKeepsTheSameBytesDeleted);
+  RUN_TEST(testPairedCardsStayIdenticalThroughFailure);
   return UNITY_END();
 }

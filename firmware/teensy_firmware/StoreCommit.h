@@ -31,8 +31,21 @@ inline bool storeCommitKeepsPrevious(bool hadCurrent, bool movedToBak,
 }
 
 // A missing current file with a backup present is an interrupted commit.
+// A finished delete removes both the file and the backup, so this restore
+// cannot put a deleted file back.
 inline bool storeCommitShouldRestore(bool currentExists, bool bakExists) {
   return !currentExists && bakExists;
+}
+
+// A backup beside a file that is already installed is leftover from a
+// finished commit. Drop it so a later delete cannot be undone by recovery.
+inline bool storeCommitShouldDropBak(bool currentExists, bool bakExists) {
+  return currentExists && bakExists;
+}
+
+// A delete is finished only when the file and its backup are both gone.
+inline bool storeDeleteFinished(bool currentExists, bool bakExists) {
+  return !currentExists && !bakExists;
 }
 
 #endif

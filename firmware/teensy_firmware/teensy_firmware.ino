@@ -2833,7 +2833,11 @@ static void storeRecoverInterrupted(const char* dirPath) {
     char curPath[72];
     snprintf(bakPath, sizeof(bakPath), "%s/%s", dirPath, name.c_str());
     snprintf(curPath, sizeof(curPath), "%s/%s", dirPath, current.c_str());
-    if (storeCommitShouldRestore(SD.exists(curPath), SD.exists(bakPath))) {
+    const bool currentExists = SD.exists(curPath);
+    const bool bakExists = SD.exists(bakPath);
+    if (storeCommitShouldDropBak(currentExists, bakExists)) {
+      SD.remove(bakPath);
+    } else if (storeCommitShouldRestore(currentExists, bakExists)) {
       SD.rename(bakPath, curPath);
     }
   }
@@ -3252,9 +3256,26 @@ static void storeBakPath(const char* path, char* bak, size_t cap) {
 static void storeRecoverPath(const char* path) {
   char bak[72];
   storeBakPath(path, bak, sizeof(bak));
-  if (storeCommitShouldRestore(SD.exists(path), SD.exists(bak))) {
+  const bool currentExists = SD.exists(path);
+  const bool bakExists = SD.exists(bak);
+  if (storeCommitShouldDropBak(currentExists, bakExists)) {
+    SD.remove(bak);
+    return;
+  }
+  if (storeCommitShouldRestore(currentExists, bakExists)) {
     SD.rename(bak, path);
   }
+}
+
+static bool storeRemoveStoredFile(const char* path) {
+  char bak[72];
+  char tmp[72];
+  storeBakPath(path, bak, sizeof(bak));
+  snprintf(tmp, sizeof(tmp), "%s.sync", path);
+  if (SD.exists(path) && !SD.remove(path)) return false;
+  if (SD.exists(bak) && !SD.remove(bak)) return false;
+  if (SD.exists(tmp)) SD.remove(tmp);
+  return storeDeleteFinished(SD.exists(path), SD.exists(bak));
 }
 
 static bool storePathFor(uint8_t kind, const char* name, char* path, size_t cap) {
@@ -3482,7 +3503,7 @@ void handleStoreFileCommand(const uint8_t* payload, uint16_t dataLen) {
       return;
     }
     char path[64];
-    if (!storePathFor(kind, name, path, sizeof(path)) || !SD.exists(path) || !SD.remove(path)) {
+    if (!storePathFor(kind, name, path, sizeof(path)) || !storeRemoveStoredFile(path)) {
       storeReject();
       return;
     }
@@ -3900,7 +3921,10 @@ void deleteSDImage() {
   uint8_t filenameLen = cmdBuffer[3];
   if (filenameLen == 0 || filenameLen > MAX_FILENAME_LEN) {
     Serial.println("Invalid filename length");
-    sendAck(0x22);
+    ESP32_SERIAL.write(0xFF);
+    ESP32_SERIAL.write(0xAB);
+    ESP32_SERIAL.write(0x22);
+    ESP32_SERIAL.write(0xFE);
     return;
   }
   
@@ -3908,21 +3932,32 @@ void deleteSDImage() {
   char filename[MAX_FILENAME_LEN + 1];
   memcpy(filename, &cmdBuffer[4], filenameLen);
   filename[filenameLen] = '\0';
+  char stem[kImageIdMaxLen + 1];
+  if (!imageStemFromFilename(filename, stem, sizeof(stem))) {
+    ESP32_SERIAL.write(0xFF);
+    ESP32_SERIAL.write(0xAB);
+    ESP32_SERIAL.write(0x22);
+    ESP32_SERIAL.write(0xFE);
+    return;
+  }
   
   // Build full path
   char filepath[MAX_FILEPATH_LEN];
-  snprintf(filepath, sizeof(filepath), "%s/%s.pov", SD_IMAGE_DIR, filename);
+  snprintf(filepath, sizeof(filepath), "%s/%s.pov", SD_IMAGE_DIR, stem);
   
   Serial.print("Deleting image: ");
   Serial.println(filepath);
   
-  if (SD.remove(filepath)) {
+  if (storeRemoveStoredFile(filepath)) {
     Serial.println("Image deleted successfully");
     refreshImageCatalog();
     sendAck(0x22);
   } else {
     Serial.println("Failed to delete image");
-    sendAck(0x22);
+    ESP32_SERIAL.write(0xFF);
+    ESP32_SERIAL.write(0xAB);
+    ESP32_SERIAL.write(0x22);
+    ESP32_SERIAL.write(0xFE);
   }
 }
 
@@ -4208,16 +4243,27 @@ void handlePatternSDCommand() {
       break;
     case 0x04: {  // Delete
       uint8_t nameLen = cmdBuffer[4];
-      if (nameLen > 0 && nameLen < MAX_FILENAME_LEN) {
-        char name[MAX_FILENAME_LEN];
-        memcpy(name, &cmdBuffer[5], nameLen);
-        name[nameLen] = '\0';
-        char filepath[MAX_FILEPATH_LEN];
-        snprintf(filepath, sizeof(filepath), "%s/%s.pat", SD_PATTERN_DIR, name);
-        SD.remove(filepath);
-        Serial.print("Deleted pattern preset: ");
-        Serial.println(name);
+      if (nameLen == 0 || nameLen >= MAX_FILENAME_LEN) {
+        ESP32_SERIAL.write(0xFF);
+        ESP32_SERIAL.write(0xAB);
+        ESP32_SERIAL.write(0x30);
+        ESP32_SERIAL.write(0xFE);
+        break;
       }
+      char name[MAX_FILENAME_LEN];
+      memcpy(name, &cmdBuffer[5], nameLen);
+      name[nameLen] = '\0';
+      char filepath[MAX_FILEPATH_LEN];
+      snprintf(filepath, sizeof(filepath), "%s/%s.pat", SD_PATTERN_DIR, name);
+      if (!storeRemoveStoredFile(filepath)) {
+        ESP32_SERIAL.write(0xFF);
+        ESP32_SERIAL.write(0xAB);
+        ESP32_SERIAL.write(0x30);
+        ESP32_SERIAL.write(0xFE);
+        break;
+      }
+      Serial.print("Deleted pattern preset: ");
+      Serial.println(name);
       sendAck(0x30);
       break;
     }
