@@ -55,14 +55,13 @@ These were written against designs that are not in `firmware/teensy_firmware/tee
 | Document | Why it is background |
 |---|---|
 | [SD_CARD_STORAGE.md](SD_CARD_STORAGE.md) | Describes an `SDStorageManager` class and `/images/`. The sketch uses the SD library and `/poi_images`. |
-| [SD_IMPLEMENTATION_SUMMARY.md](SD_IMPLEMENTATION_SUMMARY.md) | Same class, which is not in the tree. |
 | [ARCHITECTURE_DESIGN.md](ARCHITECTURE_DESIGN.md) | Design discussion. Flow diagrams that still show `IMAGE:` / `LIVE:` text or 31 LEDs are old notes. The running link is the binary frame in [PROTOCOLS.md](PROTOCOLS.md). |
 | [PERFORMANCE_OPTIMIZATIONS.md](PERFORMANCE_OPTIMIZATIONS.md) | Optimization notes, not a procedure. |
 | [project_notes/issues.md](project_notes/issues.md) | Scratch issues. |
 
 ## Not in this repository
 
-Do not look for these. They were linked from older docs and were never added:
+Do not look for these. Older docs linked some of them, and a few later pages were removed because they duplicated the README or described a tree that is gone:
 
 - `QUICKSTART.md` (use [FIRST_PAIR_QUICKSTART.md](FIRST_PAIR_QUICKSTART.md))
 - `TROUBLESHOOTING.md` at the repository root (use [TROUBLESHOOTING.md](TROUBLESHOOTING.md) in this folder)
@@ -70,3 +69,7 @@ Do not look for these. They were linked from older docs and were never added:
 - A `wiki/` directory
 - `web/battery_dashboard.html`, `tools/poi_preflight_checklist.html`
 - `firmware/teensy41/`
+- `docs/HARDWARE_SPECS.md` (hardware is in the [README](../README.md), [HARDWARE_BOM.md](HARDWARE_BOM.md), and [WIRING.md](WIRING.md))
+- `docs/SD_IMPLEMENTATION_SUMMARY.md` (SD paths are in the [README](../README.md); [SD_CARD_STORAGE.md](SD_CARD_STORAGE.md) is background)
+- `examples/ORIENTATION_FIX.md` (use [POV_DISPLAY_ORIENTATION_GUIDE.md](POV_DISPLAY_ORIENTATION_GUIDE.md))
+- `firmware/teensy_firmware/TEST_MODE.md`

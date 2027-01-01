@@ -116,7 +116,7 @@ Not firmware. These can land without a Teensy or ESP32 change. Firmware and docs
 
 - [ ] `firmware/esp32_firmware/webui/components/WiringGuide.tsx` draws UART, power, and pins 11/13 straight to the strip. It does not show the SN74AHCT125 quad buffer (VCC 5 V, OE to GND on the channels in use) on those pins.
 - [x] `examples/image_converter.py` and `examples/image_converter_gui.py` default to 32 rows. A width cap shrinks height. Output stays upright; the firmware places the bottom row on LED 0.
-- [ ] Decide whether to delete [docs/SD_IMPLEMENTATION_SUMMARY.md](docs/SD_IMPLEMENTATION_SUMMARY.md). It is marked obsolete and describes `firmware/teensy41/`, which is not in the tree. Running SD code is in `teensy_firmware.ino` (`/poi_images`, `/poi_patterns`).
+- [x] Delete `docs/SD_IMPLEMENTATION_SUMMARY.md`. It was obsolete and described `firmware/teensy41/`, which is not in the tree. Running SD code is in `teensy_firmware.ino` (`/poi_images`, `/poi_patterns`).
 - [ ] State pattern `speed` as 1–255 in `docs/API.md` (see the check in Recently completed). Retro Strobe's 1–127 slider limit belongs in that sentence.
 - [ ] Multi-poi controls in the React app after the firmware sync items above work on hardware. The dashboard still seeds one local device card. It does not drive ESP-NOW.
 - [ ] `.github/workflows/ai-agent-automation.yml` is `disabled_inactivity` on GitHub. The file still has the Teensy and ESP32 PlatformIO jobs and runs on every pull request when enabled. Re-enable it, or replace it, only if those builds should gate merges again. The dynamic CodeQL scan is a separate, active workflow.
